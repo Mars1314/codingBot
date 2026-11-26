@@ -68,11 +68,11 @@
 
 ## 阶段 3：接口（对应 R1–R5）
 
-- [ ] 3.1 `api/routes.ts`：按 `design.md` 第 6 节实现全部 HTTP 路由。
+- [x] 3.1 `api/routes.ts`：按 `design.md` 第 6 节实现全部 HTTP 路由。
   - 测试（用 fastify 的 `inject`）：`GET /api/providers` 响应中不出现完整 key；非法 `projectPath` 返回 400；`POST /api/tasks` 的模型快照与请求一致。
-- [ ] 3.2 `api/ws.ts`：订阅、推送、`since` 补发。
+- [x] 3.2 `api/ws.ts`：订阅、推送、`since` 补发。
   - 测试：订阅任务 A 的客户端收不到任务 B 的事件；断开重连带 `since` 能补齐。
-- [ ] 3.3 `index.ts`：启动顺序 = 读取 settings/secrets → `applySettingsAndSecrets()` → 恢复任务（`running` 改 `idle`）→ 监听 `127.0.0.1:3737`。
+- [x] 3.3 `index.ts`：启动顺序 = 读取 settings/secrets → `applySettingsAndSecrets()` → 恢复任务（`running` 改 `idle`）→ 监听 `127.0.0.1:3737`。
   - 验收：启动后 `curl http://127.0.0.1:3737/api/models` 返回 JSON；用 `netstat` 确认只监听 127.0.0.1。
 
 ## 阶段 4：前端

@@ -1,0 +1,279 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/api/app.js';
+import { Services } from '../src/services.js';
+import type { StoredEvent } from '../src/types.js';
+import { waitFor } from './engineEnv.js';
+import { useTempHome } from './helpers.js';
+
+const FULL_KEY = 'sk-this-is-a-very-secret-key-123456';
+const ref = (provider: string, modelId: string) => ({ provider, modelId, thinkingLevel: 'off' });
+
+describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
+  let home: ReturnType<typeof useTempHome>;
+  let svc: Services;
+  let app: FastifyInstance;
+  const dirs: string[] = [];
+  const newProject = () => {
+    const d = mkdtempSync(path.join(os.tmpdir(), 'cb-api-'));
+    writeFileSync(path.join(d, 'README.md'), '# demo\n');
+    dirs.push(d);
+    return d;
+  };
+
+  async function boot() {
+    svc = await Services.create();
+    app = await buildApp(svc);
+    await app.ready();
+  }
+  async function fauxModel(name: string, model: string, replies: string[] = ['好的']) {
+    const h = fauxProvider({ provider: name, models: [{ id: model, name: model, reasoning: false }] });
+    svc.models.runtime.registerNativeProvider(h.provider);
+    await svc.models.runtime.setRuntimeApiKey(name, 'faux-key-123456');
+    h.setResponses(replies.map((r) => fauxAssistantMessage(r)));
+    return h;
+  }
+  const json = (res: { payload: string }) => JSON.parse(res.payload);
+
+  beforeEach(async () => {
+    home = useTempHome();
+    await boot();
+  });
+  afterEach(async () => {
+    await app.close();
+    await svc.shutdown();
+    home.cleanup();
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  it('密钥：保存后只返回掩码，任何接口都找不到完整 key；删除后恢复', async () => {
+    expect((await app.inject({ method: 'PUT', url: '/api/providers/deepseek/key', payload: { key: FULL_KEY } })).statusCode).toBe(204);
+    const bodies: string[] = [];
+    for (const url of ['/api/providers', '/api/settings', '/api/models?provider=deepseek', '/api/custom-providers', '/api/tasks']) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(200);
+      bodies.push(res.payload);
+    }
+    expect(bodies.join('\n')).not.toContain(FULL_KEY);
+    const ds = json(await app.inject({ method: 'GET', url: '/api/providers' })).find((p: { id: string }) => p.id === 'deepseek');
+    expect(ds).toMatchObject({ hasKey: true, keyMask: 'sk-…3456', custom: false });
+    const models = json(await app.inject({ method: 'GET', url: '/api/models?provider=deepseek' }));
+    expect(models.length).toBeGreaterThan(0);
+    expect(models.every((m: { hasAuth: boolean }) => m.hasAuth)).toBe(true);
+
+    expect((await app.inject({ method: 'DELETE', url: '/api/providers/deepseek/key' })).statusCode).toBe(204);
+    const ds2 = json(await app.inject({ method: 'GET', url: '/api/providers' })).find((p: { id: string }) => p.id === 'deepseek');
+    expect(ds2).toMatchObject({ hasKey: false, keyMask: null });
+    expect(json(await app.inject({ method: 'GET', url: '/api/models?provider=deepseek' })).every((m: { hasAuth: boolean }) => !m.hasAuth)).toBe(true);
+  });
+
+  it('密钥：未知 provider 返回 404，非法 key 返回 400', async () => {
+    expect((await app.inject({ method: 'PUT', url: '/api/providers/nope/key', payload: { key: FULL_KEY } })).statusCode).toBe(404);
+    const r = await app.inject({ method: 'PUT', url: '/api/providers/deepseek/key', payload: { key: 'has space' } });
+    expect(r.statusCode).toBe(400);
+    expect(json(r).error).toContain('空白');
+    expect((await app.inject({ method: 'PUT', url: '/api/providers/deepseek/key', payload: { key: 123 } })).statusCode).toBe(400);
+  });
+
+  it('设置：保存后整个服务重启，设置和密钥都还在，无需重填（R1.6）', async () => {
+    await app.inject({ method: 'PUT', url: '/api/providers/deepseek/key', payload: { key: FULL_KEY } });
+    const put = await app.inject({
+      method: 'PUT',
+      url: '/api/settings',
+      payload: { supervisor: ref('anthropic', 'claude-opus-5-5'), worker: ref('deepseek', 'deepseek-flash'), checkCommand: 'npm test', maxConcurrentTasks: 2 },
+    });
+    expect(put.statusCode).toBe(200);
+    await app.close();
+    await svc.shutdown();
+
+    await boot(); // 相当于关掉应用再启动
+    const s = json(await app.inject({ method: 'GET', url: '/api/settings' }));
+    expect(s).toMatchObject({ worker: ref('deepseek', 'deepseek-flash'), checkCommand: 'npm test', maxConcurrentTasks: 2 });
+    expect(s.supervisor).toEqual(ref('anthropic', 'claude-opus-5-5'));
+    const models = json(await app.inject({ method: 'GET', url: '/api/models?provider=deepseek' }));
+    expect(models.every((m: { hasAuth: boolean }) => m.hasAuth)).toBe(true);
+  });
+
+  it('设置：非法值返回 400 和中文原因', async () => {
+    const r = await app.inject({ method: 'PUT', url: '/api/settings', payload: { maxConcurrentTasks: 99 } });
+    expect(r.statusCode).toBe(400);
+    expect(json(r).error).toContain('maxConcurrentTasks');
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: [1, 2] })).statusCode).toBe(400);
+    // 非 JSON 的请求体一律拒绝（400 或 415 都表示被拒）
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: { 'content-type': 'text/plain' }, payload: 'x' })).statusCode).toBeGreaterThanOrEqual(400);
+  });
+
+  it('自定义 provider：增、查、模型可见、重名被拒、删除时一并删除密钥', async () => {
+    const cp = {
+      id: 'my-relay',
+      name: '中转站',
+      baseUrl: 'https://example.invalid/v1',
+      api: 'openai-completions',
+      models: [{ id: 'rm', name: 'RM', reasoning: false, contextWindow: 128000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }],
+    };
+    expect((await app.inject({ method: 'POST', url: '/api/custom-providers', payload: cp })).statusCode).toBe(201);
+    expect((await app.inject({ method: 'PUT', url: '/api/providers/my-relay/key', payload: { key: FULL_KEY } })).statusCode).toBe(204);
+    const m = json(await app.inject({ method: 'GET', url: '/api/models?provider=my-relay' }));
+    expect(m[0]).toMatchObject({ id: 'rm', hasAuth: true });
+    expect(json(await app.inject({ method: 'GET', url: '/api/providers' })).find((p: { id: string }) => p.id === 'my-relay').custom).toBe(true);
+    const dup = await app.inject({ method: 'POST', url: '/api/custom-providers', payload: { ...cp, id: 'deepseek' } });
+    expect(dup.statusCode).toBe(400);
+    expect(json(dup).error).toContain('重名');
+    expect((await app.inject({ method: 'DELETE', url: '/api/custom-providers/my-relay' })).statusCode).toBe(204);
+    expect(json(await app.inject({ method: 'GET', url: '/api/models?provider=my-relay' }))).toEqual([]);
+    expect(await svc.secrets.get('my-relay')).toBeNull();
+    expect((await app.inject({ method: 'DELETE', url: '/api/custom-providers/my-relay' })).statusCode).toBe(404);
+  });
+
+  it('创建任务：非法路径 400；没选模型 400；模型快照与请求一致，之后改全局设置不影响（R2.3）', async () => {
+    await fauxModel('faux-sup', 's1');
+    await fauxModel('faux-wrk', 'w1');
+    await fauxModel('faux-wrk2', 'w2');
+
+    const noModel = await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: 'x', projectPath: newProject() } });
+    expect(noModel.statusCode).toBe(400);
+    expect(json(noModel).error).toContain('主模型');
+
+    const badPath = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      payload: { prompt: 'x', projectPath: path.join(os.tmpdir(), 'cb-definitely-missing-dir'), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') },
+    });
+    expect(badPath.statusCode).toBe(400);
+    expect(json(badPath).error).toContain('不存在');
+    expect((await app.inject({ method: 'GET', url: '/api/tasks' })).payload).toBe('[]');
+
+    const noKey = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      payload: { prompt: 'x', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('deepseek', 'deepseek-flash') },
+    });
+    expect(noKey.statusCode).toBe(400);
+    expect(json(noKey).error).toContain('还没有配置密钥');
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      payload: { prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') },
+    });
+    expect(created.statusCode).toBe(201);
+    const task = json(created);
+    expect(task.models).toEqual({ supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await svc.manager.get(task.id)!.whenIdle();
+
+    await app.inject({ method: 'PUT', url: '/api/settings', payload: { supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk2', 'w2') } });
+    const again = json(await app.inject({ method: 'GET', url: `/api/tasks/${task.id}` }));
+    expect(again.task.models.worker).toEqual(ref('faux-wrk', 'w1'));
+    expect(again.events.length).toBeGreaterThan(0);
+    expect(again.events[0].seq).toBe(1);
+
+    // 只在请求里没带模型时才使用全局设置
+    const viaDefault = await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: '再来一个', projectPath: newProject() } });
+    expect(viaDefault.statusCode).toBe(201);
+    expect(json(viaDefault).models.worker).toEqual(ref('faux-wrk2', 'w2'));
+  });
+
+  it('任务操作：未知或格式不对的 id 返回 404；改模型、发消息、删除', async () => {
+    await fauxModel('faux-sup', 's1', ['第一轮', '第二轮']);
+    await fauxModel('faux-wrk', 'w1');
+    await fauxModel('faux-wrk2', 'w2');
+    for (const url of ['/api/tasks/t_nonexist1', '/api/tasks/..%2F..%2Fetc']) {
+      expect((await app.inject({ method: 'GET', url })).statusCode).toBe(404);
+    }
+    expect((await app.inject({ method: 'POST', url: '/api/tasks/t_nonexist1/messages', payload: { text: 'x' } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: '/api/tasks/t_nonexist1/abort' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'DELETE', url: '/api/tasks/t_nonexist1' })).statusCode).toBe(404);
+
+    const t = json(
+      await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') } }),
+    );
+    const runner = svc.manager.get(t.id)!;
+    await runner.whenIdle();
+
+    const patched = await app.inject({ method: 'PATCH', url: `/api/tasks/${t.id}/models`, payload: { worker: ref('faux-wrk2', 'w2') } });
+    expect(patched.statusCode).toBe(200);
+    expect(json(patched).models.worker).toEqual(ref('faux-wrk2', 'w2'));
+    expect((await app.inject({ method: 'PATCH', url: `/api/tasks/${t.id}/models`, payload: { worker: ref('nope', 'x') } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: `/api/tasks/${t.id}/messages`, payload: { text: '' } })).statusCode).toBe(400);
+
+    expect((await app.inject({ method: 'POST', url: `/api/tasks/${t.id}/messages`, payload: { text: '继续' } })).statusCode).toBe(202);
+    await runner.whenIdle();
+    const evs = json(await app.inject({ method: 'GET', url: `/api/tasks/${t.id}` })).events as StoredEvent[];
+    expect(evs.filter((e) => e.event.t === 'user').map((e) => (e.event as { text: string }).text)).toEqual(['你好', '继续']);
+
+    expect((await app.inject({ method: 'DELETE', url: `/api/tasks/${t.id}` })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'GET', url: `/api/tasks/${t.id}` })).statusCode).toBe(404);
+    expect(json(await app.inject({ method: 'GET', url: '/api/tasks' }))).toEqual([]);
+  });
+
+  it('安全：非本机的 Host 或 Origin 被拒绝，本机开发页面的 Origin 放行', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: 'evil.example.com' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: 'localhost:3737', origin: 'http://evil.example.com' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: 'localhost:3737', origin: 'null' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: '127.0.0.1:3737', origin: 'http://localhost:5173' } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: '[::1]:3737' } })).statusCode).toBe(200);
+    // WebSocket 同样受限
+    await expect(app.injectWS('/ws', { headers: { host: 'localhost:3737', origin: 'http://evil.example.com' } })).rejects.toThrow(/403/);
+    await expect(app.injectWS('/ws', { headers: { host: 'evil.example.com' } })).rejects.toThrow(/403/);
+  });
+
+  async function openWs() {
+    const ws = await app.injectWS('/ws', { headers: { host: 'localhost:3737', origin: 'http://localhost:5173' } });
+    const msgs: Array<StoredEvent & { error?: string }> = [];
+    ws.on('message', (d: Buffer) => msgs.push(JSON.parse(d.toString())));
+    return { ws, msgs };
+  }
+
+  it('WebSocket：只收到订阅任务的事件；重连带 since 只补发缺的；实时事件不重复、seq 连续', async () => {
+    await fauxModel('faux-sup-a', 'sa', ['A的回复', 'A的第二轮']);
+    await fauxModel('faux-sup-b', 'sb', ['B的回复']);
+    await fauxModel('faux-wrk', 'w1');
+    const a = json(await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: '任务A', projectPath: newProject(), supervisor: ref('faux-sup-a', 'sa'), worker: ref('faux-wrk', 'w1') } }));
+    const b = json(await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: '任务B', projectPath: newProject(), supervisor: ref('faux-sup-b', 'sb'), worker: ref('faux-wrk', 'w1') } }));
+    await Promise.all([svc.manager.get(a.id)!.whenIdle(), svc.manager.get(b.id)!.whenIdle()]);
+    const stored = await svc.store.readEvents(a.id, 0);
+
+    // 1) 订阅 A，从头补发，只含 A 的事件
+    const c1 = await openWs();
+    c1.ws.send(JSON.stringify({ subscribe: a.id }));
+    await waitFor(() => c1.msgs.length >= stored.length, 5000, '补发 A 的全部事件');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(c1.msgs.length).toBe(stored.length);
+    expect(c1.msgs.every((m) => m.taskId === a.id)).toBe(true);
+    expect(JSON.stringify(c1.msgs)).not.toContain('B的回复');
+    expect(c1.msgs.map((m) => m.seq)).toEqual(stored.map((e) => e.seq));
+
+    // 2) 重连带 since，只补发缺的两条
+    const c2 = await openWs();
+    expect(stored.length).toBeGreaterThan(4);
+    const since = stored[stored.length - 4].seq; // since 本身不会重发，所以应补发最后 3 条
+    c2.ws.send(JSON.stringify({ subscribe: a.id, since }));
+    await waitFor(() => c2.msgs.length >= 3, 5000, '补发尾部事件');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(c2.msgs.map((m) => m.seq)).toEqual(stored.slice(-3).map((e) => e.seq));
+
+    // 3) 已订阅的连接继续收到实时事件，seq 连续且不重复；订阅 B 的连接收不到
+    const c3 = await openWs();
+    c3.ws.send(JSON.stringify({ subscribe: b.id, since: 10_000 }));
+    const lastSeq = stored[stored.length - 1].seq;
+    await app.inject({ method: 'POST', url: `/api/tasks/${a.id}/messages`, payload: { text: '继续' } });
+    await svc.manager.get(a.id)!.whenIdle();
+    await waitFor(() => c1.msgs.some((m) => m.seq > lastSeq && m.event.t === 'assistant_end'), 5000, '实时收到 A 的新事件');
+    await new Promise((r) => setTimeout(r, 150));
+    const live = c1.msgs.filter((m) => m.seq > lastSeq).map((m) => m.seq);
+    expect(live[0]).toBe(lastSeq + 1);
+    expect(new Set(live).size).toBe(live.length);
+    expect(live).toEqual(live.map((_, i) => lastSeq + 1 + i));
+    expect(c3.msgs).toEqual([]);
+
+    // 4) 订阅不存在的任务得到错误提示
+    c3.ws.send(JSON.stringify({ subscribe: 't_doesnotexist' }));
+    await waitFor(() => c3.msgs.length > 0, 3000, '收到错误提示');
+    expect(c3.msgs[0].error).toContain('没有这个任务');
+    for (const c of [c1, c2, c3]) c.ws.terminate();
+  });
+});
