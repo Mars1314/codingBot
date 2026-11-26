@@ -1,0 +1,62 @@
+import { isValidTaskId } from '../paths.js';
+import type { ModelRef, TaskRecord } from '../types.js';
+import { DirLocks, TaskRunner } from './taskRunner.js';
+import type { RunnerDeps } from './taskRunner.js';
+import { removeWorkspace } from './workspace.js';
+
+export type ManagerDeps = Omit<RunnerDeps, 'dirLocks'>;
+
+/** 管理所有任务。每个任务一个独立的 TaskRunner，彼此不共享可变状态。 */
+export class TaskManager {
+  private runners = new Map<string, TaskRunner>();
+  private readonly deps: RunnerDeps;
+
+  constructor(deps: ManagerDeps) {
+    this.deps = { ...deps, dirLocks: new DirLocks() };
+  }
+
+  async init(): Promise<void> {
+    for (const t of await this.deps.store.list()) {
+      this.runners.set(t.id, await TaskRunner.restore(this.deps, t));
+    }
+  }
+
+  list(): TaskRecord[] {
+    return [...this.runners.values()].map((r) => r.task).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  get(id: string): TaskRunner | undefined {
+    return isValidTaskId(id) ? this.runners.get(id) : undefined;
+  }
+
+  async create(input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef }): Promise<TaskRunner> {
+    const runner = await TaskRunner.create(this.deps, input);
+    this.runners.set(runner.task.id, runner);
+    try {
+      await runner.send(input.prompt);
+    } catch (e) {
+      this.runners.delete(runner.task.id);
+      await this.deps.store.delete(runner.task.id);
+      await removeWorkspace(runner.task).catch(() => undefined);
+      throw e;
+    }
+    return runner;
+  }
+
+  async remove(id: string, removeWorktree: boolean): Promise<boolean> {
+    const runner = this.get(id);
+    if (!runner) return false;
+    await runner.abort();
+    await runner.whenIdle();
+    runner.dispose();
+    this.runners.delete(id);
+    if (removeWorktree) await removeWorkspace(runner.task);
+    await this.deps.store.delete(id);
+    return true;
+  }
+
+  async shutdown(): Promise<void> {
+    await Promise.allSettled([...this.runners.values()].map((r) => r.abort()));
+    for (const r of this.runners.values()) r.dispose();
+  }
+}

@@ -10,13 +10,13 @@
 
 ## 阶段 0：脚手架
 
-- [ ] 0.1 初始化工作区
+- [x] 0.1 初始化工作区
   - 创建根 `package.json`（`"private": true`，`workspaces: ["server","web"]`，scripts：`dev`、`build`、`test`）。
   - 创建 `server/package.json`（`type: module`，依赖 `fastify`、`@fastify/websocket`、`@earendil-works/pi-coding-agent@1.6.1`、`@earendil-works/pi-ai@1.6.1`、`typebox@1.3.27`；开发依赖 `typescript`、`tsx`、`vitest`、`@types/node`）和 `tsconfig.json`（strict）。
   - 验收：`npm install` 成功；`npx tsc --noEmit -p server` 无错误。
-- [ ] 0.2 把 `docs/probes/*.mjs` 在 `server` 目录下各跑一次，确认当前机器上仍能通过（`probe4.mjs` 应输出 `FILE_WRITTEN "hi from worker\n"`）。
+- [x] 0.2 把 `docs/probes/*.mjs` 在 `server` 目录下各跑一次，确认当前机器上仍能通过（`probe4.mjs` 应输出 `FILE_WRITTEN "hi from worker\n"`）。
   - 验收：把输出贴到 `docs/probes/RESULT.md`。
-- [ ] 0.3 `.gitignore`：`node_modules`、`dist`、`.codingbot`、`*.log`。
+- [x] 0.3 `.gitignore`：`node_modules`、`dist`、`.codingbot`、`*.log`。
 
 ## 阶段 S：真实模型冒烟（必须先做，结果决定是否继续）
 
@@ -40,31 +40,31 @@
 
 ## 阶段 1：存储与设置（对应 R1.5、R7.1）
 
-- [ ] 1.1 `server/src/types.ts`：按 `design.md` 第 4 节原样写入。
+- [x] 1.1 `server/src/types.ts`：按 `design.md` 第 4 节原样写入。
   - 验收：`tsc --noEmit` 通过。
-- [ ] 1.2 `server/src/paths.ts` 与 `storage/jsonFile.ts`（原子写：写 `.tmp` 再 `rename`；读不存在的文件返回默认值）。
+- [x] 1.2 `server/src/paths.ts` 与 `storage/jsonFile.ts`（原子写：写 `.tmp` 再 `rename`；读不存在的文件返回默认值）。
   - 测试：写入后读出相同；写入过程中途抛错不会破坏旧文件。
-- [ ] 1.3 `storage/settingsStore.ts`：`load()`、`save(settings)`，保存前校验（`maxConcurrentTasks` 1–10，`maxWorkerRunsPerTask` 1–100，`checkTimeoutSec` 5–1800，`checkCommand` 为 null 或非空字符串，自定义 provider id 规则）。
+- [x] 1.3 `storage/settingsStore.ts`：`load()`、`save(settings)`，保存前校验（`maxConcurrentTasks` 1–10，`maxWorkerRunsPerTask` 1–100，`checkTimeoutSec` 5–1800，`checkCommand` 为 null 或非空字符串，自定义 provider id 规则）。
   - 测试：保存 → 新建 store 实例再读取 → 内容一致（模拟重启）；非法值抛出带中文原因的错误。
-- [ ] 1.4 `storage/secretsStore.ts`：`set/delete/get/list`，另外导出 `mask(key)`。
+- [x] 1.4 `storage/secretsStore.ts`：`set/delete/get/list`，另外导出 `mask(key)`。
   - 测试：`mask('sk-abcdefgh1234')` 为 `sk-…1234`；长度小于 8 返回 `****`；序列化任何公开返回值时都找不到完整 key。
 
 ## 阶段 2：引擎（对应 R1、R4）
 
-- [ ] 2.1 `engine/modelRuntime.ts`：`getRuntime()`、`applySettingsAndSecrets()`、`listModels()`。
+- [x] 2.1 `engine/modelRuntime.ts`：`getRuntime()`、`applySettingsAndSecrets()`、`listModels()`。
   - 测试：配置 faux provider 后 `listModels()` 含该模型且 `hasAuth` 为 true；删除密钥后变 false；自定义 provider 注册后可在列表中出现。
-- [ ] 2.2 `engine/workspace.ts`：`createWorkspace`、`removeWorkspace`。
+- [x] 2.2 `engine/workspace.ts`：`createWorkspace`、`removeWorkspace`。
   - 测试（用 `os.tmpdir()` 下临时 git 仓库）：git 仓库得到 worktree 和分支；普通目录得到 `isolation:'none'`；路径含空格也能工作。
-- [ ] 2.3 `engine/prompts.ts`：两段系统提示，原文取自 `design.md` 5.3。
-- [ ] 2.4 `engine/scheduler.ts`。
+- [x] 2.3 `engine/prompts.ts`：两段系统提示，原文取自 `design.md` 5.3。
+- [x] 2.4 `engine/scheduler.ts`。
   - 测试：上限为 2 时，第 3 个 `acquire` 保持等待，`release` 一个后立即放行；重复 `release` 不出错；FIFO。
-- [ ] 2.5 `engine/dispatchWorker.ts`。
+- [x] 2.5 `engine/dispatchWorker.ts`。
   - 测试（faux）：主模型脚本调用工具 → 打工脚本用 `write` 写文件 → 主模型收到汇报；超过次数上限返回 `isError`；`signal` abort 后 run 状态为 `aborted`。
-- [ ] 2.5b `engine/runCheck.ts`（见 design 5.4b，对应 R4.7、R4.8、R4.10）。
+- [x] 2.5b `engine/runCheck.ts`（见 design 5.4b，对应 R4.7、R4.8、R4.10）。
   - 测试：命令 `node -e "process.exit(1)"` 返回退出码 1 且 `isError` 为 false；命令 `node -e "setTimeout(()=>{},60000)"` 配合 5 秒超时返回"超时"，且之后进程已不存在（检查进程树被杀）；输出超过 6000 字符时只返回末尾并带省略标记；`checkCommand` 为 null 时返回"未配置检查命令"；工具参数里传入的任何多余字段都被忽略。
-- [ ] 2.6 `engine/taskRunner.ts`。
+- [x] 2.6 `engine/taskRunner.ts`。
   - 测试（faux）：完整跑通一个任务，`events.jsonl` 有 `user`、`tool_start`、`worker_run`、`assistant_end`、`cost`；`task.json` 状态变为 `idle`；重启（新建实例）后能续聊。
-- [ ] 2.7 并发隔离测试：同时启动两个任务，各自使用不同的 faux 打工模型，断言任务 A 的 `events.jsonl`、`task.json`、文件目录都不含任务 B 的内容，且模型名各自正确（对应 R2.5、R3.7）。
+- [x] 2.7 并发隔离测试：同时启动两个任务，各自使用不同的 faux 打工模型，断言任务 A 的 `events.jsonl`、`task.json`、文件目录都不含任务 B 的内容，且模型名各自正确（对应 R2.5、R3.7）。
 
 ## 阶段 3：接口（对应 R1–R5）
 

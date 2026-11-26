@@ -1,0 +1,143 @@
+import { defineTool } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
+import type { UiEvent, WorkerRun } from '../types.js';
+import { assistantText, lastAssistantError } from './pi.js';
+import type { PiSession } from './pi.js';
+
+export interface DispatchCtx {
+  /** 已派工次数（含已结束的） */
+  runCount: () => number;
+  maxRuns: () => number;
+  createWorkerSession: (title: string) => Promise<PiSession>;
+  /** 每次状态变化都会调用，传入的是快照 */
+  onRunUpdate: (run: WorkerRun) => void;
+  onEvent: (e: UiEvent) => void;
+  addWorkerCost: (usd: number) => void;
+  /** 打工会话创建后、结束后分别调用，用于让 TaskRunner 在中止时直接停掉它 */
+  onWorkerSession?: (s: PiSession | null) => void;
+}
+
+const MAX_SUMMARY = 4000;
+
+function buildWorkOrder(p: { title: string; instructions: string; files: string[]; acceptance: string }): string {
+  const files = p.files.length > 0 ? p.files.map((f) => `- ${f}`).join('\n') : '（未限定，请只改与工单直接相关的文件）';
+  return `# 工单：${p.title}\n\n## 说明\n${p.instructions}\n\n## 允许修改的文件\n${files}\n\n## 验收标准\n${p.acceptance}`;
+}
+
+function newRunId(): string {
+  return `r_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function makeDispatchWorker(ctx: DispatchCtx) {
+  return defineTool({
+    name: 'dispatch_worker',
+    label: '派工',
+    description:
+      '把一个小工单派给打工模型执行，并返回它的汇报。打工模型看不到你和用户的对话，所以工单必须自包含。一个工单只做一件事。',
+    parameters: Type.Object({
+      title: Type.String({ description: '工单标题' }),
+      instructions: Type.String({ description: '具体要做什么' }),
+      files: Type.Array(Type.String(), { description: '允许修改的文件或目录' }),
+      acceptance: Type.String({ description: '验收标准，最好是可执行的检查' }),
+    }),
+    executionMode: 'sequential',
+    async execute(_toolCallId, params, signal) {
+      const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
+
+      if (ctx.runCount() >= ctx.maxRuns()) {
+        return fail(`已达到最大派工次数（${ctx.maxRuns()}），不能再派工。请根据现有结果向用户收尾。`);
+      }
+      const run: WorkerRun = {
+        id: newRunId(),
+        title: params.title,
+        status: 'running',
+        sessionFile: null,
+        cost: 0,
+        startedAt: Date.now(),
+        endedAt: null,
+        summary: null,
+      };
+      const publish = () => ctx.onRunUpdate({ ...run });
+      publish();
+
+      let worker: PiSession | null = null;
+      let unsubscribe: () => void = () => undefined;
+      const onAbort = () => {
+        void worker?.abort();
+      };
+      try {
+        worker = await ctx.createWorkerSession(params.title);
+        run.sessionFile = worker.sessionFile ?? null;
+        publish();
+        ctx.onWorkerSession?.(worker);
+
+        unsubscribe = worker.subscribe((e) => {
+          switch (e.type) {
+            case 'message_update':
+              if (e.assistantMessageEvent.type === 'text_delta') {
+                ctx.onEvent({ t: 'assistant_delta', scope: 'worker', runId: run.id, delta: e.assistantMessageEvent.delta });
+              }
+              break;
+            case 'message_end':
+              if (e.message.role === 'assistant') {
+                ctx.onEvent({ t: 'assistant_end', scope: 'worker', runId: run.id, text: assistantText(e.message) });
+                const usd = (e.message as { usage?: { cost?: { total?: number } } }).usage?.cost?.total ?? 0;
+                if (usd > 0) {
+                  run.cost += usd;
+                  ctx.addWorkerCost(usd);
+                }
+              }
+              break;
+            case 'tool_execution_start':
+              ctx.onEvent({ t: 'tool_start', scope: 'worker', runId: run.id, name: e.toolName, args: e.args });
+              break;
+            case 'tool_execution_end':
+              ctx.onEvent({ t: 'tool_end', scope: 'worker', runId: run.id, name: e.toolName, isError: !!e.isError });
+              break;
+          }
+        });
+
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) onAbort();
+        await worker.prompt(buildWorkOrder(params));
+
+        if (signal?.aborted) {
+          run.status = 'aborted';
+          run.summary = '已中止';
+          return fail('工单被用户中止');
+        }
+        const err = lastAssistantError(worker);
+        if (err) {
+          run.status = 'error';
+          run.summary = err.slice(0, MAX_SUMMARY);
+          return fail(`打工模型调用失败：${err.slice(0, 500)}`);
+        }
+        const summary = (worker.getLastAssistantText() ?? '').trim().slice(0, MAX_SUMMARY);
+        run.status = 'done';
+        run.summary = summary || null;
+        return { content: [{ type: 'text' as const, text: summary || '（打工模型没有给出汇报）' }], details: {} };
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        if (signal?.aborted) {
+          run.status = 'aborted';
+          run.summary = '已中止';
+          return fail('工单被用户中止');
+        }
+        run.status = 'error';
+        run.summary = message.slice(0, MAX_SUMMARY);
+        return fail(`派工失败：${message.slice(0, 500)}`);
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+        unsubscribe();
+        run.endedAt = Date.now();
+        publish();
+        ctx.onWorkerSession?.(null);
+        try {
+          worker?.dispose();
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+  });
+}

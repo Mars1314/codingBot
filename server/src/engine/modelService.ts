@@ -1,0 +1,127 @@
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import { paths } from '../paths.js';
+import type { ModelInfo, ModelRef, Settings } from '../types.js';
+
+type PiModel = NonNullable<ReturnType<ModelRuntime['getModel']>>;
+
+export class ModelService {
+  private keyed = new Set<string>();
+  private custom = new Set<string>();
+  private builtinIds: Set<string>;
+
+  private constructor(readonly runtime: ModelRuntime) {
+    this.builtinIds = new Set(runtime.getProviders().map((p) => p.id));
+  }
+
+  static async create(): Promise<ModelService> {
+    const dir = paths.piAgentDir();
+    mkdirSync(dir, { recursive: true });
+    const runtime = await ModelRuntime.create({ authPath: path.join(dir, 'auth.json'), modelsPath: path.join(dir, 'models.json') });
+    return new ModelService(runtime);
+  }
+
+  /** 内置 provider 的 id（创建时的快照，自定义 provider 不在其中） */
+  builtinProviderIds(): ReadonlySet<string> {
+    return this.builtinIds;
+  }
+
+  /** 把自定义 provider 和密钥应用到运行时。启动时、保存设置后、改密钥后都要调用。 */
+  async apply(settings: Settings, secrets: Record<string, string>): Promise<void> {
+    const wanted = new Set(settings.customProviders.map((p) => p.id));
+    for (const id of this.custom) {
+      if (!wanted.has(id)) {
+        try {
+          this.runtime.unregisterProvider(id);
+        } catch {
+          /* 已不存在 */
+        }
+        this.custom.delete(id);
+      }
+    }
+    for (const p of settings.customProviders) {
+      try {
+        this.runtime.unregisterProvider(p.id);
+      } catch {
+        /* 首次注册 */
+      }
+      this.runtime.registerProvider(p.id, {
+        name: p.name,
+        baseUrl: p.baseUrl,
+        api: p.api,
+        models: p.models.map((m) => ({
+          id: m.id,
+          name: m.name,
+          reasoning: m.reasoning,
+          input: ['text'] as ('text' | 'image')[],
+          cost: { ...m.cost },
+          contextWindow: m.contextWindow,
+          maxTokens: m.maxTokens,
+          ...(m.compat ? { compat: m.compat } : {}),
+        })),
+      } as Parameters<ModelRuntime['registerProvider']>[1]);
+      this.custom.add(p.id);
+    }
+    // 先注册 provider，再设置密钥（重新注册会丢掉旧的运行时密钥）
+    for (const [id, key] of Object.entries(secrets)) {
+      try {
+        await this.runtime.setRuntimeApiKey(id, key);
+      } catch {
+        /* provider 已不存在（例如自定义 provider 被删），忽略 */
+      }
+    }
+    for (const id of this.keyed) {
+      if (!(id in secrets)) {
+        try {
+          await this.runtime.removeRuntimeApiKey(id);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    this.keyed = new Set(Object.keys(secrets));
+  }
+
+  isCustom(providerId: string): boolean {
+    return this.custom.has(providerId);
+  }
+
+  listProviders(): Array<{ id: string; name: string; custom: boolean }> {
+    return this.runtime.getProviders().map((p) => ({ id: p.id, name: p.name ?? p.id, custom: this.custom.has(p.id) }));
+  }
+
+  listModels(providerFilter?: string): ModelInfo[] {
+    const out: ModelInfo[] = [];
+    for (const p of this.runtime.getProviders()) {
+      if (providerFilter && p.id !== providerFilter) continue;
+      const hasAuth = this.runtime.hasConfiguredAuth(p.id);
+      for (const m of this.runtime.getModels(p.id)) {
+        out.push({
+          provider: p.id,
+          providerName: p.name ?? p.id,
+          id: m.id,
+          name: m.name,
+          reasoning: !!m.reasoning,
+          thinkingLevels: getSupportedThinkingLevels(m) as string[],
+          cost: { input: m.cost.input, output: m.cost.output, cacheRead: m.cost.cacheRead, cacheWrite: m.cost.cacheWrite },
+          hasAuth,
+        });
+      }
+    }
+    return out;
+  }
+
+  getModel(ref: Pick<ModelRef, 'provider' | 'modelId'>): PiModel | undefined {
+    return this.runtime.getModel(ref.provider, ref.modelId);
+  }
+
+  /** 模型存在且有密钥才返回，否则抛带中文原因的错误。 */
+  getUsableModel(ref: ModelRef, label: string): PiModel {
+    const model = this.getModel(ref);
+    if (!model) throw new Error(`${label}：找不到模型 ${ref.provider}/${ref.modelId}`);
+    if (!this.runtime.hasConfiguredAuth(ref.provider)) throw new Error(`${label}：${ref.provider} 还没有配置密钥`);
+    return model;
+  }
+}
