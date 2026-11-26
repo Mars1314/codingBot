@@ -215,6 +215,38 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     ra.task.models.worker = ref('faux-wrk-b', 'wb');
   }, 60000);
 
+  it('中止后主模型不会再多调用一轮（脚本里剩下的回复没有被消耗）', async () => {
+    const sup = await registerFaux(env, 'faux-sup-x', 's');
+    const wrk = await registerFaux(env, 'faux-wrk-x', 'w', { tokensPerSecond: 3 });
+    wrk.setResponses([fauxAssistantMessage('这是一段很长的回复，'.repeat(30))]);
+    sup.setResponses([
+      fauxAssistantMessage([dispatchCall('慢工单', 'slow.txt')], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('中止之后不应该再轮到我'),
+    ]);
+    const r = await env.manager.create({ prompt: '慢任务', projectPath: newProject(), supervisor: ref('faux-sup-x', 's'), worker: ref('faux-wrk-x', 'w') });
+    await waitFor(() => workerStreaming(r), 20000, '打工模型开始输出');
+    expect(sup.getPendingResponseCount()).toBe(1); // 第一条（派工）已用掉，还剩一条
+    await r.abort();
+    await sleep(800);
+    expect(sup.getPendingResponseCount()).toBe(1); // 中止后没有再调用主模型
+    expect(r.task.status).toBe('aborted');
+    expect(JSON.stringify(await events(r))).not.toContain('中止之后不应该再轮到我');
+  }, 60000);
+
+  it('同一条消息里有两个派工：中止第一个后，第二个不会再启动打工会话', async () => {
+    const sup = await registerFaux(env, 'faux-sup-y', 's');
+    const wrk = await registerFaux(env, 'faux-wrk-y', 'w', { tokensPerSecond: 3 });
+    wrk.setResponses([fauxAssistantMessage('这是一段很长的回复，'.repeat(30)), fauxAssistantMessage('第二个工单不应该被执行')]);
+    sup.setResponses([fauxAssistantMessage([dispatchCall('工单一', 'one.txt'), dispatchCall('工单二', 'two.txt')], { stopReason: 'toolUse' })]);
+    const r = await env.manager.create({ prompt: '两个活', projectPath: newProject(), supervisor: ref('faux-sup-y', 's'), worker: ref('faux-wrk-y', 'w') });
+    await waitFor(() => workerStreaming(r), 20000, '第一个打工开始输出');
+    await r.abort();
+    await sleep(800);
+    expect(r.task.workerRuns.map((x) => x.title)).toEqual(['工单一']); // 没有出现“工单二”
+    expect(wrk.getPendingResponseCount()).toBe(1); // 第二个打工的回复没有被消耗
+    expect(r.task.status).toBe('aborted');
+  }, 60000);
+
   it('并发上限为 1：第二个任务排队，第一个被中止后自动开始并完成', async () => {
     env.settings.maxConcurrentTasks = 1;
     const ra = await startSlowTask('慢任务', 'a', newProject());

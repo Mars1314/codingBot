@@ -31,8 +31,11 @@ npm run dev -w web          # 另开一个终端，启动前端 http://127.0.0.1
 npm test                    # 后端：存储、引擎、接口（用假模型，不花钱）
 npm test -w web             # 前端：时间线逻辑
 npm run typecheck
-node server/scripts/live-check.mjs   # 真实启动服务并自检
+node server/scripts/live-check.mjs   # 真实启动服务并自检（不需要 key）
+node server/scripts/dev-check.mjs    # 开发模式自检：演示后端 + vite 代理（不需要 key）
 ```
+
+端到端（会真实调用模型，花几美分）：先在环境变量里设置 `E2E_SUP_KEY`、`E2E_WRK_KEY`（可选 `E2E_BASE`、`E2E_SUP_MODEL`、`E2E_WRK_MODEL`、`E2E_MAX_USD`），再运行 `node server/scripts/e2e-real.mjs`。它用临时目录，key 不会落盘，超过预算自动中止。
 
 ## 数据保存在哪里
 
@@ -51,6 +54,7 @@ node server/scripts/live-check.mjs   # 真实启动服务并自检
 - **API Key 明文保存**在 `secrets.json`，请勿在共用电脑上使用。
 - 非 git 目录没有隔离，同一目录同时只允许一个运行中的任务。
 - git worktree 只包含已提交的文件，项目里未提交的改动和未跟踪的文件不会出现在 worktree 里。
+- Windows 上 worktree 检出的文件换行可能和原目录不同（git 的换行转换），比较文件哈希会不一致，请用 `git diff` 判断。
 - 费用按模型返回的用量乘以模型目录里的单价估算。自定义 provider 的单价由你填写，填错会算错；中转站的实际扣费以它的后台为准。
 - 经过第三方中转站时，你的提示词和项目代码都会经过它。
 - 省钱效果没有经过对照实验验证，不要把设计文档里的估算当结论。
