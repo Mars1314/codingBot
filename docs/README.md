@@ -19,6 +19,7 @@
 | 5 | [`.kiro/specs/supervisor-worker/design.md`](../.kiro/specs/supervisor-worker/design.md) | 技术栈、目录、类型、接口 | 执行模型 |
 | 6 | [`.kiro/specs/supervisor-worker/tasks.md`](../.kiro/specs/supervisor-worker/tasks.md) | 按顺序执行的任务清单 | 执行模型 |
 | 7 | [executor-prompt.md](executor-prompt.md) | 粘贴给便宜模型的开工指令 | 用户 |
+| 8 | [`.kiro/specs/desktop-ux-v2/`](../.kiro/specs/desktop-ux-v2/requirements.md) | **第二轮**：桌面版 + 交互对齐 ZCode（现状差距、需求、设计、任务） | 所有人 |
 | - | [probes/](probes/) 与 [probes/RESULT.md](probes/RESULT.md) | 已跑通的探针脚本和结果（含真实模型冒烟） | 开发者 |
 
 ## 约定
