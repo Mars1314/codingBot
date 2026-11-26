@@ -1,10 +1,18 @@
 // 与后端共用的类型，统一从这里引用。
 export type {
+  ApprovalDecision,
+  ApprovalInfo,
+  ChangedFile,
+  ChangesResult,
+  ContextUsageInfo,
   CustomApiType,
   CustomModel,
   CustomProvider,
+  MemoryItem,
   ModelInfo,
   ModelRef,
+  PermissionMode,
+  ProjectInfo,
   ProviderInfo,
   Scope,
   Settings,

@@ -1,11 +1,16 @@
-import type { StoredEvent, WorkerRun } from './types';
+import type { ApprovalDecision, ApprovalInfo, StoredEvent, WorkerRun } from './types';
 
 export type TimelineItem =
   | { kind: 'user'; seq: number; text: string }
   | { kind: 'sup'; seq: number; text: string; done: boolean }
+  | { kind: 'thinking'; seq: number; text: string; done: boolean; durationMs: number; scope: 'supervisor' }
   | { kind: 'tool'; seq: number; name: string; args: unknown; done: boolean; isError: boolean }
   | { kind: 'run'; seq: number; runId: string }
   | { kind: 'check'; seq: number; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
+  | { kind: 'approval'; seq: number; approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }
+  | { kind: 'compaction'; seq: number; reason: string; done: boolean; ok?: boolean; error?: string }
+  | { kind: 'memory'; seq: number; id: string; text: string; accepted: boolean | null }
+  | { kind: 'merged'; seq: number; commit: string; into: string }
   | { kind: 'error'; seq: number; message: string };
 
 export interface WorkerTool {
@@ -19,9 +24,15 @@ export interface RunDetail {
   run: WorkerRun;
   /** 正在输出、尚未结束的文字 */
   streaming: string;
+  /** 正在思考的内容、已结束的思考耗时 */
+  thinking: string;
+  thinkingDone: boolean;
+  thinkingMs: number;
   tools: WorkerTool[];
   /** 打工每条结束的文字消息，最后一条通常是汇报 */
   reports: string[];
+  /** 这个工单里等待用户处理的审批 */
+  approvals: Array<{ approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }>;
 }
 
 /** 把事件流整理成界面要显示的时间线。纯函数，可重复调用。 */
@@ -29,14 +40,22 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
   const items: TimelineItem[] = [];
   const runs: Record<string, RunDetail> = {};
   let openSup: Extract<TimelineItem, { kind: 'sup' }> | null = null;
+  let openThink: Extract<TimelineItem, { kind: 'thinking' }> | null = null;
+  let openCompaction: Extract<TimelineItem, { kind: 'compaction' }> | null = null;
+  const approvals = new Map<string, Extract<TimelineItem, { kind: 'approval' }>>();
+  const memories = new Map<string, Extract<TimelineItem, { kind: 'memory' }>>();
 
   const detail = (id: string, fallback?: WorkerRun): RunDetail => {
     if (!runs[id]) {
       runs[id] = {
         run: fallback ?? { id, title: '工单', status: 'running', sessionFile: null, cost: 0, startedAt: 0, endedAt: null, summary: null },
         streaming: '',
+        thinking: '',
+        thinkingDone: false,
+        thinkingMs: 0,
         tools: [],
         reports: [],
+        approvals: [],
       };
     }
     return runs[id];
@@ -46,7 +65,38 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
     switch (e.t) {
       case 'user':
         openSup = null;
+        openThink = null;
         items.push({ kind: 'user', seq, text: e.text });
+        break;
+      case 'thinking_delta':
+        if (e.scope === 'supervisor') {
+          if (!openThink) {
+            openThink = { kind: 'thinking', seq, text: '', done: false, durationMs: 0, scope: 'supervisor' };
+            items.push(openThink);
+          }
+          openThink.text += e.delta;
+        } else if (e.runId) {
+          const d = detail(e.runId);
+          d.thinking += e.delta;
+          d.thinkingDone = false;
+        }
+        break;
+      case 'thinking_end':
+        if (e.scope === 'supervisor') {
+          if (openThink) {
+            openThink.text = e.text || openThink.text;
+            openThink.done = true;
+            openThink.durationMs = e.durationMs;
+          } else if (e.text.trim()) {
+            items.push({ kind: 'thinking', seq, text: e.text, done: true, durationMs: e.durationMs, scope: 'supervisor' });
+          }
+          openThink = null;
+        } else if (e.runId) {
+          const d = detail(e.runId);
+          d.thinking = e.text || d.thinking;
+          d.thinkingDone = true;
+          d.thinkingMs = e.durationMs;
+        }
         break;
       case 'assistant_delta':
         if (e.scope === 'supervisor') {
@@ -70,6 +120,10 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
             items.push({ kind: 'sup', seq, text: e.text, done: true });
           }
           openSup = null;
+          if (openThink) {
+            openThink.done = true;
+            openThink = null;
+          }
         } else if (e.runId) {
           const d = detail(e.runId);
           if (e.text.trim()) d.reports.push(e.text);
@@ -79,7 +133,7 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
       case 'tool_start':
         if (e.scope === 'supervisor') {
           // 派工和检查有各自的卡片，不重复显示
-          if (e.name !== 'dispatch_worker' && e.name !== 'run_check') items.push({ kind: 'tool', seq, name: e.name, args: e.args, done: false, isError: false });
+          if (e.name !== 'dispatch_worker' && e.name !== 'run_check' && e.name !== 'propose_memory') items.push({ kind: 'tool', seq, name: e.name, args: e.args, done: false, isError: false });
         } else if (e.runId) {
           detail(e.runId).tools.push({ name: e.name, args: e.args, done: false, isError: false });
         }
@@ -106,10 +160,52 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         const existed = !!runs[e.run.id];
         const d = detail(e.run.id, e.run);
         d.run = e.run;
-        if (!existed) items.push({ kind: 'run', seq, runId: e.run.id });
-        else if (!items.some((it) => it.kind === 'run' && it.runId === e.run.id)) items.push({ kind: 'run', seq, runId: e.run.id });
+        if (!existed || !items.some((it) => it.kind === 'run' && it.runId === e.run.id)) items.push({ kind: 'run', seq, runId: e.run.id });
         break;
       }
+      case 'approval_request': {
+        const it: Extract<TimelineItem, { kind: 'approval' }> = { kind: 'approval', seq, approval: e.approval, decision: null };
+        approvals.set(e.approval.id, it);
+        items.push(it);
+        const d = detail(e.approval.runId);
+        d.approvals.push(it);
+        break;
+      }
+      case 'approval_resolved': {
+        const it = approvals.get(e.id);
+        if (it) {
+          it.decision = e.decision;
+          if (e.feedback) it.feedback = e.feedback;
+        }
+        break;
+      }
+      case 'compaction':
+        if (e.phase === 'start') {
+          openCompaction = { kind: 'compaction', seq, reason: e.reason, done: false };
+          items.push(openCompaction);
+        } else if (openCompaction) {
+          openCompaction.done = true;
+          openCompaction.ok = e.ok;
+          if (e.error) openCompaction.error = e.error;
+          openCompaction = null;
+        } else {
+          items.push({ kind: 'compaction', seq, reason: e.reason, done: true, ok: e.ok, ...(e.error ? { error: e.error } : {}) });
+        }
+        break;
+      case 'memory_proposal': {
+        const it: Extract<TimelineItem, { kind: 'memory' }> = { kind: 'memory', seq, id: e.id, text: e.text, accepted: null };
+        memories.set(e.id, it);
+        items.push(it);
+        break;
+      }
+      case 'memory_resolved': {
+        const it = memories.get(e.id);
+        if (it) it.accepted = e.accepted;
+        break;
+      }
+      case 'merged':
+        items.push({ kind: 'merged', seq, commit: e.commit, into: e.into });
+        break;
       case 'check':
         items.push({ kind: 'check', seq, exitCode: e.exitCode, timedOut: e.timedOut, durationMs: e.durationMs, output: e.output });
         break;
@@ -117,8 +213,13 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         items.push({ kind: 'error', seq, message: e.message });
         break;
       default:
-        break; // status、cost 不进时间线
+        break; // status、cost、context 不进时间线
     }
   }
   return { items, runs };
+}
+
+/** 当前还在等用户处理的审批（按时间顺序） */
+export function pendingApprovals(items: TimelineItem[]): Array<Extract<TimelineItem, { kind: 'approval' }>> {
+  return items.filter((i): i is Extract<TimelineItem, { kind: 'approval' }> => i.kind === 'approval' && i.decision === null);
 }

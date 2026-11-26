@@ -1,4 +1,4 @@
-import type { CustomProvider, ModelInfo, ProviderInfo, Settings, StoredEvent, TaskRecord } from '../../server/src/types';
+import type { ContextUsageInfo, CustomProvider, ModelInfo, ProjectInfo, ProviderInfo, Settings, StoredEvent, TaskRecord, ApprovalInfo } from './types';
 
 export type { CustomProvider, ModelInfo, ProviderInfo, Settings, StoredEvent, TaskRecord };
 
@@ -27,4 +27,6 @@ export const getSettings = () => api<Settings>('GET', '/api/settings');
 export const getModels = () => api<ModelInfo[]>('GET', '/api/models');
 export const getProviders = () => api<ProviderInfo[]>('GET', '/api/providers');
 export const getTasks = () => api<TaskRecord[]>('GET', '/api/tasks');
-export const getTask = (id: string) => api<{ task: TaskRecord; events: StoredEvent[] }>('GET', `/api/tasks/${id}`);
+export const getTask = (id: string) =>
+  api<{ task: TaskRecord; events: StoredEvent[]; pendingApprovals: ApprovalInfo[]; context: ContextUsageInfo | null }>('GET', `/api/tasks/${id}`);
+export const getProjects = () => api<ProjectInfo[]>('GET', '/api/projects');

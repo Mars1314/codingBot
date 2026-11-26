@@ -1,0 +1,79 @@
+import { Children, isValidElement, memo, useState } from 'react';
+import type { ReactNode } from 'react';
+import ReactMarkdown from 'react-markdown';
+import type { Components } from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
+import remarkGfm from 'remark-gfm';
+import { desktop } from '../platform';
+
+function textOf(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (isValidElement(node)) return textOf((node.props as { children?: ReactNode }).children);
+  return '';
+}
+
+export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      className="rounded px-1.5 py-0.5 text-[11px] text-fg-faint hover:bg-hover hover:text-fg"
+      onClick={() => {
+        void navigator.clipboard?.writeText(text).then(() => {
+          setDone(true);
+          setTimeout(() => setDone(false), 1500);
+        });
+      }}
+    >
+      {done ? '已复制' : label}
+    </button>
+  );
+}
+
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const child = Children.toArray(children)[0];
+  const className = isValidElement(child) ? ((child.props as { className?: string }).className ?? '') : '';
+  const lang = /language-([\w+-]+)/.exec(className)?.[1] ?? '';
+  const code = textOf(children).replace(/\n$/, '');
+  return (
+    <div className="codeblock">
+      <div className="code-head">
+        <span>{lang || '代码'}</span>
+        <CopyButton text={code} />
+      </div>
+      <pre>{children}</pre>
+    </div>
+  );
+}
+
+const components: Components = {
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  // 链接一律在系统浏览器里打开（桌面版拦截了页面内跳转），并且只允许 http(s)
+  a: ({ href, children }) => {
+    const ok = typeof href === 'string' && /^https?:\/\//i.test(href);
+    return ok ? (
+      <a href={href} target="_blank" rel="noreferrer noopener" onClick={() => void desktop()}>
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    );
+  },
+  // 不加载远程图片，避免模型输出的图片地址泄露信息或触发请求
+  img: ({ alt }) => <span className="text-fg-faint">[图片：{alt || '未命名'}]</span>,
+};
+
+/**
+ * 不使用 rehype-raw，所以模型输出里的 <script>、<iframe>、onerror 等原始 HTML 只会被当成文字显示。
+ * 语法高亮的语言找不到时静默忽略，不报错。
+ */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  return (
+    <div className="md">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={components}>
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+});
