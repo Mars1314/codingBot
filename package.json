@@ -15,5 +15,11 @@
     "build": "npm run build -w server && npm run build -w web",
     "test": "npm run test -w server",
     "typecheck": "npm run typecheck -w server"
+  },
+  "optionalDependencies": {
+    "@esbuild/win32-x64": "0.28.2",
+    "@rolldown/binding-win32-x64-msvc": "1.3.4",
+    "@tailwindcss/oxide-win32-x64-msvc": "4.3.5",
+    "lightningcss-win32-x64-msvc": "1.33.0"
   }
 }

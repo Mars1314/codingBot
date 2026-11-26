@@ -293,3 +293,18 @@ export function makeRunCheck(ctx: {
 - 全部用 `fauxProvider`（从 `@earendil-works/pi-ai` 导入），`runtime.registerNativeProvider(handle.provider)` 注册，模型取 `handle.getModel()`。参考 `docs/probes/probe4.mjs`（已跑通）。
 - 必写测试：settings/secrets 持久化往返、key 掩码、scheduler 排队与释放、两个任务并发互不串事件、`dispatch_worker` 次数上限、abort 级联、重启恢复。
 - 真实 API 只做一次手动冒烟，记在 `docs/smoke.md`，包含真实费用是否非 0 的观察。
+
+## 10. 实现与设计的差异（2026-11-26，按实际代码核对）
+
+以下几处实现和上文不同，以代码为准：
+
+1. **模型运行时**：设计里的 `getRuntime()` 单例，实现为 `engine/modelService.ts` 的 `ModelService` 类（`create()`、`apply(settings, secrets)`、`listModels()`、`getUsableModel(ref, label)`）。每个测试可以各建一个，互不影响。
+2. **新增的文件**：`engine/pi.ts`（pi 会话的共用辅助）、`engine/eventHub.ts`（按任务分发事件）、`engine/taskManager.ts`（管理所有任务）、`services.ts`（把存储、模型、任务管理器装配起来）、`storage/taskStore.ts`。设计里的 `api/routes.ts` 和 `api/ws.ts` 合并为 `api/app.ts`。
+3. **自定义 provider 的模型多了可选的 `compat`**：冒烟时发现经中转站调用 DeepSeek 可能需要它（例如 `requiresReasoningContentOnAssistantMessages`）。是否必需没有做对照验证。
+4. **本机访问限制**（对应 R7）：服务只接受 Host 为 `localhost`、`127.0.0.1`、`[::1]` 的请求；带 Origin 头时，Origin 也必须是本机，`null` 也拒绝。WebSocket 同样适用。用来防止别的网站通过用户的浏览器操作本地服务。
+5. **非 git 目录互斥**由 `engine/taskRunner.ts` 里的 `DirLocks` 实现，在 `send()` 时同步检查并抛错，接口返回 409。
+6. **中止**：`TaskRunner.abort()` 除了中止主会话（会通过 signal 级联到打工会话），还会直接调用当前打工会话的 `abort()`，作为双保险。已用慢速假模型测过两条路径。
+7. **费用**：pi 自带的 faux 假模型会用自己的估算覆盖用量，`cost.total` 恒为 0，所以自动测试里的费用累计是分层测的：`dispatch_worker` 用假的打工会话注入 `usage`，`TaskRunner` 直接调用其累计方法。**真实模型的用量到费用的链路只由阶段 S 的冒烟验证过。**
+8. **依赖版本**：除 pi 两个包（1.6.1）和 typebox（1.3.27）按设计锁定外，其余取安装时的最新版：typescript 7.0.2、vitest 5.1.2、vite 8.4.0、fastify 5.12.8、@fastify/websocket 11.3.7、react 19.3、tailwindcss 4.3。
+9. **Windows 安装坑**：npm 分多次安装时会漏掉原生可选依赖（rolldown、lightningcss 等），表现为 `Cannot find native binding`。解决办法是删掉 `node_modules` 和 `package-lock.json` 后在根目录一次性 `npm install`。已写入 README。
+10. **前端**：`web/src/types.ts` 统一再导出后端类型；事件流到界面时间线的转换是纯函数 `web/src/timeline.ts`，有单元测试。侧栏的任务列表每 3 秒轮询一次，当前任务靠 WebSocket 实时更新。

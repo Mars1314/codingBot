@@ -1,0 +1,65 @@
+@import 'tailwindcss';
+
+/* 深色主题，色值取自 ZCode 的 neutral 色板（见 docs/00-research-notes.md 第 6 节） */
+@theme {
+  --color-app: #171717;
+  --color-sidebar: #0a0a0a;
+  --color-card: #262626;
+  --color-card-2: #303030;
+  --color-fg: #e5e5e5;
+  --color-fg-subtle: rgb(229 229 229 / 0.6);
+  --color-fg-faint: rgb(229 229 229 / 0.35);
+  --color-line: rgb(250 250 250 / 0.1);
+  --color-line-strong: rgb(250 250 250 / 0.25);
+  --color-hover: rgb(255 255 255 / 0.1);
+  --color-surface: rgb(255 255 255 / 0.05);
+  --color-bubble: rgb(255 255 255 / 0.08);
+  --color-brand: #0ea5e9;
+  --color-ok: #22c55e;
+  --color-warn: #eab308;
+  --color-err: #ef4444;
+  --font-sans: system-ui, 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  --font-mono: ui-monospace, Consolas, 'Cascadia Mono', 'Microsoft YaHei UI', monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--color-app);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  color-scheme: dark;
+}
+body {
+  overflow: hidden;
+}
+*:focus {
+  outline: none;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.15);
+  border-radius: 8px;
+}
+textarea,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+.md-pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}

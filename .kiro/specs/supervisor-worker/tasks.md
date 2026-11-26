@@ -77,15 +77,18 @@
 
 ## 阶段 4：前端
 
-- [ ] 4.1 `web` 脚手架（Vite + React + TS + Tailwind v4），`styles.css` 写入 `design.md` 第 7 节的主题变量，`vite.config.ts` 把 `/api` 与 `/ws` 代理到 3737。
+> **验证边界（2026-11-26）**：这台机器上没有 Edge、Chrome 或 Firefox，所以界面**没有在真实浏览器里目视检查过**。已经验证的：类型检查、生产构建、23 个 jsdom 交互测试（点击、请求体、切换任务、实时事件去重）、开发模式下页面/Tailwind 编译/经 vite 代理的 `/api` 与 `/ws`（`server/scripts/dev-check.mjs`）。**没有验证的：实际的视觉布局、间距、颜色观感、响应式表现。** 用户第一次打开后请重点看这些，有问题再改。
+> 想看效果但不想配 key：在 server 目录运行 `node --import tsx scripts/demo-server.ts`，再在 web 目录运行 `npx vite`，打开 http://127.0.0.1:5173 。
+
+- [x] 4.1 `web` 脚手架（Vite + React + TS + Tailwind v4），`styles.css` 写入 `design.md` 第 7 节的主题变量，`vite.config.ts` 把 `/api` 与 `/ws` 代理到 3737。
   - 验收：`npm run dev -w web` 页面可打开，背景色为 `#171717`。
-- [ ] 4.2 `api.ts`（带类型的 fetch 封装）与 `store.tsx`（任务列表、当前任务、事件流、设置）。
-- [ ] 4.3 `Sidebar.tsx` + `Home.tsx` + `Composer.tsx` + `ModelPicker.tsx`：布局参照 `docs/00-research-notes.md` 第 6 节；输入框底行右侧有 `主`、`工` 两个选择器。
+- [x] 4.2 `api.ts`（带类型的 fetch 封装）与 `store.tsx`（任务列表、当前任务、事件流、设置）。
+- [x] 4.3 `Sidebar.tsx` + `Home.tsx` + `Composer.tsx` + `ModelPicker.tsx`：布局参照 `docs/00-research-notes.md` 第 6 节；输入框底行右侧有 `主`、`工` 两个选择器。
   - 验收：选择器只允许选已配置 key 的模型；修改后点发送，`POST /api/tasks` 的 body 里带有所选 `supervisor`、`worker`（用浏览器开发者工具或测试断言）。
-- [ ] 4.4 `SettingsDialog.tsx`：模型、密钥、自定义 provider 三个页签；"模型"页签里另加"检查命令"输入框（可空）和超时秒数，旁边提示"以当前用户权限执行"。
+- [x] 4.4 `SettingsDialog.tsx`：模型、密钥、自定义 provider 三个页签；"模型"页签里另加"检查命令"输入框（可空）和超时秒数，旁边提示"以当前用户权限执行"。
   - 验收（手动，写进 `docs/smoke.md`）：填 key → 保存 → 关闭页面 → 重启服务 → 重新打开，主/工模型仍在，key 只显示掩码，且无需重填即可发起任务（对应 R1.6）。
-- [ ] 4.5 `TaskView.tsx` + `WorkerRunCard.tsx`：实时显示事件流、工单卡片、费用、中止按钮；刷新页面后历史可恢复。
-- [ ] 4.6 任务切换隔离验收：同时打开两个任务，来回切换，各自内容不串（对应 R3.7）。
+- [x] 4.5 `TaskView.tsx` + `WorkerRunCard.tsx`：实时显示事件流、工单卡片、费用、中止按钮；刷新页面后历史可恢复。
+- [x] 4.6 任务切换隔离验收：同时打开两个任务，来回切换，各自内容不串（对应 R3.7）。
 
 ## 阶段 5：收尾
 
@@ -97,4 +100,4 @@
 - [ ] 5.2 中止验收：任务运行到打工阶段时点中止，确认打工会话也停止（对应 R4.6），记录结果。
 - [ ] 5.3 在 Windows 上验证打工模型的 `bash` 工具可用（Git Bash）；若不可用，把现象写入 `docs/open-questions.md`，由用户决定是否改用 `powershell` 工具，**不要自行更换**。
 - [ ] 5.4 用中文文件名和中文内容各创建一次文件，确认读写无乱码。
-- [ ] 5.5 写 `README.md`：安装、启动命令、数据目录位置、已知限制（无沙箱、key 明文存储）。
+- [x] 5.5 写 `README.md`：安装、启动命令、数据目录位置、已知限制（无沙箱、key 明文存储）。
