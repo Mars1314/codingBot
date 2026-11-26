@@ -1,5 +1,6 @@
 import { isValidTaskId } from '../paths.js';
-import type { ModelRef, TaskRecord } from '../types.js';
+import { projectKey } from '../storage/projectStore.js';
+import type { ModelRef, PermissionMode, TaskRecord } from '../types.js';
 import { DirLocks, TaskRunner } from './taskRunner.js';
 import type { RunnerDeps } from './taskRunner.js';
 import { removeWorkspace } from './workspace.js';
@@ -29,8 +30,8 @@ export class TaskManager {
     return isValidTaskId(id) ? this.runners.get(id) : undefined;
   }
 
-  async create(input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef }): Promise<TaskRunner> {
-    const runner = await TaskRunner.create(this.deps, input);
+  async create(input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef; permissionMode?: PermissionMode }): Promise<TaskRunner> {
+    const runner = await TaskRunner.create(this.deps, { ...input, permissionMode: input.permissionMode ?? 'auto-edit' });
     this.runners.set(runner.task.id, runner);
     try {
       await runner.send(input.prompt);
@@ -41,6 +42,12 @@ export class TaskManager {
       throw e;
     }
     return runner;
+  }
+
+  /** 项目记忆改了，让这个项目下的任务在下一轮带上新内容 */
+  memoryChanged(projectPath: string): void {
+    const k = projectKey(projectPath);
+    for (const r of this.runners.values()) if (projectKey(r.task.projectPath) === k) r.markMemoryDirty();
   }
 
   async remove(id: string, removeWorktree: boolean): Promise<boolean> {

@@ -3,17 +3,33 @@ import { paths } from '../paths.js';
 
 export type PiSession = Awaited<ReturnType<typeof createAgentSession>>['session'];
 
+/** compaction 可由环境变量调小，仅用于测试：pi 默认保留最近 2 万 token 不压缩，对很小的上下文窗口等于没法压缩。 */
+function compactionSettings() {
+  const keep = Number(process.env.CODINGBOT_TEST_KEEP_RECENT_TOKENS);
+  return Number.isFinite(keep) && keep > 0 ? { enabled: true, keepRecentTokens: keep, reserveTokens: Math.min(4000, keep) } : { enabled: true };
+}
+
 export function makeSettingsManager() {
   return SettingsManager.inMemory({
-    compaction: { enabled: true },
+    compaction: compactionSettings(),
     retry: { enabled: true, maxRetries: 2 },
     defaultProjectTrust: 'never',
     cacheWarming: 'off',
   });
 }
 
-/** 不加载任何扩展、技能、模板、主题，只追加我们自己的系统提示（cwd 下的 AGENTS.md 仍会加载）。 */
-export async function makeLoader(cwd: string, settingsManager: ReturnType<typeof makeSettingsManager>, appendPrompt: string) {
+export type InlineExtensions = NonNullable<ConstructorParameters<typeof DefaultResourceLoader>[0]['extensionFactories']>;
+
+/**
+ * 不从磁盘加载任何扩展、技能、模板、主题，只追加我们自己的系统提示（cwd 下的 AGENTS.md 仍会加载）。
+ * extensions 是代码里直接注入的扩展（例如权限审批），不受 noExtensions 影响（已核对 pi 1.6.1 源码）。
+ */
+export async function makeLoader(
+  cwd: string,
+  settingsManager: ReturnType<typeof makeSettingsManager>,
+  appendPrompt: string,
+  extensions: InlineExtensions = [],
+) {
   const loader = new DefaultResourceLoader({
     cwd,
     agentDir: paths.piAgentDir(),
@@ -23,6 +39,7 @@ export async function makeLoader(cwd: string, settingsManager: ReturnType<typeof
     noPromptTemplates: true,
     noThemes: true,
     appendSystemPrompt: [appendPrompt],
+    extensionFactories: extensions,
   });
   await loader.reload();
   return loader;

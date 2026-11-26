@@ -16,6 +16,7 @@ export interface Workspace {
   workDir: string;
   isolation: 'worktree' | 'none';
   branch: string | null;
+  baseCommit: string | null;
 }
 
 export async function createWorkspace(taskId: string, projectPath: string): Promise<Workspace> {
@@ -43,10 +44,11 @@ export async function createWorkspace(taskId: string, projectPath: string): Prom
       await fs.mkdir(paths.worktreesDir(), { recursive: true });
       await git(abs, ['worktree', 'add', '-b', branch, dir]);
       const workDir = prefix ? path.join(dir, prefix).replace(/[\\/]+$/, '') : dir;
-      return { workDir, isolation: 'worktree', branch };
+      const baseCommit = (await git(dir, ['rev-parse', 'HEAD'])).trim();
+      return { workDir, isolation: 'worktree', branch, baseCommit };
     }
   }
-  return { workDir: abs, isolation: 'none', branch: null };
+  return { workDir: abs, isolation: 'none', branch: null, baseCommit: null };
 }
 
 /** 只有 worktree 才会删除目录；分支保留。 */

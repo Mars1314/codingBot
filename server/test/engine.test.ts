@@ -98,6 +98,7 @@ describe('workspace（2.2）', () => {
     expect(ws.isolation).toBe('worktree');
     expect(ws.branch).toBe('codingbot/t_abc12345');
     expect(ws.workDir).toBe(paths.worktreeDir('t_abc12345'));
+    expect(ws.baseCommit).toBe(git(repo, 'rev-parse', 'HEAD').trim()); // 记下创建时的提交，用来计算任务带来的改动
     expect(readFileSync(path.join(ws.workDir, 'README.md'), 'utf8')).toContain('# hi');
     expect(git(repo, 'branch', '--list', 'codingbot/*')).toContain('codingbot/t_abc12345');
 
@@ -122,7 +123,7 @@ describe('workspace（2.2）', () => {
   it('普通目录、没有提交的仓库都不隔离；路径不存在会报错', async () => {
     const plain = path.join(root, 'plain');
     mkdirSync(plain);
-    expect(await createWorkspace('t_plain1234', plain)).toEqual({ workDir: plain, isolation: 'none', branch: null });
+    expect(await createWorkspace('t_plain1234', plain)).toEqual({ workDir: plain, isolation: 'none', branch: null, baseCommit: null });
     const empty = path.join(root, 'empty-repo');
     mkdirSync(empty);
     initRepo(empty, false);

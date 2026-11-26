@@ -66,7 +66,10 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
 
     const evs = await events(runner);
     expect(evs.map((e) => e.seq)).toEqual(evs.map((_, i) => i + 1)); // 从 1 开始连续递增
-    expect(new Set(types(evs))).toEqual(new Set(['user', 'status', 'tool_start', 'tool_end', 'worker_run', 'assistant_delta', 'assistant_end', 'check']));
+    expect(new Set(types(evs))).toEqual(new Set(['user', 'status', 'tool_start', 'tool_end', 'worker_run', 'assistant_delta', 'assistant_end', 'check', 'context']));
+    const ctx = evs.filter((e) => e.event.t === 'context').map((e) => (e.event as { usage: { contextWindow: number } }).usage);
+    expect(ctx.length).toBeGreaterThan(0);
+    expect(ctx.every((u) => u.contextWindow > 0)).toBe(true);
     const check = evs.find((e) => e.event.t === 'check')!.event as { exitCode: number };
     expect(check.exitCode).toBe(0);
     expect(evs.filter((e) => e.event.t === 'assistant_end').map((e) => (e.event as { text: string }).text)).toContain('全部完成');

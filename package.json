@@ -5,7 +5,8 @@
   "type": "module",
   "workspaces": [
     "server",
-    "web"
+    "web",
+    "desktop"
   ],
   "engines": {
     "node": ">=22.19.0"

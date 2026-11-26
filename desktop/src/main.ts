@@ -1,0 +1,289 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell, utilityProcess } from 'electron';
+import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
+import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { isAllowedOpenPath, isExternalHttpUrl, isTrustedSender } from './security.js';
+
+// ------------------------------------------------------------------ 布局：开发时在仓库里，打包后在 resources/app 里
+const packagedServer = path.join(__dirname, '..', 'server', 'index.js');
+const PACKAGED = existsSync(packagedServer);
+const SERVER_ENTRY = PACKAGED ? packagedServer : path.join(__dirname, '..', '..', 'server', 'dist', 'index.js');
+const WEB_DIR = PACKAGED ? path.join(__dirname, '..', 'web') : path.join(__dirname, '..', '..', 'web', 'dist');
+const STATIC_DIR = path.join(__dirname, '..', 'static');
+const DATA_DIR = process.env.CODINGBOT_HOME ?? path.join(os.homedir(), '.codingbot');
+const LOG_DIR = path.join(DATA_DIR, 'logs');
+const LOG_FILE = path.join(LOG_DIR, 'server.log');
+const SELF_TEST = process.argv.find((a) => a.startsWith('--self-test='))?.slice('--self-test='.length);
+
+const BG = '#0a0a0a';
+let win: BrowserWindow | null = null;
+let server: UtilityProcess | null = null;
+let port: number | null = null;
+let quitting = false;
+let logTail = '';
+let startTimer: NodeJS.Timeout | null = null;
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+}
+
+// ------------------------------------------------------------------ 日志
+function initLog() {
+  mkdirSync(LOG_DIR, { recursive: true });
+  try {
+    if (statSync(LOG_FILE).size > 5 * 1024 * 1024) writeFileSync(LOG_FILE, '');
+  } catch {
+    /* 第一次运行 */
+  }
+}
+function log(text: string) {
+  logTail = (logTail + text).slice(-6000);
+  try {
+    appendFileSync(LOG_FILE, text);
+  } catch {
+    /* 日志写不进去不影响运行 */
+  }
+}
+
+// ------------------------------------------------------------------ 后端进程
+function showError(message: string) {
+  if (!win || quitting) return;
+  void win.loadFile(path.join(STATIC_DIR, 'error.html'), { query: { msg: message, log: logTail.slice(-2500), logFile: LOG_FILE } });
+}
+
+function startServer() {
+  port = null;
+  log(`\n===== ${new Date().toISOString()} 启动服务 =====\n`);
+  if (!existsSync(SERVER_ENTRY)) {
+    showError(`找不到服务程序：${SERVER_ENTRY}。开发模式下请先运行 npm run build -w server。`);
+    return;
+  }
+  void win?.loadFile(path.join(STATIC_DIR, 'loading.html'));
+  const child = utilityProcess.fork(SERVER_ENTRY, [], {
+    serviceName: 'codingBot 服务',
+    stdio: 'pipe',
+    env: { ...process.env, PORT: '0', CODINGBOT_HOME: DATA_DIR, CODINGBOT_WEB_DIR: WEB_DIR },
+  });
+  server = child;
+  child.stdout?.on('data', (d: Buffer) => log(d.toString()));
+  child.stderr?.on('data', (d: Buffer) => log(d.toString()));
+  child.on('message', (m: { type?: string; port?: number; message?: string }) => {
+    if (m?.type === 'ready' && typeof m.port === 'number') {
+      if (startTimer) clearTimeout(startTimer);
+      port = m.port;
+      void win?.loadURL(`http://127.0.0.1:${port}/`);
+    } else if (m?.type === 'fatal') {
+      showError(m.message ?? '服务启动失败');
+    }
+  });
+  child.on('exit', (code) => {
+    if (server === child) server = null;
+    port = null;
+    if (!quitting) showError(`服务意外退出（退出码 ${code}）。`);
+  });
+  if (startTimer) clearTimeout(startTimer);
+  startTimer = setTimeout(() => {
+    if (port === null && server === child) showError('服务 30 秒内没有启动完成。');
+  }, 30000);
+}
+
+function stopServer(): Promise<void> {
+  const child = server;
+  if (!child) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => resolve();
+    child.once('exit', done);
+    try {
+      child.postMessage({ type: 'shutdown' }); // 让服务先中止任务、保存状态
+    } catch {
+      /* 已退出 */
+    }
+    setTimeout(() => {
+      child.kill();
+      setTimeout(done, 500);
+    }, 5000);
+  });
+}
+
+async function api<T>(urlPath: string): Promise<T | null> {
+  if (port === null) return null;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}${urlPath}`);
+    return res.ok ? ((await res.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+// ------------------------------------------------------------------ IPC
+function guard<A extends unknown[], R>(fn: (e: IpcMainInvokeEvent, ...args: A) => R) {
+  return (e: IpcMainInvokeEvent, ...args: A): R => {
+    if (!isTrustedSender(e.senderFrame?.url, { port, staticDir: STATIC_DIR })) throw new Error('拒绝：调用来源不可信');
+    return fn(e, ...args);
+  };
+}
+
+async function allowedOpenPaths(): Promise<string[]> {
+  const tasks = (await api<Array<{ projectPath: string; workDir: string }>>('/api/tasks')) ?? [];
+  const projects = (await api<Array<{ path: string }>>('/api/projects')) ?? [];
+  return [LOG_DIR, ...tasks.flatMap((t) => [t.projectPath, t.workDir]), ...projects.map((p) => p.path)];
+}
+
+function registerIpc() {
+  ipcMain.handle(
+    'dialog:pickFolder',
+    guard(async () => {
+      if (!win) return null;
+      const r = await dialog.showOpenDialog(win, { title: '选择项目文件夹', properties: ['openDirectory'] });
+      return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0];
+    }),
+  );
+  ipcMain.handle(
+    'shell:openPath',
+    guard(async (_e, p: unknown) => {
+      if (!isAllowedOpenPath(p, await allowedOpenPaths())) return { ok: false, error: '只能打开项目目录或任务目录' };
+      const err = await shell.openPath(p);
+      return err ? { ok: false, error: err } : { ok: true };
+    }),
+  );
+  ipcMain.handle(
+    'notify',
+    guard((_e, o: { title?: unknown; body?: unknown; taskId?: unknown }) => {
+      if (!Notification.isSupported()) return;
+      const n = new Notification({ title: String(o?.title ?? 'codingBot').slice(0, 120), body: String(o?.body ?? '').slice(0, 300), silent: false });
+      n.on('click', () => {
+        if (!win) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        if (typeof o?.taskId === 'string') win.webContents.send('app:openTask', o.taskId);
+      });
+      n.show();
+    }),
+  );
+  ipcMain.handle(
+    'server:restart',
+    guard(async () => {
+      await stopServer();
+      startServer();
+    }),
+  );
+  ipcMain.handle(
+    'app:openLogs',
+    guard(async () => {
+      mkdirSync(LOG_DIR, { recursive: true });
+      await shell.openPath(LOG_DIR);
+    }),
+  );
+}
+
+// ------------------------------------------------------------------ 窗口
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 960,
+    minHeight: 600,
+    show: false,
+    backgroundColor: BG,
+    title: 'codingBot',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: BG, symbolColor: '#d4d4d4', height: 36 },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  win.once('ready-to-show', () => {
+    if (!SELF_TEST) win?.show();
+  });
+
+  // 外部链接交给系统浏览器；页面本身不允许跳到别的地址
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isExternalHttpUrl(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!isTrustedSender(url, { port, staticDir: STATIC_DIR })) e.preventDefault();
+  });
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.key === 'F12' && !app.isPackaged) win?.webContents.toggleDevTools();
+  });
+
+  win.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    void confirmQuit();
+  });
+  win.on('closed', () => {
+    win = null;
+  });
+}
+
+async function confirmQuit() {
+  const tasks = (await api<Array<{ status: string }>>('/api/tasks')) ?? [];
+  const busy = tasks.filter((t) => t.status === 'running' || t.status === 'queued' || t.status === 'waiting').length;
+  if (busy > 0 && win) {
+    const r = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['退出', '取消'],
+      defaultId: 1,
+      cancelId: 1,
+      title: '确认退出',
+      message: `有 ${busy} 个任务正在进行`,
+      detail: '退出会中止这些任务。对话记录会保留，下次打开后可以继续。',
+    });
+    if (r.response !== 0) return;
+  }
+  quitting = true;
+  await stopServer();
+  app.exit(0);
+}
+
+// ------------------------------------------------------------------ 自检：截图后退出（用于打包验证）
+async function runSelfTest(out: string) {
+  const deadline = Date.now() + 60000;
+  while (port === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 300));
+  const result: Record<string, unknown> = { ok: false, port, packaged: PACKAGED };
+  if (port !== null && win) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const img = await win.webContents.capturePage();
+    writeFileSync(out.replace(/\.json$/, '') + '.png', img.toPNG());
+    result.title = await win.webContents.executeJavaScript('document.title');
+    result.hasRoot = await win.webContents.executeJavaScript('!!document.querySelector("#root")?.children.length');
+    result.isDesktop = await win.webContents.executeJavaScript('!!window.codingbot?.isDesktop');
+    result.settingsStatus = (await api('/api/settings')) ? 200 : 0;
+    result.ok = result.hasRoot === true && result.isDesktop === true && result.settingsStatus === 200;
+  }
+  result.logTail = logTail.slice(-800);
+  writeFileSync(out, JSON.stringify(result, null, 2));
+  quitting = true;
+  await stopServer();
+  app.exit(result.ok ? 0 : 1);
+}
+
+app.whenReady().then(() => {
+  app.setAppUserModelId('com.codingbot.desktop');
+  Menu.setApplicationMenu(null);
+  initLog();
+  registerIpc();
+  createWindow();
+  startServer();
+  if (SELF_TEST) void runSelfTest(SELF_TEST);
+});
+
+app.on('window-all-closed', () => {
+  if (!quitting) return;
+  app.quit();
+});

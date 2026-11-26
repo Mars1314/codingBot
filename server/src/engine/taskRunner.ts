@@ -1,14 +1,31 @@
 import { existsSync } from 'node:fs';
-import { createAgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
+import { createAgentSession, defineTool, SessionManager } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
 import { paths } from '../paths.js';
+import type { MemoryStore } from '../storage/memoryStore.js';
+import { memorySection } from '../storage/memoryStore.js';
 import type { TaskStore } from '../storage/taskStore.js';
-import type { ModelRef, Settings, StoredEvent, TaskRecord, TaskStatus, UiEvent, WorkerRun } from '../types.js';
+import type {
+  ApprovalDecision,
+  ApprovalInfo,
+  ContextUsageInfo,
+  ModelRef,
+  PermissionMode,
+  Settings,
+  StoredEvent,
+  TaskRecord,
+  TaskStatus,
+  UiEvent,
+  WorkerRun,
+} from '../types.js';
 import { makeDispatchWorker } from './dispatchWorker.js';
 import type { EventHub } from './eventHub.js';
+import { mergeTask } from './gitOps.js';
 import type { ModelService } from './modelService.js';
+import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
 import { assistantText, lastAssistantError, makeLoader, makeSettingsManager } from './pi.js';
-import type { PiSession } from './pi.js';
-import { SUPERVISOR_PROMPT, WORKER_PROMPT } from './prompts.js';
+import type { InlineExtensions, PiSession } from './pi.js';
+import { SUPERVISOR_MEMORY_HINT, SUPERVISOR_PROMPT, WORKER_PERMISSION_HINT, WORKER_PROMPT } from './prompts.js';
 import { makeRunCheck } from './runCheck.js';
 import { SchedulerCancelled } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
@@ -36,15 +53,29 @@ export interface RunnerDeps {
   scheduler: Scheduler;
   hub: EventHub;
   dirLocks: DirLocks;
+  memory: MemoryStore;
   getSettings: () => Settings;
 }
 
-const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check'];
+export class TaskBusyError extends Error {
+  constructor(message = '任务正在运行，请等它结束或先中止') {
+    super(message);
+  }
+}
+
+const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'propose_memory'];
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
+const MAX_TITLE = 80;
 
 export function newTaskId(): string {
   return `t_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+const newId = (prefix: string) => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+interface PendingApproval {
+  info: ApprovalInfo;
+  resolve: (r: { decision: ApprovalDecision; feedback?: string }) => void;
 }
 
 export class TaskRunner {
@@ -54,6 +85,11 @@ export class TaskRunner {
   private current: Promise<void> | null = null;
   private evChain: Promise<void> = Promise.resolve();
   private aborting = false;
+  private memoryDirty = false;
+  private lastContext: ContextUsageInfo | null = null;
+  private readonly pending = new Map<string, PendingApproval>();
+  /** "本任务内同类操作都允许"，任务对象存在期间有效 */
+  private readonly allowedKinds = new Set<'edit' | 'bash'>();
   private readonly piSettings = makeSettingsManager();
 
   private constructor(
@@ -67,7 +103,7 @@ export class TaskRunner {
   /** 创建任务目录和记录，但不开始运行。调用方随后调用 send(prompt)。 */
   static async create(
     deps: RunnerDeps,
-    input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef },
+    input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef; permissionMode: PermissionMode },
   ): Promise<TaskRunner> {
     deps.models.getUsableModel(input.supervisor, '主模型');
     deps.models.getUsableModel(input.worker, '打工模型');
@@ -88,6 +124,14 @@ export class TaskRunner {
       cost: { supervisor: 0, worker: 0 },
       supervisorSessionFile: null,
       workerRuns: [],
+      pinned: false,
+      archived: false,
+      titleEdited: false,
+      unread: false,
+      permissionMode: input.permissionMode,
+      baseCommit: ws.baseCommit,
+      mergedAt: null,
+      mergeCommit: null,
     };
     await deps.store.create(task);
     return new TaskRunner(deps, task, 0);
@@ -95,8 +139,16 @@ export class TaskRunner {
 
   /** 应用重启后恢复。上次没跑完的任务改记为 idle，会话文件仍在，再发消息即可续上。 */
   static async restore(deps: RunnerDeps, task: TaskRecord): Promise<TaskRunner> {
-    const runner = new TaskRunner(deps, task, await deps.store.lastSeq(task.id));
-    if (task.status === 'queued' || task.status === 'running') await runner.setStatus('idle');
+    const events = await deps.store.readEvents(task.id, 0);
+    const runner = new TaskRunner(deps, task, events.length ? events[events.length - 1].seq : 0);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i].event;
+      if (e.t === 'context') {
+        runner.lastContext = e.usage;
+        break;
+      }
+    }
+    if (task.status === 'queued' || task.status === 'running' || task.status === 'waiting') await runner.setStatus('idle');
     return runner;
   }
 
@@ -133,6 +185,8 @@ export class TaskRunner {
     if (!this.current) return;
     this.aborting = true;
     this.deps.scheduler.cancel(this.task.id);
+    // 先让等待审批的工具调用结束，否则会话停不下来
+    for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', '任务已被用户中止');
     // 双保险：主会话中止会通过 signal 级联到打工会话，这里再直接停一次
     await Promise.allSettled([this.currentWorker?.abort(), this.session?.abort()]);
     await Promise.race([this.current.catch(() => undefined), new Promise((r) => setTimeout(r, ABORT_WAIT_MS))]);
@@ -156,7 +210,107 @@ export class TaskRunner {
     await this.save();
   }
 
+  /** 重命名、置顶、归档、已读、权限模式。权限模式立即对之后的工具调用生效。 */
+  async update(patch: { title?: string; pinned?: boolean; archived?: boolean; unread?: boolean; permissionMode?: PermissionMode }): Promise<void> {
+    if (patch.title !== undefined) {
+      const title = patch.title.replace(/\s+/g, ' ').trim();
+      if (!title) throw new Error('标题不能为空');
+      if (title.length > MAX_TITLE) throw new Error(`标题最多 ${MAX_TITLE} 个字符`);
+      this.task.title = title;
+      this.task.titleEdited = true;
+      try {
+        this.session?.setSessionName(title);
+      } catch {
+        /* 会话文件名只是辅助信息 */
+      }
+    }
+    if (patch.pinned !== undefined) this.task.pinned = patch.pinned;
+    if (patch.archived !== undefined) this.task.archived = patch.archived;
+    if (patch.unread !== undefined) this.task.unread = patch.unread;
+    if (patch.permissionMode !== undefined) this.task.permissionMode = patch.permissionMode;
+    await this.save();
+  }
+
+  pendingApprovals(): ApprovalInfo[] {
+    return [...this.pending.values()].map((p) => p.info);
+  }
+
+  /** 返回 false 表示这条审批已经不存在（已处理、任务已中止或应用重启过）。 */
+  resolveApproval(id: string, decision: ApprovalDecision, feedback?: string): boolean {
+    const p = this.pending.get(id);
+    if (!p) return false;
+    this.pending.delete(id);
+    const fb = feedback?.trim().slice(0, 1000) || undefined;
+    void this.emit({ t: 'approval_resolved', id, decision, ...(fb ? { feedback: fb } : {}) });
+    p.resolve({ decision, feedback: fb });
+    if (decision === 'allow_task') {
+      const kind = p.info.kind === 'edit' ? 'edit' : 'bash';
+      this.allowedKinds.add(kind);
+      // 同类的其它待审批请求一并放行
+      for (const [otherId, o] of [...this.pending]) {
+        if ((o.info.kind === 'edit' ? 'edit' : 'bash') === kind) this.resolveApproval(otherId, 'allow');
+      }
+    }
+    if (this.pending.size === 0 && this.task.status === 'waiting') void this.setStatus('running');
+    return true;
+  }
+
+  async resolveMemory(id: string, accept: boolean): Promise<void> {
+    const events = await this.deps.store.readEvents(this.task.id, 0);
+    const proposal = events.find((e) => e.event.t === 'memory_proposal' && e.event.id === id)?.event as Extract<UiEvent, { t: 'memory_proposal' }> | undefined;
+    if (!proposal) throw new Error('没有这条记忆提议');
+    if (events.some((e) => e.event.t === 'memory_resolved' && e.event.id === id)) throw new Error('这条记忆提议已经处理过了');
+    if (accept) {
+      await this.deps.memory.append(this.task.projectPath, proposal.text);
+      this.memoryDirty = true;
+    }
+    await this.emit({ t: 'memory_resolved', id, accepted: accept });
+  }
+
+  /** 项目记忆在别处被修改（例如设置页），下一轮重建会话以带上新内容 */
+  markMemoryDirty(): void {
+    this.memoryDirty = true;
+  }
+
+  contextUsage(): ContextUsageInfo | null {
+    return this.readContext() ?? this.lastContext;
+  }
+
+  /** 手动压缩主模型的上下文 */
+  async compact(): Promise<ContextUsageInfo | null> {
+    if (this.current) throw new TaskBusyError('任务正在运行，结束后才能压缩上下文');
+    const job = (async () => {
+      const session = await this.ensureSession();
+      try {
+        await session.compact();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        // pi 在对话还很短时会报英文错误，翻译成用户能看懂的话
+        if (/nothing to compact|too small/i.test(msg)) throw new Error('对话还很短，没有可压缩的内容');
+        if (/already compacted/i.test(msg)) throw new Error('上下文已经是压缩过的，无需再压缩');
+        throw e;
+      }
+      this.publishContext();
+    })();
+    this.current = job.finally(() => {
+      this.current = null;
+    });
+    await this.current;
+    return this.contextUsage();
+  }
+
+  async merge(): Promise<{ commit: string; into: string; files: number }> {
+    if (this.current) throw new TaskBusyError('任务正在运行，结束后才能合并');
+    const r = await mergeTask(this.task);
+    this.task.mergedAt = Date.now();
+    this.task.mergeCommit = r.commit;
+    await this.save();
+    await this.emit({ t: 'merged', commit: r.commit, into: r.into });
+    return r;
+  }
+
   dispose(): void {
+    for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', '任务已关闭');
     try {
       this.session?.dispose();
     } catch {
@@ -180,6 +334,12 @@ export class TaskRunner {
       await this.deps.scheduler.acquire(id, () => void this.setStatus('queued'));
       if (this.aborting) throw new SchedulerCancelled();
       await this.setStatus('running');
+      if (this.memoryDirty && this.session) {
+        // 项目记忆变了：重建会话以带上新的系统提示，对话历史从会话文件恢复
+        this.session.dispose();
+        this.session = null;
+      }
+      this.memoryDirty = false;
       const session = await this.ensureSession();
       await this.applyModel(session);
       await session.prompt(text);
@@ -187,18 +347,46 @@ export class TaskRunner {
       const err = lastAssistantError(session);
       if (err) {
         await this.emit({ t: 'error', message: err });
-        await this.setStatus('error');
+        await this.finish('error');
       } else {
-        await this.setStatus('idle');
+        await this.finish('idle');
       }
     } catch (e) {
       if (this.aborting || e instanceof SchedulerCancelled) return;
       await this.emit({ t: 'error', message: e instanceof Error ? e.message : String(e) });
-      await this.setStatus('error').catch(() => undefined);
+      await this.finish('error').catch(() => undefined);
     } finally {
       this.deps.scheduler.release(id);
       this.deps.dirLocks.release(this.task.workDir, id);
     }
+  }
+
+  private async finish(status: 'idle' | 'error'): Promise<void> {
+    this.task.unread = true;
+    await this.setStatus(status);
+  }
+
+  private async systemPrompt(base: string, hint: string): Promise<string> {
+    const memory = await this.deps.memory.get(this.task.projectPath).catch(() => '');
+    return `${base}\n${hint}${memorySection(memory)}`;
+  }
+
+  private readContext(): ContextUsageInfo | null {
+    try {
+      const u = this.session?.getContextUsage();
+      return u ? { tokens: u.tokens, contextWindow: u.contextWindow, percent: u.percent } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private publishContext(): void {
+    const u = this.readContext();
+    if (!u) return;
+    const prev = this.lastContext;
+    if (prev && prev.tokens === u.tokens && prev.contextWindow === u.contextWindow) return;
+    this.lastContext = u;
+    void this.emit({ t: 'context', usage: u });
   }
 
   private async ensureSession(): Promise<PiSession> {
@@ -215,7 +403,7 @@ export class TaskRunner {
     const dispatch = makeDispatchWorker({
       runCount: () => t.workerRuns.length,
       maxRuns: () => this.deps.getSettings().maxWorkerRunsPerTask,
-      createWorkerSession: (title) => this.createWorkerSession(title),
+      createWorkerSession: (title, runId) => this.createWorkerSession(title, runId),
       onRunUpdate: (run) => void this.updateRun(run),
       onEvent: (e) => void this.emit(e),
       addWorkerCost: (usd) => void this.addCost('worker', usd),
@@ -231,6 +419,19 @@ export class TaskRunner {
       },
       onEvent: (e) => void this.emit(e),
     });
+    const proposeMemory = defineTool({
+      name: 'propose_memory',
+      label: '提议记忆',
+      description: '提议把一条长期的项目约定或用户偏好记下来。用户确认后，以后的任务才会带上它。一次只提一条，用一句话写清楚。',
+      parameters: Type.Object({ text: Type.String({ description: '要记住的内容，一句话' }) }),
+      executionMode: 'sequential',
+      execute: async (_id, params) => {
+        const text = params.text.replace(/\s+/g, ' ').trim().slice(0, 300);
+        if (!text) return { content: [{ type: 'text' as const, text: '内容为空，没有提交' }], details: {}, isError: true };
+        await this.emit({ t: 'memory_proposal', id: newId('m_'), text });
+        return { content: [{ type: 'text' as const, text: '已提交给用户确认。用户同意后会在以后的任务里生效，不需要再提。' }], details: {} };
+      },
+    });
 
     const { session } = await createAgentSession({
       cwd: t.workDir,
@@ -239,24 +440,31 @@ export class TaskRunner {
       model,
       thinkingLevel: ref.thinkingLevel,
       tools: SUPERVISOR_TOOLS,
-      customTools: [dispatch, runCheck] as never,
-      resourceLoader: await makeLoader(t.workDir, this.piSettings, SUPERVISOR_PROMPT),
+      customTools: [dispatch, runCheck, proposeMemory] as never,
+      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(SUPERVISOR_PROMPT, SUPERVISOR_MEMORY_HINT)),
       settingsManager: this.piSettings,
       sessionManager,
     });
     this.session = session;
+    let thinkingStarted = 0;
     session.subscribe((e) => {
       switch (e.type) {
-        case 'message_update':
-          if (e.assistantMessageEvent.type === 'text_delta') {
-            void this.emit({ t: 'assistant_delta', scope: 'supervisor', delta: e.assistantMessageEvent.delta });
+        case 'message_update': {
+          const a = e.assistantMessageEvent;
+          if (a.type === 'text_delta') void this.emit({ t: 'assistant_delta', scope: 'supervisor', delta: a.delta });
+          else if (a.type === 'thinking_start') thinkingStarted = Date.now();
+          else if (a.type === 'thinking_delta') void this.emit({ t: 'thinking_delta', scope: 'supervisor', delta: a.delta });
+          else if (a.type === 'thinking_end') {
+            void this.emit({ t: 'thinking_end', scope: 'supervisor', text: a.content, durationMs: thinkingStarted ? Date.now() - thinkingStarted : 0 });
           }
           break;
+        }
         case 'message_end':
           if (e.message.role === 'assistant') {
             void this.emit({ t: 'assistant_end', scope: 'supervisor', text: assistantText(e.message) });
             const usd = (e.message as { usage?: { cost?: { total?: number } } }).usage?.cost?.total ?? 0;
             void this.addCost('supervisor', usd);
+            this.publishContext();
           }
           break;
         case 'tool_execution_start':
@@ -264,6 +472,20 @@ export class TaskRunner {
           break;
         case 'tool_execution_end':
           void this.emit({ t: 'tool_end', scope: 'supervisor', name: e.toolName, isError: !!e.isError });
+          break;
+        case 'compaction_start':
+          void this.emit({ t: 'compaction', phase: 'start', reason: e.reason });
+          break;
+        case 'compaction_end':
+          void this.emit({
+            t: 'compaction',
+            phase: 'end',
+            reason: e.reason,
+            ok: !e.aborted && !e.errorMessage && !!e.result,
+            ...(e.errorMessage ? { error: e.errorMessage } : e.aborted ? { error: '已中断' } : {}),
+          });
+          this.lastContext = null;
+          this.publishContext();
           break;
       }
     });
@@ -281,7 +503,36 @@ export class TaskRunner {
     if (session.thinkingLevel !== ref.thinkingLevel) session.setThinkingLevel(ref.thinkingLevel);
   }
 
-  private async createWorkerSession(_title: string): Promise<PiSession> {
+  /** 权限审批：在打工模型的每个工具执行前拦截，按任务当前的权限模式决定放行还是问用户 */
+  private permissionGate(runId: string): InlineExtensions[number] {
+    return {
+      name: 'codingbot-permissions',
+      hidden: true,
+      factory: (pi) => {
+        pi.on('tool_call', async (event) => {
+          const kind = toolKind(event.toolName);
+          if (!needsApproval(this.task.permissionMode, kind)) return undefined;
+          if (this.allowedKinds.has(kind === 'edit' ? 'edit' : 'bash')) return undefined;
+          const r = await this.requestApproval(runId, event.toolName, kind === 'read' ? 'other' : kind, event.input);
+          return r.decision === 'deny' ? { block: true, reason: denyReason(r.feedback) } : undefined;
+        });
+      },
+    };
+  }
+
+  private async requestApproval(runId: string, tool: string, kind: ApprovalInfo['kind'], input: unknown): Promise<{ decision: ApprovalDecision; feedback?: string }> {
+    if (this.aborting) return { decision: 'deny', feedback: '任务已被用户中止' };
+    const info: ApprovalInfo = { id: newId('a_'), runId, tool, kind, ...describeToolCall(tool, input), createdAt: Date.now() };
+    // 先把状态改成 waiting，再让审批对外可见：任何人看到待审批时，任务状态一定已经是 waiting
+    this.task.unread = true;
+    if (this.task.status === 'running') await this.setStatus('waiting');
+    else await this.save();
+    const result = new Promise<{ decision: ApprovalDecision; feedback?: string }>((resolve) => this.pending.set(info.id, { info, resolve }));
+    await this.emit({ t: 'approval_request', approval: info });
+    return result;
+  }
+
+  private async createWorkerSession(_title: string, runId: string): Promise<PiSession> {
     const t = this.task;
     const ref = t.models.worker;
     const model = this.deps.models.getUsableModel(ref, '打工模型');
@@ -292,7 +543,7 @@ export class TaskRunner {
       model,
       thinkingLevel: ref.thinkingLevel,
       tools: WORKER_TOOLS,
-      resourceLoader: await makeLoader(t.workDir, this.piSettings, WORKER_PROMPT),
+      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT), [this.permissionGate(runId)]),
       settingsManager: this.piSettings,
       sessionManager: SessionManager.create(t.workDir, paths.workerSessionsDir(t.id)),
     });

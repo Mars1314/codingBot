@@ -8,7 +8,7 @@ export interface DispatchCtx {
   /** 已派工次数（含已结束的） */
   runCount: () => number;
   maxRuns: () => number;
-  createWorkerSession: (title: string) => Promise<PiSession>;
+  createWorkerSession: (title: string, runId: string) => Promise<PiSession>;
   /** 每次状态变化都会调用，传入的是快照 */
   onRunUpdate: (run: WorkerRun) => void;
   onEvent: (e: UiEvent) => void;
@@ -66,18 +66,27 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
         void worker?.abort();
       };
       try {
-        worker = await ctx.createWorkerSession(params.title);
+        worker = await ctx.createWorkerSession(params.title, run.id);
         run.sessionFile = worker.sessionFile ?? null;
         publish();
         ctx.onWorkerSession?.(worker);
 
+        let thinkingStarted = 0;
         unsubscribe = worker.subscribe((e) => {
           switch (e.type) {
-            case 'message_update':
-              if (e.assistantMessageEvent.type === 'text_delta') {
-                ctx.onEvent({ t: 'assistant_delta', scope: 'worker', runId: run.id, delta: e.assistantMessageEvent.delta });
+            case 'message_update': {
+              const a = e.assistantMessageEvent;
+              if (a.type === 'text_delta') {
+                ctx.onEvent({ t: 'assistant_delta', scope: 'worker', runId: run.id, delta: a.delta });
+              } else if (a.type === 'thinking_start') {
+                thinkingStarted = Date.now();
+              } else if (a.type === 'thinking_delta') {
+                ctx.onEvent({ t: 'thinking_delta', scope: 'worker', runId: run.id, delta: a.delta });
+              } else if (a.type === 'thinking_end') {
+                ctx.onEvent({ t: 'thinking_end', scope: 'worker', runId: run.id, text: a.content, durationMs: thinkingStarted ? Date.now() - thinkingStarted : 0 });
               }
               break;
+            }
             case 'message_end':
               if (e.message.role === 'assistant') {
                 ctx.onEvent({ t: 'assistant_end', scope: 'worker', runId: run.id, text: assistantText(e.message) });

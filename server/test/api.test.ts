@@ -221,6 +221,51 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
     await expect(app.injectWS('/ws', { headers: { host: 'evil.example.com' } })).rejects.toThrow(/403/);
   });
 
+  it('第二轮接口：重命名/置顶/归档、权限模式、项目列表、记忆、改动、审批的参数校验', async () => {
+    await fauxModel('faux-sup', 's1', ['你好']);
+    await fauxModel('faux-wrk', 'w1');
+    const proj = newProject();
+    const created = await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: '做点事', projectPath: proj, supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1'), permissionMode: 'ask' } });
+    expect(created.statusCode).toBe(201);
+    const t = json(created);
+    expect(t.permissionMode).toBe('ask');
+    await svc.manager.get(t.id)!.whenIdle();
+    // 创建任务时选的权限模式被记住，作为新任务的默认值
+    expect(json(await app.inject({ method: 'GET', url: '/api/settings' })).permissionMode).toBe('ask');
+
+    const p1 = await app.inject({ method: 'PATCH', url: '/api/tasks/' + t.id, payload: { title: '  新标题  ', pinned: true, archived: true, unread: false, permissionMode: 'full' } });
+    expect(p1.statusCode).toBe(200);
+    expect(json(p1)).toMatchObject({ title: '新标题', titleEdited: true, pinned: true, archived: true, unread: false, permissionMode: 'full' });
+    expect(json(await app.inject({ method: 'GET', url: '/api/settings' })).permissionMode).toBe('full');
+    for (const bad of [{ title: '' }, { title: 'x'.repeat(81) }, { pinned: 'yes' }, { permissionMode: 'root' }]) {
+      expect((await app.inject({ method: 'PATCH', url: '/api/tasks/' + t.id, payload: bad })).statusCode, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await app.inject({ method: 'PATCH', url: '/api/tasks/t_nonexist1', payload: { title: 'x' } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: 'x', projectPath: proj, permissionMode: 'root' } })).statusCode).toBe(400);
+
+    const projects = json(await app.inject({ method: 'GET', url: '/api/projects' }));
+    expect(projects).toHaveLength(1);
+    expect(projects[0]).toMatchObject({ exists: true, isGit: false, taskCount: 1 });
+    expect((await app.inject({ method: 'POST', url: '/api/projects', payload: { path: path.join(proj, 'nope') } })).statusCode).toBe(400);
+
+    expect((await app.inject({ method: 'PUT', url: '/api/memory', payload: { path: proj, text: '- 测试命令是 pnpm test' } })).statusCode).toBe(200);
+    expect(json(await app.inject({ method: 'GET', url: '/api/memory?path=' + encodeURIComponent(proj) })).text.trim()).toBe('- 测试命令是 pnpm test');
+    expect(json(await app.inject({ method: 'GET', url: '/api/memory' }))).toHaveLength(1);
+    expect((await app.inject({ method: 'PUT', url: '/api/memory', payload: { path: proj, text: 'x'.repeat(9000) } })).statusCode).toBe(400);
+
+    const ch = json(await app.inject({ method: 'GET', url: '/api/tasks/' + t.id + '/changes' }));
+    expect(ch.available).toBe(false); // 非 git 目录
+    expect((await app.inject({ method: 'POST', url: '/api/tasks/' + t.id + '/merge' })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/tasks/' + t.id + '/approvals/a_nope', payload: { decision: 'allow' } })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'POST', url: '/api/tasks/' + t.id + '/approvals/a_nope', payload: { decision: 'maybe' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/tasks/' + t.id + '/memory/m_nope', payload: { accept: true } })).statusCode).toBe(400);
+    const detail = json(await app.inject({ method: 'GET', url: '/api/tasks/' + t.id }));
+    expect(detail.pendingApprovals).toEqual([]);
+    expect(detail.context).not.toBeUndefined();
+    const comp = await app.inject({ method: 'POST', url: '/api/tasks/' + t.id + '/compact' });
+    expect(comp.statusCode).toBe(400); // 对话只有一轮，没有可压缩的内容
+    expect(json(comp).error).toContain('对话还很短');
+  });
   async function openWs() {
     const ws = await app.injectWS('/ws', { headers: { host: 'localhost:3737', origin: 'http://localhost:5173' } });
     const msgs: Array<StoredEvent & { error?: string }> = [];

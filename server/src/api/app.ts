@@ -1,8 +1,14 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
+import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { SecretsError } from '../storage/secretsStore.js';
-import { SettingsError, validateCustomProvider, validateModelRefStrict } from '../storage/settingsStore.js';
+import { GitError, taskChanges } from '../engine/gitOps.js';
+import { TaskBusyError } from '../engine/taskRunner.js';
+import { SettingsError, validateCustomProvider, validateModelRefStrict, validatePermissionMode } from '../storage/settingsStore.js';
 import type { Services } from '../services.js';
 import type { StoredEvent } from '../types.js';
 
@@ -43,14 +49,56 @@ function originHostname(origin: string): string | null {
 
 function toHttp(e: unknown): HttpError {
   if (e instanceof HttpError) return e;
+  if (e instanceof TaskBusyError) return new HttpError(409, e.message);
+  if (e instanceof GitError) return new HttpError(e.status, e.message);
   const msg = e instanceof Error ? e.message : String(e);
   if (msg.includes('同一目录同时只能运行一个任务') || msg.includes('正在排队')) return new HttpError(409, msg);
   return bad(msg.slice(0, 500));
 }
 
-export async function buildApp(svc: Services, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
+/** 构建好的前端目录：环境变量优先，其次是仓库里的 web/dist。都没有就不托管页面（开发时由 vite 提供）。 */
+export function resolveWebDir(): string | null {
+  const fromEnv = process.env.CODINGBOT_WEB_DIR;
+  if (fromEnv) return existsSync(path.join(fromEnv, 'index.html')) ? fromEnv : null;
+  const repo = fileURLToPath(new URL('../../../web/dist', import.meta.url));
+  return existsSync(path.join(repo, 'index.html')) ? repo : null;
+}
+
+// 页面只加载自己的脚本和样式；接口与 WebSocket 都是同源
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self' data:",
+  "connect-src 'self' ws://127.0.0.1:* ws://localhost:*",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?: string | null } = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: opts.logger ? { level: 'info' } : false, bodyLimit: 1024 * 1024 });
   await app.register(websocket);
+  const webDir = opts.webDir === undefined ? resolveWebDir() : opts.webDir;
+  if (webDir) {
+    await app.register(fastifyStatic, {
+      root: webDir,
+      prefix: '/',
+      index: ['index.html'],
+      setHeaders(res, filePath) {
+        // 不同版本传进来的可能是原生响应（setHeader）或 Fastify 的 reply（header）
+        const r = res as unknown as { setHeader?: (k: string, v: string) => void; header?: (k: string, v: string) => void };
+        const set = (k: string, v: string) => (r.setHeader ? r.setHeader(k, v) : r.header?.(k, v));
+        if (filePath.endsWith('.html')) {
+          set('Content-Security-Policy', CSP);
+          set('Cache-Control', 'no-cache');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          set('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    });
+  }
 
   // 只接受发往本机的请求，且来源页面也必须是本机：防止别的网站通过浏览器操作本地服务（DNS rebinding / CSRF）
   app.addHook('onRequest', async (req, reply) => {
@@ -115,6 +163,42 @@ export async function buildApp(svc: Services, opts: { logger?: boolean } = {}): 
     return reply.code(204).send();
   });
 
+  // ------------------------------------------------------------ 项目
+  app.get('/api/projects', async () => svc.listProjects());
+  app.post('/api/projects', async (req) => {
+    const p = reqString(asObject(req.body).path, '项目路径', 1000);
+    try {
+      await svc.projects.touch(p);
+    } catch (e) {
+      throw toHttp(e);
+    }
+    return svc.listProjects();
+  });
+  app.delete('/api/projects', async (req, reply) => {
+    const p = reqString((req.query as { path?: string }).path, '项目路径', 1000);
+    await svc.projects.remove(p);
+    return reply.code(204).send();
+  });
+
+  // ------------------------------------------------------------ 项目记忆
+  app.get('/api/memory', async (req) => {
+    const p = (req.query as { path?: string }).path;
+    if (typeof p === 'string' && p) return { path: p, text: await svc.memory.get(p) };
+    return svc.memory.list();
+  });
+  app.put('/api/memory', async (req) => {
+    const body = asObject(req.body);
+    const p = reqString(body.path, '项目路径', 1000);
+    if (typeof body.text !== 'string') throw bad('记忆内容必须是字符串');
+    try {
+      const text = await svc.memory.set(p, body.text);
+      svc.manager.memoryChanged(p);
+      return { path: p, text };
+    } catch (e) {
+      throw toHttp(e);
+    }
+  });
+
   // ------------------------------------------------------------ 任务
   app.get('/api/tasks', async () => svc.manager.list());
 
@@ -124,10 +208,13 @@ export async function buildApp(svc: Services, opts: { logger?: boolean } = {}): 
     const projectPath = reqString(body.projectPath, '项目路径', 1000);
     const supervisor = body.supervisor !== undefined && body.supervisor !== null ? validateModelRefStrict(body.supervisor, '主模型') : svc.settings.supervisor;
     const worker = body.worker !== undefined && body.worker !== null ? validateModelRefStrict(body.worker, '打工模型') : svc.settings.worker;
+    const permissionMode = body.permissionMode !== undefined ? validatePermissionMode(body.permissionMode) : svc.settings.permissionMode;
     if (!supervisor) throw bad('请先选择主模型');
     if (!worker) throw bad('请先选择打工模型');
     try {
-      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker });
+      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker, permissionMode });
+      await svc.projects.touch(projectPath).catch(() => undefined);
+      await svc.rememberPermissionMode(permissionMode);
       return reply.code(201).send(runner.task);
     } catch (e) {
       throw toHttp(e);
@@ -143,7 +230,80 @@ export async function buildApp(svc: Services, opts: { logger?: boolean } = {}): 
   app.get('/api/tasks/:id', async (req) => {
     const { id } = req.params as { id: string };
     const r = runnerOf(id);
-    return { task: r.task, events: await svc.store.readEvents(id, 0) };
+    return { task: r.task, events: await svc.store.readEvents(id, 0), pendingApprovals: r.pendingApprovals(), context: r.contextUsage() };
+  });
+
+  app.patch('/api/tasks/:id', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    const body = asObject(req.body);
+    const patch: Parameters<typeof r.update>[0] = {};
+    if (body.title !== undefined) patch.title = reqString(body.title, '标题', 200);
+    for (const k of ['pinned', 'archived', 'unread'] as const) {
+      if (body[k] !== undefined) {
+        if (typeof body[k] !== 'boolean') throw bad(`${k} 必须是 true 或 false`);
+        patch[k] = body[k] as boolean;
+      }
+    }
+    if (body.permissionMode !== undefined) patch.permissionMode = validatePermissionMode(body.permissionMode);
+    try {
+      await r.update(patch);
+    } catch (e) {
+      throw toHttp(e);
+    }
+    if (patch.permissionMode) await svc.rememberPermissionMode(patch.permissionMode);
+    return r.task;
+  });
+
+  app.post('/api/tasks/:id/approvals/:approvalId', async (req) => {
+    const { id, approvalId } = req.params as { id: string; approvalId: string };
+    const r = runnerOf(id);
+    const body = asObject(req.body);
+    const decision = body.decision;
+    if (decision !== 'allow' && decision !== 'allow_task' && decision !== 'deny') throw bad('decision 必须是 allow、allow_task 或 deny');
+    const feedback = typeof body.feedback === 'string' ? body.feedback : undefined;
+    if (!r.resolveApproval(approvalId, decision, feedback)) throw new HttpError(409, '这条审批已经处理过，或任务已不在等待状态');
+    return { ok: true };
+  });
+
+  app.post('/api/tasks/:id/memory/:proposalId', async (req) => {
+    const { id, proposalId } = req.params as { id: string; proposalId: string };
+    const r = runnerOf(id);
+    const accept = asObject(req.body).accept;
+    if (typeof accept !== 'boolean') throw bad('accept 必须是 true 或 false');
+    try {
+      await r.resolveMemory(proposalId, accept);
+    } catch (e) {
+      throw toHttp(e);
+    }
+    return { ok: true };
+  });
+
+  app.get('/api/tasks/:id/context', async (req) => runnerOf((req.params as { id: string }).id).contextUsage());
+  app.post('/api/tasks/:id/compact', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    try {
+      return { context: await r.compact() };
+    } catch (e) {
+      throw toHttp(e);
+    }
+  });
+
+  app.get('/api/tasks/:id/changes', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    try {
+      return await taskChanges(r.task);
+    } catch (e) {
+      throw toHttp(e);
+    }
+  });
+  app.post('/api/tasks/:id/merge', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    try {
+      return await r.merge();
+    } catch (e) {
+      if (e instanceof GitError) throw new HttpError(e.status, e.message);
+      throw toHttp(e);
+    }
   });
 
   app.post('/api/tasks/:id/messages', async (req, reply) => {

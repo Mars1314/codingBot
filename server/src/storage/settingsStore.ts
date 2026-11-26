@@ -1,5 +1,5 @@
-import { CUSTOM_API_TYPES, THINKING_LEVELS } from '../types.js';
-import type { CustomModel, CustomProvider, ModelRef, Settings, ThinkingLevel } from '../types.js';
+import { CUSTOM_API_TYPES, PERMISSION_MODES, THINKING_LEVELS } from '../types.js';
+import type { CustomModel, CustomProvider, ModelRef, PermissionMode, Settings, ThinkingLevel } from '../types.js';
 import { paths } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
@@ -18,7 +18,15 @@ export const DEFAULT_SETTINGS: Settings = {
   checkCommand: null,
   checkTimeoutSec: 300,
   customProviders: [],
+  permissionMode: 'auto-edit',
 };
+
+export function validatePermissionMode(v: unknown): PermissionMode {
+  if (typeof v !== 'string' || !(PERMISSION_MODES as readonly string[]).includes(v)) {
+    throw new SettingsError(`权限模式必须是 ${PERMISSION_MODES.join('、')} 之一`);
+  }
+  return v as PermissionMode;
+}
 
 export interface ValidateOptions {
   /** 内置 provider 的 id，自定义 provider 不能与之重名 */
@@ -155,6 +163,7 @@ export function validateSettings(input: unknown, opts: ValidateOptions = {}): Se
     checkCommand,
     checkTimeoutSec: intInRange(merged.checkTimeoutSec, 5, 1800, 'checkTimeoutSec'),
     customProviders,
+    permissionMode: validatePermissionMode(merged.permissionMode),
   };
 }
 

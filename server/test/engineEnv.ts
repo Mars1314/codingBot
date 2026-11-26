@@ -4,6 +4,7 @@ import { ModelService } from '../src/engine/modelService.js';
 import { Scheduler } from '../src/engine/scheduler.js';
 import { TaskManager } from '../src/engine/taskManager.js';
 import { TaskStore } from '../src/storage/taskStore.js';
+import { MemoryStore } from '../src/storage/memoryStore.js';
 import { DEFAULT_SETTINGS } from '../src/storage/settingsStore.js';
 import type { Settings } from '../src/types.js';
 import { useTempHome } from './helpers.js';
@@ -15,7 +16,7 @@ export async function makeEnv(override: Partial<Settings> = {}) {
   const hub = new EventHub();
   const settings: Settings = { ...DEFAULT_SETTINGS, ...override };
   const scheduler = new Scheduler(() => settings.maxConcurrentTasks);
-  const manager = new TaskManager({ store, models, scheduler, hub, getSettings: () => settings });
+  const manager = new TaskManager({ store, models, scheduler, hub, memory: new MemoryStore(), getSettings: () => settings });
   return {
     home,
     models,
@@ -26,7 +27,7 @@ export async function makeEnv(override: Partial<Settings> = {}) {
     manager,
     /** 第二个管理器，共用磁盘数据，用来模拟应用重启 */
     restart: async () => {
-      const m = new TaskManager({ store: new TaskStore(), models, scheduler: new Scheduler(() => settings.maxConcurrentTasks), hub: new EventHub(), getSettings: () => settings });
+      const m = new TaskManager({ store: new TaskStore(), models, scheduler: new Scheduler(() => settings.maxConcurrentTasks), hub: new EventHub(), memory: new MemoryStore(), getSettings: () => settings });
       await m.init();
       return m;
     },
@@ -39,8 +40,12 @@ export async function makeEnv(override: Partial<Settings> = {}) {
 export type Env = Awaited<ReturnType<typeof makeEnv>>;
 
 /** 注册一个脚本化的假模型，并给它一个运行时密钥以通过鉴权检查。 */
-export async function registerFaux(env: Env, provider: string, modelId: string, opts: { tokensPerSecond?: number } = {}) {
-  const h = fauxProvider({ provider, models: [{ id: modelId, name: modelId, reasoning: false }], ...(opts.tokensPerSecond ? { tokensPerSecond: opts.tokensPerSecond } : {}) });
+export async function registerFaux(env: Env, provider: string, modelId: string, opts: { tokensPerSecond?: number; contextWindow?: number } = {}) {
+  const h = fauxProvider({
+    provider,
+    models: [{ id: modelId, name: modelId, reasoning: false, ...(opts.contextWindow ? { contextWindow: opts.contextWindow } : {}) }],
+    ...(opts.tokensPerSecond ? { tokensPerSecond: opts.tokensPerSecond } : {}),
+  });
   env.models.runtime.registerNativeProvider(h.provider);
   await env.models.runtime.setRuntimeApiKey(provider, 'faux-key-123456');
   return h;

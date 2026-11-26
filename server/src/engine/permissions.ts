@@ -1,0 +1,56 @@
+import type { ApprovalInfo, PermissionMode } from '../types.js';
+
+export type ToolKind = 'read' | 'edit' | 'bash' | 'other';
+
+const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
+const EDIT_TOOLS = new Set(['edit', 'write']);
+const BASH_TOOLS = new Set(['bash', 'powershell']);
+
+export function toolKind(name: string): ToolKind {
+  if (READ_TOOLS.has(name)) return 'read';
+  if (EDIT_TOOLS.has(name)) return 'edit';
+  if (BASH_TOOLS.has(name)) return 'bash';
+  return 'other';
+}
+
+/**
+ * | 工具   | 每次询问 | 自动编辑 | 完全访问 |
+ * | 只读   | 放行     | 放行     | 放行     |
+ * | 改文件 | 询问     | 放行     | 放行     |
+ * | 命令   | 询问     | 询问     | 放行     |
+ * 不认识的工具按"命令"处理。
+ */
+export function needsApproval(mode: PermissionMode, kind: ToolKind): boolean {
+  if (mode === 'full' || kind === 'read') return false;
+  if (mode === 'auto-edit') return kind !== 'edit';
+  return true;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n…（共 ${s.length} 个字符，已截断）` : s);
+const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined ? '' : JSON.stringify(v, null, 2));
+
+/** 给审批卡片用的说明：一句话摘要 + 完整内容（命令全文、写入内容、修改前后） */
+export function describeToolCall(name: string, input: unknown): Pick<ApprovalInfo, 'summary' | 'detail'> {
+  const a = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  if (BASH_TOOLS.has(name)) {
+    const cmd = str(a.command);
+    return { summary: `运行命令：${cmd.split('\n')[0].slice(0, 100)}`, detail: clip(cmd, 4000) };
+  }
+  if (name === 'write') {
+    return { summary: `写入文件 ${str(a.path)}`, detail: clip(str(a.content), 3000) };
+  }
+  if (name === 'edit') {
+    const edits = Array.isArray(a.edits) ? a.edits : [a];
+    const parts = edits.slice(0, 8).map((e) => {
+      const x = (e ?? {}) as Record<string, unknown>;
+      return `--- 原文\n${str(x.oldText)}\n+++ 改为\n${str(x.newText)}`;
+    });
+    return { summary: `修改文件 ${str(a.path)}（${edits.length} 处）`, detail: clip(parts.join('\n\n'), 3000) };
+  }
+  return { summary: `调用工具 ${name}`, detail: clip(str(input), 3000) };
+}
+
+export function denyReason(feedback?: string): string {
+  const fb = feedback?.trim();
+  return `用户拒绝了这个操作。${fb ? `用户的反馈：${fb}。` : ''}请换一种做法；如果没有别的办法，就停止并在汇报里说明原因。`;
+}

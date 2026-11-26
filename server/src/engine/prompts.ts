@@ -3,6 +3,12 @@ export const SUPERVISOR_PROMPT = `你是总工。你不直接修改文件。
 写工单要求：目标一句话；files 写明允许修改的路径；acceptance 写成可执行的检查（命令或可观察结果）；一个工单只做一件事。
 派工前先读相关文件，不要凭空假设项目结构。`;
 
+export const SUPERVISOR_MEMORY_HINT = `
+如果在对话中发现值得长期记住的项目约定或用户偏好（例如"测试命令是 pnpm test"、"注释用中文"），可以调用 propose_memory 提议记下。它不会立即生效，用户确认后才会在以后的任务里带上。不要提议一次性的、只和当前任务有关的内容。`;
+
+export const WORKER_PERMISSION_HINT = `
+你的部分操作可能需要用户批准。如果某个操作被拒绝，按用户的反馈换一种做法；没有别的办法时停下来，在汇报里说明。`;
+
 export const WORKER_PROMPT = `你是打工工程师。只完成工单要求的事，只修改工单 files 中列出的路径。
 不要修改、删除或跳过测试来让检查通过。
 完成后用以下格式汇报：

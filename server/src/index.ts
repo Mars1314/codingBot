@@ -1,15 +1,28 @@
 import { buildApp } from './api/app.js';
+import { acquireDataDirLock } from './lock.js';
 import { dataDir } from './paths.js';
 import { Services } from './services.js';
 
 const HOST = '127.0.0.1'; // 只监听本机
-const PORT = Number(process.env.PORT ?? 3737);
+const PORT = Number(process.env.PORT ?? 3737); // 0 表示随机空闲端口（桌面版使用）
+
+/** 由 Electron 的 utilityProcess 启动时存在，用来和桌面主进程通信。 */
+interface ParentPort {
+  postMessage(message: unknown): void;
+  on(event: 'message', listener: (e: { data: unknown }) => void): void;
+}
+const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPort;
+const tell = (m: Record<string, unknown>) => parentPort?.postMessage(m);
 
 async function main() {
+  await acquireDataDirLock(dataDir());
   const svc = await Services.create();
   const app = await buildApp(svc, { logger: true });
   await app.listen({ host: HOST, port: PORT });
-  console.log(`codingBot 已启动：http://${HOST}:${PORT}  数据目录：${dataDir()}`);
+  const addr = app.server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : PORT;
+  console.log(`codingBot 已启动：http://${HOST}:${port}  数据目录：${dataDir()}`);
+  tell({ type: 'ready', port });
 
   let closing = false;
   const shutdown = async () => {
@@ -22,9 +35,14 @@ async function main() {
   };
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
+  parentPort?.on('message', (e) => {
+    if ((e.data as { type?: string } | null)?.type === 'shutdown') void shutdown();
+  });
 }
 
 main().catch((e) => {
-  console.error('启动失败：', e instanceof Error ? e.message : e);
+  const message = e instanceof Error ? e.message : String(e);
+  console.error('启动失败：', message);
+  tell({ type: 'fatal', message });
   process.exit(1);
 });

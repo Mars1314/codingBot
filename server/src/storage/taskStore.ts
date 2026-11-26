@@ -3,6 +3,23 @@ import { isValidTaskId, paths } from '../paths.js';
 import type { StoredEvent, TaskRecord } from '../types.js';
 import { appendLine, readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
+/** 第一轮保存的任务文件没有这些字段，读取时补上默认值 */
+export function normalizeTask(raw: TaskRecord): TaskRecord {
+  const t = raw as Partial<TaskRecord> & TaskRecord;
+  return {
+    ...t,
+    pinned: t.pinned ?? false,
+    archived: t.archived ?? false,
+    titleEdited: t.titleEdited ?? false,
+    unread: t.unread ?? false,
+    permissionMode: t.permissionMode ?? 'full', // 第一轮的任务实际就是"完全访问"
+    baseCommit: t.baseCommit ?? null,
+    mergedAt: t.mergedAt ?? null,
+    mergeCommit: t.mergeCommit ?? null,
+    status: t.status === 'waiting' ? 'idle' : t.status,
+  };
+}
+
 export class TaskStore {
   async create(task: TaskRecord): Promise<void> {
     await this.save(task);
@@ -16,7 +33,8 @@ export class TaskStore {
 
   async get(id: string): Promise<TaskRecord | null> {
     if (!isValidTaskId(id)) return null;
-    return readJson<TaskRecord | null>(paths.taskFile(id), null);
+    const t = await readJson<TaskRecord | null>(paths.taskFile(id), null);
+    return t ? normalizeTask(t) : null;
   }
 
   async list(): Promise<TaskRecord[]> {
