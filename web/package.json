@@ -1,0 +1,9 @@
+{
+  "name": "codingbot-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "echo web not built yet"
+  }
+}

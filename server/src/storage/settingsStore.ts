@@ -1,0 +1,178 @@
+import { CUSTOM_API_TYPES, THINKING_LEVELS } from '../types.js';
+import type { CustomModel, CustomProvider, ModelRef, Settings, ThinkingLevel } from '../types.js';
+import { paths } from '../paths.js';
+import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
+
+export class SettingsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SettingsError';
+  }
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  supervisor: null,
+  worker: null,
+  maxConcurrentTasks: 3,
+  maxWorkerRunsPerTask: 20,
+  checkCommand: null,
+  checkTimeoutSec: 300,
+  customProviders: [],
+};
+
+export interface ValidateOptions {
+  /** 内置 provider 的 id，自定义 provider 不能与之重名 */
+  reservedProviderIds?: ReadonlySet<string>;
+}
+
+const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function intInRange(v: unknown, min: number, max: number, label: string): number {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+    throw new SettingsError(`${label} 必须是 ${min} 到 ${max} 的整数`);
+  }
+  return v;
+}
+
+function nonNegative(v: unknown, label: string): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new SettingsError(`${label} 必须是不小于 0 的数字`);
+  return v;
+}
+
+function str(v: unknown, label: string, max = 200): string {
+  if (typeof v !== 'string' || v.trim() === '') throw new SettingsError(`${label} 不能为空`);
+  if (v.length > max) throw new SettingsError(`${label} 太长（最多 ${max} 个字符）`);
+  return v.trim();
+}
+
+function validateModelRef(v: unknown, label: string): ModelRef | null {
+  if (v === null || v === undefined) return null;
+  if (!isObject(v)) throw new SettingsError(`${label} 格式不对`);
+  const level = v.thinkingLevel === undefined ? 'off' : v.thinkingLevel;
+  if (typeof level !== 'string' || !(THINKING_LEVELS as readonly string[]).includes(level)) {
+    throw new SettingsError(`${label} 的思考强度不合法`);
+  }
+  return {
+    provider: str(v.provider, `${label} 的 provider`),
+    modelId: str(v.modelId, `${label} 的模型`),
+    thinkingLevel: level as ThinkingLevel,
+  };
+}
+
+export function validateModelRefStrict(v: unknown, label: string): ModelRef {
+  const r = validateModelRef(v, label);
+  if (!r) throw new SettingsError(`${label} 不能为空`);
+  return r;
+}
+
+function validateCustomModel(v: unknown, label: string): CustomModel {
+  if (!isObject(v)) throw new SettingsError(`${label} 格式不对`);
+  const id = str(v.id, `${label} 的 id`);
+  const cost = isObject(v.cost) ? v.cost : null;
+  if (!cost) throw new SettingsError(`${label} 缺少单价 cost`);
+  const model: CustomModel = {
+    id,
+    name: v.name === undefined ? id : str(v.name, `${label} 的名称`),
+    reasoning: v.reasoning === true,
+    contextWindow: intInRange(v.contextWindow, 1, 100_000_000, `${label} 的 contextWindow`),
+    maxTokens: intInRange(v.maxTokens, 1, 10_000_000, `${label} 的 maxTokens`),
+    cost: {
+      input: nonNegative(cost.input, `${label} 的输入单价`),
+      output: nonNegative(cost.output, `${label} 的输出单价`),
+      cacheRead: nonNegative(cost.cacheRead ?? 0, `${label} 的缓存读单价`),
+      cacheWrite: nonNegative(cost.cacheWrite ?? 0, `${label} 的缓存写单价`),
+    },
+  };
+  if (v.compat !== undefined && v.compat !== null) {
+    if (!isObject(v.compat)) throw new SettingsError(`${label} 的 compat 必须是对象`);
+    model.compat = v.compat;
+  }
+  return model;
+}
+
+export function validateCustomProvider(v: unknown, reserved?: ReadonlySet<string>): CustomProvider {
+  if (!isObject(v)) throw new SettingsError('自定义 provider 格式不对');
+  const id = typeof v.id === 'string' ? v.id : '';
+  if (!PROVIDER_ID_RE.test(id)) {
+    throw new SettingsError('自定义 provider 的 id 只能包含小写字母、数字和连字符，且以字母或数字开头（最长 40 位）');
+  }
+  if (reserved?.has(id)) throw new SettingsError(`自定义 provider 的 id「${id}」与内置 provider 重名`);
+  const label = `provider「${id}」`;
+  const baseUrl = str(v.baseUrl, `${label} 的 baseUrl`, 500);
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new SettingsError(`${label} 的 baseUrl 不是合法网址`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new SettingsError(`${label} 的 baseUrl 必须以 http 或 https 开头`);
+  if (typeof v.api !== 'string' || !(CUSTOM_API_TYPES as readonly string[]).includes(v.api)) {
+    throw new SettingsError(`${label} 的协议必须是 ${CUSTOM_API_TYPES.join('、')} 之一`);
+  }
+  if (!Array.isArray(v.models) || v.models.length === 0) throw new SettingsError(`${label} 至少要有一个模型`);
+  const seen = new Set<string>();
+  const models = v.models.map((m, i) => {
+    const model = validateCustomModel(m, `${label} 的第 ${i + 1} 个模型`);
+    if (seen.has(model.id)) throw new SettingsError(`${label} 里模型 id「${model.id}」重复`);
+    seen.add(model.id);
+    return model;
+  });
+  return { id, name: v.name === undefined ? id : str(v.name, `${label} 的名称`, 80), baseUrl, api: v.api as CustomProvider['api'], models };
+}
+
+/** 校验并补全默认值。未知字段会被丢弃。 */
+export function validateSettings(input: unknown, opts: ValidateOptions = {}): Settings {
+  if (!isObject(input)) throw new SettingsError('设置格式不对');
+  const merged = { ...DEFAULT_SETTINGS, ...input } as Record<string, unknown>;
+
+  let checkCommand: string | null = null;
+  if (merged.checkCommand !== null && merged.checkCommand !== undefined) {
+    if (typeof merged.checkCommand !== 'string') throw new SettingsError('检查命令必须是字符串或空');
+    const c = merged.checkCommand.trim();
+    if (c.length > 2000) throw new SettingsError('检查命令太长（最多 2000 个字符）');
+    checkCommand = c === '' ? null : c;
+  }
+
+  const providersRaw = merged.customProviders ?? [];
+  if (!Array.isArray(providersRaw)) throw new SettingsError('customProviders 必须是数组');
+  const ids = new Set<string>();
+  const customProviders = providersRaw.map((p) => {
+    const cp = validateCustomProvider(p, opts.reservedProviderIds);
+    if (ids.has(cp.id)) throw new SettingsError(`自定义 provider 的 id「${cp.id}」重复`);
+    ids.add(cp.id);
+    return cp;
+  });
+
+  return {
+    supervisor: validateModelRef(merged.supervisor, '主模型'),
+    worker: validateModelRef(merged.worker, '打工模型'),
+    maxConcurrentTasks: intInRange(merged.maxConcurrentTasks, 1, 10, 'maxConcurrentTasks'),
+    maxWorkerRunsPerTask: intInRange(merged.maxWorkerRunsPerTask, 1, 100, 'maxWorkerRunsPerTask'),
+    checkCommand,
+    checkTimeoutSec: intInRange(merged.checkTimeoutSec, 5, 1800, 'checkTimeoutSec'),
+    customProviders,
+  };
+}
+
+export class SettingsStore {
+  /** 读取并校验；文件不存在返回默认值。文件内容坏了会抛 SettingsError，不会静默吞掉。 */
+  async load(opts: ValidateOptions = {}): Promise<Settings> {
+    const raw = await readJson<unknown>(paths.settingsFile(), {});
+    try {
+      return validateSettings(raw, opts);
+    } catch (e) {
+      if (e instanceof SettingsError) throw new SettingsError(`设置文件 ${paths.settingsFile()} 内容不合法：${e.message}`);
+      throw e;
+    }
+  }
+
+  async save(input: unknown, opts: ValidateOptions = {}): Promise<Settings> {
+    const settings = validateSettings(input, opts);
+    await withLock(paths.settingsFile(), () => writeJsonAtomic(paths.settingsFile(), settings));
+    return settings;
+  }
+}
