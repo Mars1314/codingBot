@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../store';
-import { buildTimeline } from '../timeline';
+import { buildTimeline, latestPlan, supervisorRetry } from '../timeline';
 import type { RunDetail, TimelineItem } from '../timeline';
 import type { AttachmentMeta } from '../types';
 import { ApprovalCard } from './ApprovalCard';
 import { ChangesPanel } from './ChangesPanel';
 import { Composer } from './Composer';
 import { CopyButton, Markdown } from './Markdown';
+import { PlanList } from './PlanList';
+import { ContinueBar, RetryBanner } from './RetryBanner';
 import { STATUS_TEXT, StatusDot, money } from './Sidebar';
 import { ThinkingBlock, ThinkingIndicator } from './Thinking';
 import { WorkerRunCard } from './WorkerRunCard';
@@ -187,6 +189,9 @@ export function TaskView() {
   const task = state.tasks.find((t) => t.id === state.currentId);
   const events = state.events[state.currentId];
   const { items, runs } = useMemo(() => buildTimeline(events ?? []), [events]);
+  // 清单与主模型重试都直接从事件流里取，不引入额外状态，刷新/重连后仍然一致
+  const plan = useMemo(() => latestPlan(events ?? []), [events]);
+  const retry = useMemo(() => supervisorRetry(events ?? []), [events]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -336,6 +341,11 @@ export function TaskView() {
 
       <div className="px-5 pb-3">
         <div className="mx-auto max-w-[760px]">
+          {retry && <RetryBanner retry={retry} onContinue={() => void actions.send('继续')} />}
+          {!retry && (task.status === 'error' || task.status === 'aborted') && (
+            <ContinueBar reason={task.status} onContinue={() => void actions.send('继续')} />
+          )}
+          {plan && plan.length > 0 && <PlanList items={plan} />}
           <Composer mode="task" />
         </div>
       </div>

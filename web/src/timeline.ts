@@ -1,4 +1,4 @@
-import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, StoredEvent, WorkerRun } from './types';
+import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, PlanItem, StoredEvent, WorkerRun } from './types';
 
 export type TimelineItem =
   | { kind: 'user'; seq: number; text: string; attachments?: AttachmentMeta[] }
@@ -246,4 +246,40 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
 /** 当前还在等用户处理的审批（按时间顺序） */
 export function pendingApprovals(items: TimelineItem[]): Array<Extract<TimelineItem, { kind: 'approval' }>> {
   return items.filter((i): i is Extract<TimelineItem, { kind: 'approval' }> => i.kind === 'approval' && i.decision === null);
+}
+
+/** 主模型当前的重试状态（W4 的条幅用）。只看最后一条 retry，恢复/放弃后不再提示。 */
+export interface SupervisorRetry {
+  phase: 'wait' | 'recovered' | 'gave_up';
+  attempt: number;
+  retryAt?: number;
+  reason: string;
+  detail?: string;
+  /** 这条事件的时间戳，界面用来算「已等待多久」和「已恢复几秒」 */
+  ts: number;
+}
+
+export function supervisorRetry(events: StoredEvent[]): SupervisorRetry | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { event: e, ts } = events[i];
+    if (e.t !== 'retry' || e.scope !== 'supervisor') continue;
+    return {
+      phase: e.phase,
+      attempt: e.attempt,
+      ...(e.retryAt ? { retryAt: e.retryAt } : {}),
+      reason: e.reason,
+      ...(e.detail ? { detail: e.detail } : {}),
+      ts,
+    };
+  }
+  return null;
+}
+
+/** 任务清单：取最后一个 plan 事件的完整快照。没有 plan 事件时返回 null（界面不渲染）。 */
+export function latestPlan(events: StoredEvent[]): PlanItem[] | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { event: e } = events[i];
+    if (e.t === 'plan') return e.items;
+  }
+  return null;
 }
