@@ -22,7 +22,10 @@ function useTick(active: boolean): number {
   return now;
 }
 
-/** 工具行：图标 + 人话摘要 + 耗时 + 结果预览（限 2 行，点击展开） */
+/** 预览可能很长且带换行：折叠时压成一行，展开时才按原文显示 */
+const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
+
+/** 工具行：图标 + 人话摘要 + 耗时 + 结果预览（默认一行，点击展开全文） */
 function ToolLine({ t, now, startedAt }: { t: WorkerTool; now: number; startedAt: number }) {
   const [open, setOpen] = useState(false);
   const dur = toolDuration(t, now, startedAt);
@@ -37,10 +40,17 @@ function ToolLine({ t, now, startedAt }: { t: WorkerTool; now: number; startedAt
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className={`mt-0.5 block w-full text-left font-mono text-[11px] ${t.isError ? 'text-err/80' : 'text-fg-faint'} ${open ? '' : 'line-clamp-2'}`}
+          className={`mt-0.5 block w-full text-left font-mono text-[11px] ${t.isError ? 'text-err/80' : 'text-fg-faint'}`}
           title={open ? '点击收起' : '点击展开全文'}
         >
-          {t.preview}
+          {open ? (
+            <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-app/60 p-1.5">{t.preview}</pre>
+          ) : (
+            <span className={`block truncate ${t.isError ? 'text-err' : 'text-fg-faint'}`}>
+              {oneLine(t.preview)}
+              <span className="ml-1 text-[10px] opacity-60">点击展开</span>
+            </span>
+          )}
         </button>
       )}
     </div>

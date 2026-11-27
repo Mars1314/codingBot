@@ -621,3 +621,28 @@ ALL PASS (5/5)
    如果必须严格走环境变量，用 `CODINGBOT_E2E_KEY_SUP` / `CODINGBOT_E2E_KEY_WRK` 重跑即可，脚本已支持。
 2. 方案里 S4b「3 个任务（含带附件）」实际跑了 2 个（去掉了带附件那个，原因见上第 5 点）；
    S4c 从「4 任务 × 2 模式」压缩为「3 任务 × 1 模式」。
+
+## W6 清单即时推进 + 输出折叠 + 清单可收起（网页端+服务端，2026-11-27 18:58）
+
+用户反馈（原话）：「每个任务完成后，要立马更新一下状态，还有就是输出的时候，展示不太友好，还有就是这个任务栏最好可用收缩、展开」。
+
+- 改了哪些文件：
+  - `server/src/engine/taskRunner.ts`（`plan` 快照 + 工单 done 时自动推进一格并发 `plan` 事件；`restore()` 从事件流取回最后清单）
+  - `server/src/engine/prompts.ts`（明确要求「每次 dispatch_worker/run_check 返回后立刻更新清单」）
+  - `server/test/planAdvance.test.ts`（新增 2 条）
+  - `web/src/components/PlanList.tsx`（可收起/展开、进度条、收起时一行汇总、全部完成默认收起）
+  - `web/src/components/WorkerRunCard.tsx`（工具输出默认压成一行，点击展开为 `pre` 且限高滚动）
+  - `web/test/planRetry.ui.test.tsx`、`web/test/workerRunCard.ui.test.tsx`（各加 2 条、1 条）
+- 测试：server **150 通过**（12 文件，新增 2 条），web **75 通过**（10 文件，新增 3 条），两端 `tsc --noEmit` 均 0 错误
+- 命令与输出：
+  ```
+  server: Test Files 12 passed (12)  Tests 150 passed (150)
+  web:    Test Files 10 passed (10)  Tests  75 passed (75)
+  WEB_TSC=0  SRV_TSC=0
+  ```
+- 没验证的 / 有疑问的：
+  1. 自动推进的语义是「一个工单做完 = 清单里当前那项做完」。如果主模型把一个工单拆给多个清单项，自动推进只前进一格，
+     需要主模型下一次 `update_plan` 纠正；这是刻意的保守做法，但**没有在真实模型长任务里观察过多轮**。
+  2. 界面改动只用 jsdom 断言（结构/文案/点击），**没有肉眼看过折叠后的视觉效果**。
+  3. 用户截图里提到「输出展示不太友好」还包括工具输出的等宽字体换行，本次只做了折叠与限高，没有重排排版。
+- 偏离任务书的地方：无（本包是用户新反馈，不属于原任务书范围）

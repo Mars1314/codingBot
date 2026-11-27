@@ -78,3 +78,24 @@ describe('W4 界面', () => {
     expect(onContinue).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('W4 清单收起展开', () => {
+  afterEach(() => cleanup());
+
+  it('点标题收起，只剩一行汇总；再点展开', () => {
+    render(<PlanList items={[{ text: '第一步', status: 'done' }, { text: '第二步', status: 'in_progress' }]} />);
+    expect(screen.getByText('第二步')).toBeTruthy();
+    const head = screen.getByRole('button');
+    fireEvent.click(head);
+    expect(screen.queryByText('第二步')).toBeNull();
+    expect(screen.getByText('进行中：第二步')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.getByText('第二步')).toBeTruthy();
+  });
+
+  it('全部做完时默认收起', () => {
+    render(<PlanList items={[{ text: '第一步', status: 'done' }, { text: '第二步', status: 'done' }]} />);
+    expect(screen.queryByText('第一步')).toBeNull();
+    expect(screen.getByText('全部完成')).toBeTruthy();
+  });
+});

@@ -100,6 +100,8 @@ export class TaskRunner {
   private aborting = false;
   private memoryDirty = false;
   private lastContext: ContextUsageInfo | null = null;
+  /** 当前的计划快照。工单完成时据此自动推进状态，界面不必等模型再调 update_plan */
+  private plan: PlanItem[] | null = null;
   private readonly pending = new Map<string, PendingApproval>();
   /** "本任务内同类操作都允许"，任务对象存在期间有效 */
   private readonly allowedKinds = new Set<'edit' | 'bash'>();
@@ -168,13 +170,14 @@ export class TaskRunner {
   static async restore(deps: RunnerDeps, task: TaskRecord): Promise<TaskRunner> {
     const events = await deps.store.readEvents(task.id, 0);
     const runner = new TaskRunner(deps, task, events.length ? events[events.length - 1].seq : 0);
+    let lastPlan: PlanItem[] | null = null;
     for (let i = events.length - 1; i >= 0; i--) {
       const e = events[i].event;
-      if (e.t === 'context') {
-        runner.lastContext = e.usage;
-        break;
-      }
+      if (e.t === 'context' && !runner.lastContext) runner.lastContext = e.usage;
+      if (e.t === 'plan' && !lastPlan) lastPlan = e.items;
+      if (runner.lastContext && lastPlan) break;
     }
+    runner.plan = lastPlan;
     // 审批等待队列只存在内存里，重启后已无法被用户点了。若事件流里还有没回应的审批，
     // 补一条 deny，让它显示为"已失效"，避免出现"任务已完成 + 仍可点批准"的矛盾状态。
     const resolved = new Set(
@@ -605,6 +608,7 @@ export class TaskRunner {
         }
         const running = items.filter((i) => i.status === 'in_progress').length;
         if (running > 1) return reject('同时只能有一项是 in_progress，请把其它的改成 pending 或 done。');
+        this.plan = items;
         await this.emit({ t: 'plan', items });
         return { content: [{ type: 'text' as const, text: '计划已更新' }], details: {} };
       },
@@ -756,6 +760,19 @@ export class TaskRunner {
     else list.push(run);
     await this.save();
     await this.emit({ t: 'worker_run', run });
+    // 工单做完就立刻把清单推进一格：把当前 in_progress 标成 done，下一项标成 in_progress。
+    // 这样用户不用等主模型再调 update_plan 才看到进度变化；模型后续整体替换仍然有效。
+    if (run.status === 'done' && this.plan) {
+      const cur = this.plan.findIndex((it) => it.status === 'in_progress');
+      if (cur >= 0) {
+        const next = this.plan.map((it) => ({ ...it }));
+        next[cur].status = 'done';
+        const nxt = next.findIndex((it) => it.status === 'pending');
+        if (nxt >= 0) next[nxt].status = 'in_progress';
+        this.plan = next;
+        await this.emit({ t: 'plan', items: next });
+      }
+    }
   }
 
   private async addCost(scope: 'supervisor' | 'worker', usd: number): Promise<void> {

@@ -138,3 +138,25 @@ describe('W3 卡片渲染', () => {
     expect(screen.getByText('1.2s')).toBeTruthy();
   });
 });
+
+describe('W3 工具输出折叠', () => {
+  afterEach(() => cleanup());
+
+  it('默认压成一行，点击后展开原文（保留换行）', () => {
+    const t = tool({
+      name: 'bash',
+      args: { command: 'npm test' },
+      done: true,
+      isError: true,
+      preview: '第一行输出\n第二行输出\n第三行输出',
+      durationMs: 1200,
+    });
+    render(<WorkerRunCard d={detail({ run: run({ status: 'running' }), tools: [t] })} />);
+    const collapsed = screen.getByTitle('点击展开全文');
+    expect(collapsed.textContent).toContain('第一行输出 第二行输出 第三行输出');
+    expect(collapsed.querySelector('pre')).toBeNull();
+    fireEvent.click(collapsed);
+    const expanded = screen.getByTitle('点击收起');
+    expect(expanded.querySelector('pre')?.textContent).toContain('第二行输出');
+  });
+});
