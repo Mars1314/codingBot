@@ -364,3 +364,69 @@ TSC=0
   2. 内置 provider（deepseek 等）仍走「密钥」页签，本改动只覆盖自定义 provider。
      如果你也想在模型页直接改内置 provider 的 key，告诉我。
   3. 密钥仍以明文存本机 `secrets.json`（第一期既定设计），页面只显示掩码，任何接口都不返回完整 key（有测试断言）。
+
+## 附加改动：支持看图勾选框 + 上下文长度预设（网页端，2026-11-27 14:52）
+
+- 背景：用户要求「带图任务需要设置勾选支持看图」+「上下文提供 128k / 256k / 512k / 1M 几个选项，
+  用户选择后自动把相应的输入输出最大 token 填上，不然用户不懂」。
+- 改了哪些文件：
+  - `web/src/components/SettingsDialog.tsx`
+  - `web/test/provider-settings.ui.test.tsx`（新建）
+  - `docs/progress-resilience.md`
+- 提交：`341d421`（settings: per-model image support checkbox and 128K/256K/512K/1M context presets that fill both token limits）
+- 测试：改前 web 44 通过；改后 web **47** 通过；新增 3 个。server 148 不变。
+- 命令与输出：
+
+```
+> npx vitest run test/provider-settings.ui.test.tsx
+ ✓ test/provider-settings.ui.test.tsx (3 tests)
+      Tests  3 passed (3)
+
+> npm test -w web
+ Test Files  6 passed (6)
+      Tests  47 passed (47)
+
+> npm test -w server
+ Test Files  11 passed (11)
+      Tests  148 passed (148)
+
+> tsc --noEmit -p web              → 0 错误
+> npm run typecheck -w server      → 0
+```
+
+### 1) 支持看图
+
+- 每个自定义模型行新增「支持看图」勾选框，与「支持思考」并排。
+- 保存时按勾选写 `input: ['text','image']` 或 `['text']`。
+- 读取已有配置时 `(m.input ?? []).includes('image')` 决定是否勾上。
+- 界面提示：勾了会把图片发给该模型，模型或中转站不支持时请求会报错，不确定就先别勾。
+
+### 2) 上下文长度预设（解决「用户不懂填多少」）
+
+| 预设 | contextWindow | maxTokens（普通） | maxTokens（勾了支持思考） |
+|---|---|---|---|
+| 128K | 128000 | 8192 | 32768 |
+| 256K | 256000 | 16384 | 32768 |
+| 512K | 512000 | 32768 | 32768 |
+| 1M | 1000000 | 65536 | 65536 |
+
+- 点一下按钮，**上下文长度和最大输出一起填好**，用户不用算。
+- 按钮会高亮当前匹配的预设；手填了非预设值显示「自定义（可手填下面两个数字）」。
+- 勾了「支持思考」但最大输出 ≤ 8192 时，旁边给红字提示「思考模型建议 ≥32768，否则容易被思考用光」
+  —— 这正是 HANDOFF 里那次 `no displayable answer` 的根因。
+- 预设值都接受后端校验（`contextWindow` 1..1e8，`maxTokens` 1..1e7）。
+
+### 测试（web/test/provider-settings.ui.test.tsx，3 个，jsdom）
+
+1. 点 256K → 上下文 256000、最大输出 16384；点 1M → 1000000 / 65536；
+   勾「支持看图」后 POST 的 `models[0].input === ['text','image']`
+2. 不勾支持看图 → `input === ['text']`
+3. 勾「支持思考」后选 512K → 最大输出 ≥ 32768
+
+- 没验证的 / 有疑问的：
+  1. 仍然**没有在真实浏览器里点过**（Playwright 内核版本不匹配）。jsdom 验证的是 DOM 行为与请求体内容，
+     视觉效果（按钮高亮、排版）没看过。
+  2. 预设里的 maxTokens 是我按「上下文约 1/8、封顶 65536」定的经验值，**没有按每个模型的真实输出上限校准**。
+     如果某模型实际最大输出更小（例如中转站把它限到 4096），点预设后仍会被服务端拒绝。
+  3. `contextWindow` 用了 128000 / 256000 / 512000 / 1000000 这类十进制值，不是 131072 这种二进制值；
+     这是为了让显示和计算直观。某些模型文档写 131072，用户手填也不受影响（会显示「自定义」）。
