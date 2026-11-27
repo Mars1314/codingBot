@@ -7,13 +7,24 @@ export function dataDir(): string {
 }
 
 const TASK_ID_RE = /^t_[a-z0-9]{6,40}$/;
+/** 附件 id：a_ + 时间戳36进制 + 随机。凡是从 URL 或请求体来的 id 都先过这个正则，防路径穿越。 */
+const ATTACHMENT_ID_RE = /^a_[a-z0-9]{6,40}$/;
 
 export function isValidTaskId(id: unknown): id is string {
   return typeof id === 'string' && TASK_ID_RE.test(id);
 }
 
+export function isValidAttachmentId(id: unknown): id is string {
+  return typeof id === 'string' && ATTACHMENT_ID_RE.test(id);
+}
+
 function assertTaskId(id: string): string {
   if (!isValidTaskId(id)) throw new Error(`非法的任务 id: ${String(id).slice(0, 40)}`);
+  return id;
+}
+
+function assertAttachmentId(id: string): string {
+  if (!isValidAttachmentId(id)) throw new Error(`非法的附件 id: ${String(id).slice(0, 40)}`);
   return id;
 }
 
@@ -27,6 +38,11 @@ export const paths = {
   eventsFile: (id: string) => path.join(paths.taskDir(id), 'events.jsonl'),
   supervisorSessionsDir: (id: string) => path.join(paths.taskDir(id), 'sessions', 'supervisor'),
   workerSessionsDir: (id: string) => path.join(paths.taskDir(id), 'sessions', 'workers'),
+  /** 任务附件目录。永远在数据目录下，不写进用户的项目目录。 */
+  attachmentsDir: (id: string) => path.join(paths.taskDir(id), 'attachments'),
+  attachmentBlob: (taskId: string, attId: string) => path.join(paths.taskDir(taskId), 'attachments', assertAttachmentId(attId)),
+  /** 上传暂存目录，超过 24 小时清理 */
+  stagingDir: () => path.join(dataDir(), 'attachments-staging'),
   worktreesDir: () => path.join(dataDir(), 'worktrees'),
   worktreeDir: (id: string) => path.join(dataDir(), 'worktrees', assertTaskId(id)),
 };

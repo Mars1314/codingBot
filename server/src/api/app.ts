@@ -9,6 +9,8 @@ import { SecretsError } from '../storage/secretsStore.js';
 import { GitError, taskChanges } from '../engine/gitOps.js';
 import { TaskBusyError } from '../engine/taskRunner.js';
 import { SettingsError, validateCustomProvider, validateModelRefStrict, validatePermissionMode } from '../storage/settingsStore.js';
+import { AttachmentError } from '../storage/attachmentStore.js';
+import { MAX_OTHER_BYTES } from '../storage/attachmentStore.js';
 import type { Services } from '../services.js';
 import type { StoredEvent } from '../types.js';
 
@@ -49,6 +51,7 @@ function originHostname(origin: string): string | null {
 
 function toHttp(e: unknown): HttpError {
   if (e instanceof HttpError) return e;
+  if (e instanceof AttachmentError) return new HttpError(e.status, e.message);
   if (e instanceof TaskBusyError) return new HttpError(409, e.message);
   if (e instanceof GitError) return new HttpError(e.status, e.message);
   const msg = e instanceof Error ? e.message : String(e);
@@ -80,6 +83,14 @@ const CSP = [
 export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?: string | null } = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: opts.logger ? { level: 'info' } : false, bodyLimit: 1024 * 1024 });
   await app.register(websocket);
+
+  // 附件上传走原始字节：全局 bodyLimit 保持 1MB 不变，只给这条路由放宽。
+  // parseAs: 'buffer' 拿到的就是完整字节，不需要 base64，也不会撑大 JSON。
+  app.addContentTypeParser(
+    'application/octet-stream',
+    { parseAs: 'buffer', bodyLimit: MAX_OTHER_BYTES + 1024 },
+    (_req, body, done) => done(null, body),
+  );
   const webDir = opts.webDir === undefined ? resolveWebDir() : opts.webDir;
   if (webDir) {
     await app.register(fastifyStatic, {
@@ -134,6 +145,27 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   app.put('/api/settings', async (req) => svc.saveSettings(asObject(req.body)));
 
   app.get('/api/providers', async () => svc.listProviders());
+
+  // ------------------------------------------------------------ 附件
+  // 第一步：POST /api/attachments 上传原始字节，文件名放在 x-filename（URL 编码）。
+  // 先落到暂存目录，创建任务 / 发消息时再按 attachmentIds 移进任务目录。
+  app.post(
+    '/api/attachments',
+    { bodyLimit: MAX_OTHER_BYTES + 1024 },
+    async (req, reply) => {
+      const raw = req.headers['x-filename'];
+      const filename = Array.isArray(raw) ? raw[0] : raw;
+      if (typeof filename !== 'string' || filename.trim() === '') throw bad('缺少文件名（请求头 x-filename）');
+      const body = req.body;
+      if (!Buffer.isBuffer(body)) throw bad('请求体必须是文件原始字节（Content-Type: application/octet-stream）');
+      try {
+        const meta = await svc.attachments.saveToStaging(body, filename);
+        return reply.code(201).send(meta);
+      } catch (e) {
+        throw toHttp(e);
+      }
+    },
+  );
 
   app.put('/api/providers/:id/key', async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -279,6 +311,33 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   });
 
   app.get('/api/tasks/:id/context', async (req) => runnerOf((req.params as { id: string }).id).contextUsage());
+
+  /**
+   * 下载 / 预览附件。只返回属于该任务的文件：先校验 taskId 和 attId 的格式，
+   * 再核对元数据确实在这个任务的目录里，读不到就 404，不泄露别的任务有没有这个文件。
+   * 图片按真实 mime 内联；其它一律 octet-stream + attachment（svg 也走这条路，不能被内联执行）。
+   */
+  app.get('/api/tasks/:id/attachments/:attId', async (req, reply) => {
+    const { id, attId } = req.params as { id: string; attId: string };
+    runnerOf(id);
+    let got: { meta: { name: string; mime: string; kind: string }; buf: Buffer } | null = null;
+    try {
+      got = await svc.attachments.readBytes(id, attId);
+    } catch {
+      got = null;
+    }
+    if (!got) throw notFound('没有这个附件');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Cache-Control', 'private, max-age=3600');
+    if (got.meta.kind === 'image') {
+      reply.header('Content-Type', got.meta.mime);
+      return reply.send(got.buf);
+    }
+    reply.header('Content-Type', 'application/octet-stream');
+    // filename* 用 RFC 5987，中文文件名才不会乱码
+    reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(got.meta.name)}`);
+    return reply.send(got.buf);
+  });
   app.post('/api/tasks/:id/compact', async (req) => {
     const r = runnerOf((req.params as { id: string }).id);
     try {

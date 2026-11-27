@@ -6,6 +6,7 @@ import { ModelService } from './engine/modelService.js';
 import { Scheduler } from './engine/scheduler.js';
 import { TaskManager } from './engine/taskManager.js';
 import { MemoryStore } from './storage/memoryStore.js';
+import { AttachmentStore } from './storage/attachmentStore.js';
 import { ProjectStore, projectKey } from './storage/projectStore.js';
 import { SecretsStore } from './storage/secretsStore.js';
 import { SettingsStore } from './storage/settingsStore.js';
@@ -19,6 +20,7 @@ export class Services {
   readonly store = new TaskStore();
   readonly projects = new ProjectStore();
   readonly memory = new MemoryStore();
+  readonly attachments = new AttachmentStore();
   readonly hub = new EventHub();
   settings!: Settings;
   models!: ModelService;
@@ -33,6 +35,10 @@ export class Services {
     s.scheduler = new Scheduler(() => s.settings.maxConcurrentTasks);
     s.manager = new TaskManager({ store: s.store, models: s.models, scheduler: s.scheduler, hub: s.hub, memory: s.memory, getSettings: () => s.settings });
     await s.manager.init();
+    // 暂存目录里超过 24 小时没被领走的附件清掉：启动时一次，之后每小时一次
+    await s.attachments.cleanupStaging().catch(() => 0);
+    const timer = setInterval(() => void s.attachments.cleanupStaging().catch(() => 0), 60 * 60 * 1000);
+    timer.unref();
     return s;
   }
 
