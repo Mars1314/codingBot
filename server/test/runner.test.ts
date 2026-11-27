@@ -475,18 +475,25 @@ describe('TaskRunner 断线续做（S1c）', () => {
     await made.manager.shutdown();
   }, 60000);
 
-  it('主模型永久性错误：任务变 error，不重试', async () => {
+  it('主模型永久性错误：先自动换模型救一次，救不回来才变 error（且给的是人话诊断）', async () => {
     const made = await makeFastEnv();
     env = made.env;
     const sup = await registerFaux(env, 'faux-sup', 's1');
-    await registerFaux(env, 'faux-wrk', 'w1');
+    const wrk = await registerFaux(env, 'faux-wrk', 'w1');
     sup.setResponses([fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'HTTP 401 Unauthorized' })]);
+    // 备用模型（打工模型）也挂：确认最后不是裸报错，而是人话诊断
+    wrk.setResponses([fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'HTTP 401 Unauthorized' })]);
     const r = await made.manager.create({ prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
     await r.whenIdle();
     expect(r.task.status).toBe('error');
     const evs = await allEvents(r.task.id);
+    // 401 不该走退避重试，但应该尝试换过模型
     expect(evs.some((e) => e.t === 'retry')).toBe(false);
-    expect(evs.filter((e) => e.t === 'error').map((e) => (e as { message: string }).message)).toContain('HTTP 401 Unauthorized');
+    expect(evs.some((e) => e.t === 'failover')).toBe(true);
+    const diag = evs.find((e) => e.t === 'diagnosis') as { title: string; detail: string; advice: string[] } | undefined;
+    expect(diag).toBeTruthy();
+    expect(diag!.title).toContain('API Key');
+    expect(diag!.advice.length).toBeGreaterThan(0);
     await made.manager.shutdown();
   }, 60000);
 

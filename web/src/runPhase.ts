@@ -87,25 +87,50 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
   return { kind: 'waiting', text: '等待模型响应', stale };
 }
 
+/** 秒数转人话：等了 9 小时就别再写成「34723 秒」 */
+export function humanSecs(n: number): string {
+  const s = Math.max(0, Math.round(n));
+  if (s < 60) return `${s} 秒`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const rest = s % 60;
+    return rest > 0 ? `${m} 分 ${rest} 秒` : `${m} 分`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
+}
+
+/** 短用时保留「12s」这种紧凑写法，超过一分钟才换成人话 */
+function durText(ms: number): string {
+  const s = secs(ms);
+  return s < 60 ? `${s}s` : humanSecs(s);
+}
+
 /** 状态行的最终文案（含倒计时与「已 N 秒没有新动静」） */
 export function phaseText(p: RunPhase, d: RunDetail, now: number): string {
   if (p.kind === 'finished') {
-    const total = secs((d.run.endedAt ?? now) - d.run.startedAt);
-    return `${p.text}，用时 ${total}s`;
+    const total = (d.run.endedAt ?? now) - d.run.startedAt;
+    return `${p.text}，用时 ${durText(total)}`;
   }
-  const base = p.kind === 'retry' ? `${p.text}，${p.countdown} 秒后` : p.kind === 'tool' ? `${p.text}（${secs(p.elapsed)}s）` : p.text;
+  const base = p.kind === 'retry' ? `${p.text}，${p.countdown} 秒后` : p.kind === 'tool' ? `${p.text}（${durText(p.elapsed)}）` : p.text;
   // 任何运行中的状态卡住了都要说清楚，不能让人以为还在正常干活
   if (p.stale) {
     const silence = secs(Math.max(0, now - (d.lastEventAt || d.run.startedAt)));
-    return `${base} · 已 ${silence} 秒没有新动静`;
+    return `${base} · 已 ${humanSecs(silence)}没有新动静`;
   }
   return base;
 }
 
 /** 工具行右侧的耗时文字 */
 export function toolDuration(t: WorkerTool, now: number, fallbackStart: number): string {
-  if (typeof t.durationMs === 'number') return `${(t.durationMs / 1000).toFixed(1)}s`;
+  if (typeof t.durationMs === 'number') {
+    return t.durationMs >= 60_000 ? humanSecs(t.durationMs / 1000) : `${(t.durationMs / 1000).toFixed(1)}s`;
+  }
   // 未结束：用工具自己的开始时间算，避免用整条工单的起点导致数字爆表
-  if (!t.done) return `${secs(Math.max(0, now - (t.startedAt ?? fallbackStart)))}s`;
+  if (!t.done) {
+    const s = secs(Math.max(0, now - (t.startedAt ?? fallbackStart)));
+    return s >= 60 ? humanSecs(s) : `${s}s`;
+  }
   return '';
 }

@@ -61,7 +61,7 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
         type="button"
         onClick={() => setOpen((v) => !v)}
         title="打工模型的权限模式"
-        className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
+        className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
       >
         {value === 'full' ? '⚠ ' : ''}
         {MODE_LABEL[value]}
@@ -253,7 +253,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
 
   return (
     <div
-      className="w-full rounded-2xl border border-line bg-card shadow-lg"
+      className="elev w-full rounded-[22px] border border-line bg-card transition-shadow duration-200 focus-within:border-line-strong focus-within:shadow-[0_10px_44px_-14px_rgba(14,165,233,0.28)]"
       onDragOver={(e) => {
         // 只有真的拖了文件才接管，拖文字不影响
         if (Array.from(e.dataTransfer.types).includes('Files')) {
@@ -372,12 +372,20 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
             ＋
           </button>
           <PermissionSelect value={permValue} onChange={changePerm} />
-          <span className="truncate px-1 text-[11px] text-warn" title="打工模型执行的命令以当前用户权限运行，git worktree 不是沙箱">
-            ⚠ 以当前用户权限运行
-          </span>
+            {/* 这行字太长会把右边的按钮挤掉：窄屏只留 ⚠，完整说明放 hover */}
+            <span
+              className="shrink-0 px-1 text-[11px] text-warn"
+              title="打工模型执行的命令以当前用户权限运行，git worktree 不是沙箱"
+            >
+              ⚠<span className="hidden xl:inline"> 以当前用户权限运行</span>
+            </span>
         </div>
-        <div className="flex items-center gap-1">
-          {ctx && <ContextRing usage={ctx} busy={running} onCompact={() => void actions.compact()} />}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {ctx && (
+            <span className="shrink-0">
+              <ContextRing usage={ctx} busy={running} onCompact={() => void actions.compact()} />
+            </span>
+          )}
           <ModelPicker label="主" hint="主模型：拆解、派工、审查" value={supValue} models={state.models} onChange={onSup} onNeedKey={() => actions.openSettings(true)} />
           <ModelPicker label="工" hint="打工模型：执行具体编码" value={wrkValue} models={state.models} onChange={onWrk} onNeedKey={() => actions.openSettings(true)} />
           {mode === 'task' && (running || waiting) && (
@@ -385,7 +393,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
               type="button"
               onClick={() => void actions.abort()}
               title="停止任务"
-              className="ml-1 flex h-7 items-center gap-1 rounded-full border border-err/60 px-2.5 text-[12px] text-err hover:bg-err/10"
+              className="ml-1 flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-err/60 px-2.5 text-[12px] text-err hover:bg-err/10"
             >
               ■ 停止
             </button>

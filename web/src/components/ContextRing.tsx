@@ -14,7 +14,7 @@ export function ContextRing({ usage, busy, onCompact }: { usage: ContextUsageInf
         onClick={onCompact}
         disabled={busy}
         title={`上下文已用 ${pct === null ? '未知' : `${pct.toFixed(0)}%`}（点击压缩）`}
-        className="flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-[11px] text-fg-faint hover:bg-hover hover:text-fg-subtle disabled:opacity-50"
+        className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 py-1 text-[11px] text-fg-faint hover:bg-hover hover:text-fg-subtle disabled:opacity-50"
       >
         <span
           className="inline-block h-3.5 w-3.5 rounded-full"
@@ -22,7 +22,7 @@ export function ContextRing({ usage, busy, onCompact }: { usage: ContextUsageInf
         >
           <span className="m-[3px] block h-[8px] w-[8px] rounded-full bg-card" />
         </span>
-        <span>{label}</span>
+        <span className="tabular-nums">{label}</span>
       </button>
       <div className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 hidden w-[220px] rounded-lg border border-line-strong bg-card px-3 py-2 text-[11px] shadow-xl group-hover:block">
         <div className="flex justify-between"><span className="text-fg-faint">已用</span><span>{usage.tokens ?? '未知'}</span></div>

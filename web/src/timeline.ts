@@ -8,6 +8,8 @@ export type TimelineItem =
   | { kind: 'run'; seq: number; runId: string }
   | { kind: 'check'; seq: number; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
   | { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
+  | { kind: 'failover'; seq: number; from: string; to: string; reason: string; ok: boolean }
+  | { kind: 'diagnosis'; seq: number; title: string; detail: string; actions: string[]; advice: string[] }
   | { kind: 'approval'; seq: number; approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }
   | { kind: 'compaction'; seq: number; reason: string; done: boolean; ok?: boolean; error?: string }
   | { kind: 'memory'; seq: number; id: string; text: string; accepted: boolean | null }
@@ -236,6 +238,19 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         break;
       case 'browser_shot':
         items.push({ kind: 'browser_shot', seq, url: e.url, title: e.title, attachment: e.attachment, text: e.text });
+        break;
+      case 'failover': {
+        // 同一次切换会发两条（开始 ok:false / 结果 ok:true|false），合成一条展示
+        const last = items[items.length - 1];
+        if (last && last.kind === 'failover' && last.reason === e.reason && last.from === e.from && last.to === e.to) {
+          last.ok = e.ok;
+        } else {
+          items.push({ kind: 'failover', seq, from: e.from, to: e.to, reason: e.reason, ok: e.ok });
+        }
+        break;
+      }
+      case 'diagnosis':
+        items.push({ kind: 'diagnosis', seq, title: e.title, detail: e.detail, actions: e.actions, advice: e.advice });
         break;
       case 'error':
         items.push({ kind: 'error', seq, message: e.message });

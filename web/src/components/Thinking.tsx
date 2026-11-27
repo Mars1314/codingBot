@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 
+// 思考块：进行中就直接把正文流出来（用户要看过程），结束后折成一行但随时点得开。
 function useTicker(active: boolean, startedAt: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -9,8 +10,6 @@ function useTicker(active: boolean, startedAt: number): number {
   }, [active]);
   return Math.max(0, Math.round((now - startedAt) / 1000));
 }
-
-const fmt = (ms: number) => (ms < 1500 ? '持续了几秒' : `持续了 ${Math.round(ms / 1000)} 秒`);
 
 /** 模型正在思考：三个跳动的点 + 流光文字 + 已用秒数。纯 CSS，不用 GIF。 */
 export function ThinkingIndicator({ label = '正在思考', since }: { label?: string; since?: number }) {
@@ -29,27 +28,69 @@ export function ThinkingIndicator({ label = '正在思考', since }: { label?: s
   );
 }
 
-/** 已结束的思考折叠成"思考 · 持续了 N 秒"，点开可以看内容。 */
+/**
+ * 思考块。
+ * - 思考进行中：**直接流式显示思考正文**（用户要看过程），可以手动折叠
+ * - 思考结束：默认收成一行「思考 · N 秒」，**任何时候都能点开**（没有正文也能点，会说明为什么没内容）
+ */
 export function ThinkingBlock({ text, done, durationMs }: { text: string; done: boolean; durationMs: number }) {
-  const [open, setOpen] = useState(false);
-  if (!done) return <ThinkingIndicator />;
+  // null = 跟默认走（进行中展开、结束折叠）；用户点过就按用户的来
+  const [manual, setManual] = useState<boolean | null>(null);
+  const open = manual ?? !done;
+  const body = text.trim();
+  const secs = durationMs > 0 ? Math.max(1, Math.round(durationMs / 1000)) : 0;
+
   return (
-    <div className="anim-fade my-1">
+    <div className="anim-fade my-1.5">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
-        disabled={!text.trim()}
-        className="flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[12px] text-fg-faint hover:bg-hover hover:text-fg-subtle disabled:cursor-default disabled:hover:bg-transparent"
+        onClick={() => setManual(!open)}
         aria-expanded={open}
+        title={open ? '收起思考' : '展开看思考过程'}
+        className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[12px] text-fg-faint transition-colors hover:bg-hover hover:text-fg-subtle"
       >
-        <span className={`inline-block text-[9px] transition-transform ${open ? 'rotate-90' : ''}`}>▶</span>
-        <span>思考 · {fmt(durationMs)}</span>
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 12 12"
+          aria-hidden
+          className={`shrink-0 transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
+        >
+          <path d="M4 2.5 8 6l-4 3.5z" fill="currentColor" />
+        </svg>
+        {done ? (
+          <span className="tabular-nums">
+            {secs >= 1 ? `思考 · 持续了 ${secs} 秒` : '思考'}
+            {body ? '' : ' · 没有正文'}
+          </span>
+        ) : (
+          <>
+            <span className="thinking-dots" aria-hidden>
+              <span />
+              <span />
+              <span />
+            </span>
+            <span className="shimmer-text">正在思考</span>
+          </>
+        )}
       </button>
-      <div className={`collapse ${open ? 'open' : ''}`}>
-        <div className="collapse-inner">
-          <div className="md-pre mt-1 border-l-2 border-line-strong pl-3 text-[12.5px] leading-relaxed text-fg-subtle">{text}</div>
+
+      {open && (
+        <div className="mt-1 ml-1 border-l border-line pl-3 text-[12.5px] leading-[1.7] text-fg-subtle">
+          {body ? (
+            <div className="max-h-72 overflow-auto whitespace-pre-wrap break-words pr-1">
+              {text}
+              {!done && <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-fg-faint align-middle" />}
+            </div>
+          ) : (
+            <div className="text-fg-faint italic">
+              {done
+                ? '这次没拿到思考正文：上游没返回摘要，或者中转站把 thinking 内容过滤掉了。'
+                : '模型正在想，还没有输出内容…'}
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }

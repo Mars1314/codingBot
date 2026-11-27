@@ -167,6 +167,10 @@ export type UiEvent =
   | { t: 'check'; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
   /** 内置浏览器截图：url/title 给人看，attachment 是存好的 png */
   | { t: 'browser_shot'; scope: Scope; runId?: string; url: string; title: string; attachment: AttachmentMeta; text?: string }
+  /** 主模型挂了，自动换成另一个模型顶上继续做 */
+  | { t: 'failover'; from: string; to: string; reason: string; ok: boolean }
+  /** 面向用户的人话诊断（含已自动尝试的动作和用户可做的事） */
+  | { t: 'diagnosis'; title: string; detail: string; actions: string[]; advice: string[] }
   | { t: 'approval_request'; approval: ApprovalInfo }
   | { t: 'approval_resolved'; id: string; decision: ApprovalDecision; feedback?: string }
   | { t: 'compaction'; phase: 'start' | 'end'; reason: string; ok?: boolean; error?: string }

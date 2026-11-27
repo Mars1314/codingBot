@@ -225,3 +225,87 @@ select option {
 .diff-hunk { color: #7dd3fc; background: rgb(14 165 233 / 0.08); }
 .diff-meta { color: var(--color-fg-faint); }
 .md-pre { white-space: pre-wrap; word-break: break-word; }
+
+/* ── 精修层：统一质感（阴影 / 焦点 / 滚动条 / 动效）─────────────────────────
+   目的：不能只是「深色 + 能点」，要看起来是打磨过的产品。 */
+
+html,
+body {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 顶层加极淡光晕：纯 #171717 大面积铺开容易显脏显平 */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(900px 420px at 20% -12%, rgba(14, 165, 233, 0.075), transparent 62%),
+    radial-gradient(760px 400px at 92% 110%, rgba(99, 102, 241, 0.06), transparent 64%);
+}
+
+::selection {
+  background: rgba(14, 165, 233, 0.32);
+}
+
+:focus-visible {
+  outline: 2px solid rgba(14, 165, 233, 0.55);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* 细滚动条：默认那条粗白条最掉价 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.26);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+/* 卡片立体感：一圈极淡内高光 + 柔和投影 */
+.elev {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 14px 36px -18px rgba(0, 0, 0, 0.72);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.anim-rise {
+  animation: rise 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-rise {
+    animation: none;
+  }
+}

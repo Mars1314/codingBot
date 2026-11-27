@@ -89,7 +89,8 @@ describe('W3 runPhase 状态推导', () => {
     const d = detail({ run: run({ status: 'done', endedAt: 1_060_000 }) });
     const p = runPhase(d, 1_500_000);
     expect(p.kind).toBe('finished');
-    expect(phaseText(p, d, 1_500_000)).toBe('已完成，用时 60s');
+    // 一分钟以上换算成人话，不再写「60s」「34723s」
+    expect(phaseText(p, d, 1_500_000)).toBe('已完成，用时 1 分');
     expect(p.stale).toBe(false);
   });
 

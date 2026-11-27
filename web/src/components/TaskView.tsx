@@ -12,6 +12,7 @@ import { BrowserShot } from './BrowserShot';
 import { ContinueBar, RetryBanner } from './RetryBanner';
 import { STATUS_TEXT, StatusDot, money } from './Sidebar';
 import { ThinkingBlock, ThinkingIndicator } from './Thinking';
+import { humanSecs } from '../runPhase';
 import { WorkerRunCard } from './WorkerRunCard';
 
 /**
@@ -96,7 +97,9 @@ function CheckCard({ it }: { it: Extract<TimelineItem, { kind: 'check' }> }) {
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px]">
         <span className="rounded bg-card px-1.5 text-[11px]">检查</span>
         <span className={ok ? 'text-ok' : 'text-err'}>{it.timedOut ? '超时' : `退出码 ${it.exitCode ?? '未知'}`}</span>
-        <span className="flex-1 text-[11px] text-fg-faint">{(it.durationMs / 1000).toFixed(1)}s</span>
+                <span className="flex-1 text-[11px] text-fg-faint">
+                  {it.durationMs >= 60_000 ? humanSecs(it.durationMs / 1000) : `${(it.durationMs / 1000).toFixed(1)}s`}
+                </span>
         <span className="text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
       </button>
       <div className={`collapse ${open ? 'open' : ''}`}>
@@ -327,6 +330,78 @@ export function TaskView() {
                   return (
                     <div key={it.seq} className="anim-pop my-3 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[13px] text-err">
                       {it.message}
+                    </div>
+                  );
+                case 'failover': {
+                  const short = (s: string) => (s.length > 26 ? `${s.slice(0, 26)}…` : s);
+                  return (
+                    <div
+                      key={it.seq}
+                      className="anim-pop my-2 flex items-start gap-2 rounded-xl border border-warn/30 bg-warn/[0.07] px-3 py-2"
+                    >
+                      <span className="mt-[1px] text-[13px] text-warn" aria-hidden>
+                        ⇄
+                      </span>
+                      <div className="min-w-0 text-[12.5px]">
+                        <div className="text-fg">
+                          {it.ok ? '已自动换模型接力完成' : '这个模型调不通，正在换另一个模型顶上'}
+                          <span className="ml-1.5 font-mono text-[11.5px] text-fg-faint">
+                            {short(it.from)} → {short(it.to)}
+                          </span>
+                        </div>
+                        {it.reason && (
+                          <div className="mt-0.5 truncate text-[11.5px] text-fg-faint" title={it.reason}>
+                            {it.reason}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+                case 'diagnosis':
+                  return (
+                    <div key={it.seq} className="anim-pop my-3 overflow-hidden rounded-2xl border border-err/35 bg-err/[0.06]">
+                      <div className="flex items-start gap-2.5 px-3.5 py-3">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-err/15 text-[12px] font-semibold text-err">
+                          !
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-medium text-fg">{it.title}</div>
+                          {it.detail && (
+                            <div className="mt-1 break-words font-mono text-[11.5px] leading-relaxed text-fg-faint">{it.detail}</div>
+                          )}
+                        </div>
+                      </div>
+                      {(it.actions.length > 0 || it.advice.length > 0) && (
+                        <div className="space-y-2.5 border-t border-line bg-black/10 px-3.5 py-2.5 text-[12.5px]">
+                          {it.actions.length > 0 && (
+                            <div>
+                              <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">已经自动做的</div>
+                              <ul className="space-y-1 text-fg-subtle">
+                                {it.actions.map((a, i) => (
+                                  <li key={i} className="flex gap-1.5">
+                                    <span className="text-fg-faint">·</span>
+                                    <span className="min-w-0">{a}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {it.advice.length > 0 && (
+                            <div>
+                              <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">你可以这样做</div>
+                              <ul className="space-y-1 text-fg-subtle">
+                                {it.advice.map((a, i) => (
+                                  <li key={i} className="flex gap-1.5">
+                                    <span className="text-brand">→</span>
+                                    <span className="min-w-0">{a}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
               }

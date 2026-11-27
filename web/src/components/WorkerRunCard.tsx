@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { RunDetail, WorkerTool } from '../timeline';
-import { phaseText, runPhase, toolDuration, toolSummary } from '../runPhase';
+import { humanSecs, phaseText, runPhase, toolDuration, toolSummary } from '../runPhase';
 import { ThinkingBlock } from './Thinking';
 import { money } from './Sidebar';
 
@@ -82,7 +82,7 @@ export function WorkerRunCard({ d }: { d: RunDetail }) {
           {running ? '● ' : ''}
           {status.text}
         </span>
-        <span className="shrink-0 text-[11px] text-fg-faint">{total}s</span>
+        <span className="shrink-0 text-[11px] text-fg-faint">{total < 60 ? `${total}s` : humanSecs(total)}</span>
         {run.cost > 0 && <span className="shrink-0 text-[11px] text-fg-faint">{money(run.cost)}</span>}
         <span className="shrink-0 text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
       </button>
@@ -96,7 +96,7 @@ export function WorkerRunCard({ d }: { d: RunDetail }) {
         >
           <span className="min-w-0 flex-1 truncate">{phaseText(phase, d, now)}</span>
           {steps > 0 && <span className="shrink-0 text-[11px] text-fg-faint">第 {steps} 步</span>}
-          <span className="shrink-0 text-[11px] text-fg-faint">{total}s</span>
+          <span className="shrink-0 text-[11px] text-fg-faint">{total < 60 ? `${total}s` : humanSecs(total)}</span>
         </div>
       )}
 

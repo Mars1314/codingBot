@@ -24,6 +24,7 @@ import type {
 import { makeDispatchWorker } from './dispatchWorker.js';
 import { createBrowserTool } from './browserTool.js';
 import { normalizeThinkingPayload } from './thinkingCompat.js';
+import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
 import { mergeTask, taskChanges } from './gitOps.js';
 import type { ModelService } from './modelService.js';
@@ -494,14 +495,29 @@ export class TaskRunner {
       if (this.aborting) return;
       const err = outcome.error;
       if (err) {
-        await this.emit({ t: 'error', message: outcome.cls === 'limited' ? `${err}\n\n${limitedAdvice()}` : err });
+        // 主模型挂了先自救：临时换「另一半」模型顶上重跑一次，别把红字直接甩给用户
+        const rescued = await this.failover(text, err, ctl.signal);
+        if (this.aborting) return;
+        if (rescued.ok) {
+          await this.finish('idle');
+          return;
+        }
+        // 两个模型都救不回来：给出人话诊断 + 已尝试的动作 + 用户能做什么
+        const diag = diagnoseError(rescued.error, {
+          triedFailover: rescued.tried,
+          ...(rescued.backupName ? { backupName: rescued.backupName } : {}),
+        });
+        if (outcome.cls === 'limited') diag.advice.unshift(limitedAdvice());
+        await this.emit({ t: 'diagnosis', ...diag });
         await this.finish('error');
       } else {
         await this.finish('idle');
       }
     } catch (e) {
       if (this.aborting || e instanceof SchedulerCancelled) return;
-      await this.emit({ t: 'error', message: e instanceof Error ? e.message : String(e) });
+      const raw = e instanceof Error ? e.message : String(e);
+      // 内部异常也走同一套人话诊断，别把裸报错丢给用户
+      await this.emit({ t: 'diagnosis', ...diagnoseError(raw) });
       await this.finish('error').catch(() => undefined);
     } finally {
       this.abortCtl = null;
@@ -708,6 +724,75 @@ export class TaskRunner {
     const model = this.deps.models.getUsableModel(ref, '主模型');
     if (session.model?.provider !== model.provider || session.model?.id !== model.id) await session.setModel(model);
     if (session.thinkingLevel !== ref.thinkingLevel) session.setThinkingLevel(ref.thinkingLevel);
+  }
+
+  /**
+   * 主模型调用失败后的自救：把「另一半」模型临时顶上主模型的位置，重跑这一轮。
+   *
+   * 用户的要求是「不管报什么错，先自己想办法把事做完，别把红字直接甩给用户」，
+   * 而且主/工两个模型要互为备用。这里就做这一件事：
+   * 主模型挂了 → 用打工模型顶上；打工模型挂了（dispatchWorker 那边）→ 把错误交回主模型重派或自己上。
+   *
+   * 只尝试一次，避免两个都挂时来回打转。切换是**临时**的：界面上的「主模型」不变，
+   * 下一轮会按用户选的模型继续试。
+   */
+  private async failover(
+    text: string,
+    firstError: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; tried: boolean; backupName?: string; error: string }> {
+    const primary = this.task.models.supervisor;
+    const backupRef = this.task.models.worker;
+    if (!backupRef || (backupRef.provider === primary.provider && backupRef.modelId === primary.modelId)) {
+      return { ok: false, tried: false, error: firstError };
+    }
+    let backupName: string;
+    try {
+      const m = this.deps.models.getUsableModel(backupRef, '备用模型');
+      backupName = m.name || backupRef.modelId;
+    } catch {
+      // 备用模型自己也没配好，那就没得换
+      return { ok: false, tried: false, error: firstError };
+    }
+
+    const reason = shortReason(firstError, 200);
+    await this.emit({ t: 'failover', from: primary.modelId, to: backupRef.modelId, reason, ok: false });
+
+    const nudge = [
+      `【自动接管】刚才这次请求在上游失败了：${shortReason(firstError, 160)}`,
+      '这不是你的操作问题，也不用向用户解释这条报错。',
+      '请直接继续把用户刚才的需求做完；原计划里的工具如果用不了，就换一个工具、或者换个办法达到同样的结果。',
+      `用户刚才的需求：${text.slice(0, 600)}`,
+    ].join('\n');
+
+    this.task.models = { ...this.task.models, supervisor: { ...backupRef, thinkingLevel: primary.thinkingLevel } };
+    let secondError: string | null = null;
+    try {
+      const session = await this.ensureSession();
+      await this.applyModel(session);
+      const rec = this.deps.recovery;
+      const outcome = await promptWithRecovery({
+        prompt: () => session.prompt(nudge),
+        resume: () => session.prompt(RESUME_NUDGE),
+        lastError: () => lastAssistantError(session),
+        progress: () => progressMark(session),
+        ...(signal ? { signal } : {}),
+        ...(rec ? { policy: rec } : {}),
+        ...(rec?.sleep ? { sleep: rec.sleep } : {}),
+        ...(rec?.now ? { now: rec.now } : {}),
+        onWait: (i) => this.retry.wait({ attempt: i.attempt, delayMs: i.delayMs, errorMessage: i.detail }),
+        onRecovered: (i) => this.retry.recovered({ attempts: i.attempts }),
+        onGiveUp: (i) => this.retry.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
+      });
+      secondError = outcome.error;
+    } catch (e) {
+      secondError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.task.models = { ...this.task.models, supervisor: primary };
+    }
+
+    await this.emit({ t: 'failover', from: primary.modelId, to: backupRef.modelId, reason, ok: secondError === null });
+    return { ok: secondError === null, tried: true, backupName, error: secondError ?? firstError };
   }
 
   /** 权限审批：在打工模型的每个工具执行前拦截，按任务当前的权限模式决定放行还是问用户 */

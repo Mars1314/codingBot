@@ -62,14 +62,19 @@ function Row({ t, active, onOpen }: { t: TaskRecord; active: boolean; onOpen: ()
   return (
     <div
       ref={box}
-      className={`group relative rounded-lg ${active ? 'bg-surface' : 'hover:bg-hover'}`}
+      className={`group relative mb-0.5 rounded-xl transition-colors duration-150 ${
+        active ? 'bg-surface' : 'hover:bg-hover'
+      }`}
       onContextMenu={(e) => {
         e.preventDefault();
         setMenu(true);
       }}
     >
+      {active && (
+        <span className="absolute left-0 top-1/2 h-3.5 w-[2px] -translate-y-1/2 rounded-full bg-brand" aria-hidden />
+      )}
       <div className="flex items-center gap-1">
-        <button onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left">
+        <button onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left">
           <StatusDot status={t.status} />
           {reconnecting && (
             <span className="shrink-0 rounded bg-warn/15 px-1 text-[10px] text-warn" title="正在重连模型服务">
@@ -170,10 +175,21 @@ function Group({ title, tasks, defaultShow }: { title: string; tasks: TaskRecord
   const shown = more ? tasks : tasks.slice(0, defaultShow);
   if (tasks.length === 0) return null;
   return (
-    <div className="mb-2">
-      <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-fg-faint">
-        <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
-        <span className="shrink-0">{tasks.length}</span>
+    <div className="mb-3">
+      <div className="mb-1 flex items-center gap-1.5 px-3 pb-1 pt-2">
+        <svg width="11" height="11" viewBox="0 0 16 16" className="shrink-0 text-fg-faint" aria-hidden>
+          <path
+            d="M1.75 4.5h4l1.2 1.5h6.3a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z"
+            fill="currentColor"
+            opacity=".6"
+          />
+        </svg>
+        <span className="min-w-0 flex-1 truncate text-[11px] font-medium tracking-wide text-fg-subtle" title={title}>
+          {title}
+        </span>
+        <span className="shrink-0 rounded-full bg-surface px-1.5 py-[1px] text-[10px] tabular-nums text-fg-faint">
+          {tasks.length}
+        </span>
       </div>
       {shown.map((t) => (
         <Row key={t.id} t={t} active={state.currentId === t.id} onOpen={() => void actions.select(t.id)} />
