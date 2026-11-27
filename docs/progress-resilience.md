@@ -707,3 +707,35 @@ ALL PASS (5/5)
 2. 顺带发现：`server/test/browserTool.test.ts` 之前 typecheck 是过的，但其实 `execute` 有 5 个参数签名，
    tsc 一跑就报 TS2554 —— 已在测试里包了一层 `run()` 修掉，说明**上一轮「三端 typecheck 0 错误」的结论
    是在新测试文件加进来之前跑的**，属于上一轮报告的口径失误。
+
+## W8 修正：思考要照发，只改格式（2026-11-28 00:50）
+
+用户纠正（原话）：「说实话，是需要加思考的，但是要符合claude 模型的格式」
+
+我上一版错在**方向**：把「关闭档」做成 `delete payload.thinking`，等于让模型不思考。用户要的是
+**思考必须保留**，只是发出去的格式要 Claude 认。
+
+改法（`server/src/engine/thinkingCompat.ts` 重写）：
+- 需要 adaptive 的型号（sonnet-5 起 / opus-4.7 起 / fable），只要这次请求带了 thinking
+  （disabled 或 enabled 都算），统一改写成 pi 自己 forceAdaptive 时用的那套形态
+  （`anthropic-messages.js:1094-1099`）：
+  `thinking: { type: "adaptive", display: "summarized" }` + `output_config: { effort }`
+  —— `display: summarized` 让思考摘要还能回传显示
+- 档位 → effort：off/minimal/low → **low**、medium → medium、high/xhigh → high、max → max
+  （不照抄 pi 的默认分支，那个会把 off 变成 high，等于选了「关闭」却思考最重）
+- 老 Claude / DeepSeek / GPT 一律不动；本次没带 thinking 的也不硬加
+- 档位和型号改成**从任务上实时读**（`this.task.models[scope]`），界面换档位立刻生效
+
+测试（`server/test/thinkingCompat.test.ts`，10 条）：
+- 单测 8 条：型号识别、档位→effort、关闭档→adaptive+low、打开档→adaptive+high、
+  已是 adaptive 只补 effort、老模型/非 Claude 不动、没带 thinking 不硬加、非对象不抛
+- **真链路 2 条**（本地 Anthropic 兼容桩，TaskRunner → pi → HTTP 抓请求体）：
+  - 档位 off → `thinking={type:'adaptive',display:'summarized'}`、`effort='low'` ✅（有思考，且不是 disabled）
+  - 档位 high → `thinking.type==='adaptive'`、`effort='high'` ✅
+
+全量：server **166 通过 / 15 文件**，三端 typecheck 0 错误。
+
+仍未验证 / 遗留：
+1. **还是没打真实供应商**（没动用户的 key 和 baseUrl），只证明我们发出去的 body 形态合规。
+2. 界面上的档位文案没改：这类模型选「关闭」实际是「最低投入思考(low)」，UI 仍显示「关闭」。
+   要改需要服务端把「该型号最低档是 low」暴露给前端，本轮没做。

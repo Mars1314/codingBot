@@ -629,7 +629,7 @@ export class TaskRunner {
         t.workDir,
         this.piSettings,
         await this.systemPrompt(`${SUPERVISOR_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}`, SUPERVISOR_MEMORY_HINT),
-        [this.thinkingCompat(() => ref.modelId)],
+        [this.thinkingCompat('supervisor')],
       ),
       settingsManager: this.piSettings,
       sessionManager,
@@ -728,15 +728,20 @@ export class TaskRunner {
   }
 
   /**
-   * Claude 新模型的 thinking 兼容：关闭思考时不发 thinking 字段、打开时改成 adaptive。
+   * Claude 新模型的 thinking 格式兼容：思考照发，但换成 adaptive + output_config.effort。
    * 具体原因见 thinkingCompat.ts 顶部注释（上游只认 adaptive / between_tools / 省略）。
+   * 档位和型号都实时从任务上读，用户在界面上换档位也能立刻生效。
    */
-  private thinkingCompat(modelId: () => string): InlineExtensions[number] {
+  private thinkingCompat(scope: 'supervisor' | 'worker'): InlineExtensions[number] {
     return {
       name: 'codingbot-thinking-compat',
       hidden: true,
       factory: (pi) => {
-        pi.on('before_provider_request', (event) => normalizeThinkingPayload(event.payload, modelId()));
+        pi.on('before_provider_request', (event) => {
+          const models = this.task.models;
+          const ref = scope === 'worker' ? models.worker : models.supervisor;
+          return normalizeThinkingPayload(event.payload, ref.modelId, ref.thinkingLevel);
+        });
       },
     };
   }
@@ -777,7 +782,7 @@ export class TaskRunner {
       ] as never,
       resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT), [
         this.permissionGate(runId),
-        this.thinkingCompat(() => ref.modelId),
+        this.thinkingCompat('worker'),
       ]),
       settingsManager: this.piSettings,
       sessionManager: SessionManager.create(t.workDir, paths.workerSessionsDir(t.id)),
