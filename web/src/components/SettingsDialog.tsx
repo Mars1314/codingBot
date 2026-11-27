@@ -344,7 +344,11 @@ function CustomTab() {
       <div className="mt-3 rounded-xl border border-line p-3">
         <div className="mb-1 flex items-center justify-between">
           <div className="text-[13px] font-medium">{editing ? `编辑 ${editing}` : '添加自定义 provider'}</div>
-          {editing && <button className="text-[11px] text-fg-subtle underline" onClick={reset}>取消编辑</button>}
+          {editing && (
+            <button className="rounded-md px-2 py-1 text-[11px] text-fg-subtle underline hover:bg-hover" onClick={reset}>
+              取消编辑
+            </button>
+          )}
         </div>
         <div className="grid grid-cols-2 gap-x-3">
           <Field label="id（小写字母、数字、连字符）" hint={editing ? 'id 是标识，创建后不能改；要换 id 请新建一个' : undefined}>
@@ -455,10 +459,16 @@ function CustomTab() {
               <span />
             </div>
             <input className={`${inputCls} mt-2 font-mono`} placeholder='compat（可空，JSON，例如 {"requiresReasoningContentOnAssistantMessages":true}）' value={r.compat} onChange={(e) => setRow(i, { compat: e.target.value })} />
-            {rows.length > 1 && <button className="mt-1 text-[11px] text-fg-subtle underline" onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>移除这个模型</button>}
+            {rows.length > 1 && (
+              <button className="mt-1 rounded-md px-1 py-1 text-[11px] text-fg-subtle underline hover:bg-hover" onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
+                移除这个模型
+              </button>
+            )}
           </div>
         ))}
-        <button className="mt-2 text-[12px] text-brand underline" onClick={() => setRows((rs) => [...rs, emptyRow()])}>＋ 再加一个模型</button>
+        <button className="mt-2 inline-flex items-center rounded-md px-2 py-1.5 text-[12px] text-brand underline hover:bg-hover" onClick={() => setRows((rs) => [...rs, emptyRow()])}>
+          ＋ 再加一个模型
+        </button>
         {err && <div className="mt-2 rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
         <div className="mt-3"><button className={btnCls} onClick={() => void submit()}>{editing ? '保存修改' : '添加'}</button></div>
       </div>
