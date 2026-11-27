@@ -107,6 +107,18 @@ export interface AttachmentMeta {
   kind: 'image' | 'text' | 'binary';
 }
 
+/** 一条变更记录：某个工单做完时，这次改了哪些文件。只存摘要，不存 diff。 */
+export interface ChangeRecord {
+  ts: number;
+  runId: string | null;
+  title: string;
+  files: number;
+  additions: number;
+  deletions: number;
+  /** 改动文件路径（最多 20 条） */
+  paths: string[];
+}
+
 export type ApprovalDecision = 'allow' | 'allow_task' | 'deny';
 
 export interface ApprovalInfo {
@@ -153,6 +165,8 @@ export type UiEvent =
   | { t: 'worker_run'; run: WorkerRun }
   | { t: 'cost'; cost: { supervisor: number; worker: number } }
   | { t: 'check'; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
+  /** 内置浏览器截图：url/title 给人看，attachment 是存好的 png */
+  | { t: 'browser_shot'; scope: Scope; runId?: string; url: string; title: string; attachment: AttachmentMeta; text?: string }
   | { t: 'approval_request'; approval: ApprovalInfo }
   | { t: 'approval_resolved'; id: string; decision: ApprovalDecision; feedback?: string }
   | { t: 'compaction'; phase: 'start' | 'end'; reason: string; ok?: boolean; error?: string }
@@ -228,6 +242,8 @@ export interface ChangesResult {
   files: ChangedFile[];
   diff: string;
   truncated: boolean;
+  /** 变更记录：每个工单做完追加一条（接口返回时才带） */
+  history?: ChangeRecord[];
 }
 
 export interface MemoryItem {

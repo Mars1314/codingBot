@@ -22,8 +22,9 @@ import type {
   WorkerRun,
 } from '../types.js';
 import { makeDispatchWorker } from './dispatchWorker.js';
+import { createBrowserTool } from './browserTool.js';
 import type { EventHub } from './eventHub.js';
-import { mergeTask } from './gitOps.js';
+import { mergeTask, taskChanges } from './gitOps.js';
 import type { ModelService } from './modelService.js';
 import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
 import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview } from './pi.js';
@@ -75,6 +76,7 @@ export class TaskBusyError extends Error {
 }
 
 const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'propose_memory', 'update_plan'];
+/** 打工模型：文件工具 + 内置浏览器（browser 是自定义工具，单独挂） */
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
 const MAX_TITLE = 80;
@@ -746,6 +748,17 @@ export class TaskRunner {
       model,
       thinkingLevel: ref.thinkingLevel,
       tools: WORKER_TOOLS,
+      customTools: [
+        createBrowserTool({
+          taskId: () => t.id,
+          saveShot: async (taskId: string, png: Buffer, name: string) => {
+            const staged = await this.deps.attachments.saveToStaging(png, name);
+            return (await this.deps.attachments.moveToTask(taskId, staged.id)) ?? staged;
+          },
+          onEvent: (e: UiEvent) => void this.emit(e),
+          scope: () => ({ scope: 'worker' as const, runId }),
+        }),
+      ] as never,
       resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT), [this.permissionGate(runId)]),
       settingsManager: this.piSettings,
       sessionManager: SessionManager.create(t.workDir, paths.workerSessionsDir(t.id)),
@@ -760,6 +773,25 @@ export class TaskRunner {
     else list.push(run);
     await this.save();
     await this.emit({ t: 'worker_run', run });
+    // 变更记录：这个工单做完，把它这次改动的摘要记一条（只有隔离 worktree 才算得出来）
+    if (run.status === 'done') {
+      try {
+        const ch = await taskChanges(this.task);
+        if (ch.available && ch.files.length > 0) {
+          await this.deps.store.appendChange(this.task.id, {
+            ts: Date.now(),
+            runId: run.id,
+            title: run.title,
+            files: ch.files.length,
+            additions: ch.files.reduce((s, f) => s + f.additions, 0),
+            deletions: ch.files.reduce((s, f) => s + f.deletions, 0),
+            paths: ch.files.slice(0, 20).map((f) => f.path),
+          });
+        }
+      } catch {
+        /* 不是 git 仓库、目录没了之类，不影响主流程 */
+      }
+    }
     // 工单做完就立刻把清单推进一格：把当前 in_progress 标成 done，下一项标成 in_progress。
     // 这样用户不用等主模型再调 update_plan 才看到进度变化；模型后续整体替换仍然有效。
     if (run.status === 'done' && this.plan) {

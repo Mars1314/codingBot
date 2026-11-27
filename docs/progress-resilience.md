@@ -646,3 +646,32 @@ ALL PASS (5/5)
   2. 界面改动只用 jsdom 断言（结构/文案/点击），**没有肉眼看过折叠后的视觉效果**。
   3. 用户截图里提到「输出展示不太友好」还包括工具输出的等宽字体换行，本次只做了折叠与限高，没有重排排版。
 - 偏离任务书的地方：无（本包是用户新反馈，不属于原任务书范围）
+
+## W7 内置浏览器 + 变更记录（2026-11-27 21:10）
+
+用户要求（原话）：「zcode和codex都内置浏览器了，然后还可用浏览器打开给定的链接，或者本地启动的程序用浏览器进行验证等等，这个技能也需要的。加一下吧。还需要这个最后的更改记录等。加一下吧」
+
+- 这台机器**没有系统 Chrome/Edge**（`App Paths`、Program Files 全查过，NOT FOUND），所以不能用外部浏览器截图；
+  改成用**应用自带的 Electron Chromium**：桌面主进程开一个只监听 127.0.0.1 的桥，服务端的 `browser` 工具调它。
+- 改了哪些文件：
+  - `desktop/src/browserBridge.ts`（新增：隐藏窗口 loadURL → capturePage，token 鉴权，只允许 http/https，禁弹窗）
+  - `desktop/src/main.ts`（启动桥 + 把 baseUrl/token 通过 env 传给服务子进程 + 写 `browser-bridge.json` 发现文件 + 退出清理）
+  - `server/src/engine/browserTool.ts`（新增 `browser` 自定义工具：校验 url → 调桥 → 存附件 → 发 `browser_shot` 事件 → 回标题/正文给模型）
+  - `server/src/engine/taskRunner.ts`（打工会话挂上 `browser` 工具；工单 done 时追加一条变更记录）
+  - `server/src/storage/taskStore.ts`、`server/src/paths.ts`、`server/src/types.ts`（`changes.jsonl` 读写、`ChangeRecord`、`browser_shot` 事件）
+  - `server/src/api/app.ts`（`GET /api/tasks/:id/changes` 额外返回 `history`）
+  - `web/src/components/BrowserShot.tsx`（新增截图卡片，点开看大图）、`web/src/timeline.ts`、`web/src/components/TaskView.tsx`
+  - `web/src/components/ChangesPanel.tsx`（面板底部「变更记录」列表，点一条展开改动文件）
+  - 测试：`server/test/browserTool.test.ts`、`server/test/changeRecord.test.ts`、`web/test/browserShot.ui.test.tsx`
+- 测试与真实运行证据：
+  - 全量：server **156 通过 / 14 文件**，web **78 通过 / 11 文件**，server/web/desktop 三端 `tsc --noEmit` 全 0
+  - **活体验证**（不是桩）：写了一个临时 Electron 应用真跑一遍桥 —— 起本地 http 页面 → 桥截图 →
+    `{"status":200,"textHasMarker":true,"pngBytes":33592,"badTokenStatus":403}`；
+    截出来的 PNG 我肉眼看过了：蓝字标题「内置浏览器自检」、正文、绿块都在（Electron 真的渲染并截了图）。
+    错 token 返回 403。
+- 没验证的 / 有疑问的：
+  1. **桌面端整体没跑起来点一遍**：桥是单独用 Electron 自检的，`main.ts` 里「启动桥 + 传 env + 发现文件」这段只有类型检查和代码走查，没有真开 app 验证 agent 端到端调用。
+  2. 变更记录只在「工单 done」时记，且只在隔离 worktree 任务上有（任务直接跑在原目录时算不出改动，不记）。
+  3. 全量测试偶发抖动：server 的「改动列表」、web 的「工单卡片展开后能看到汇报」在 14/11 文件并行时各失败过一次，
+     单独跑和随后重跑全量都通过 —— **不是本轮改动引入的确定 bug，但确实是 flaky**，没找到根因。
+- 偏离任务书的地方：新增了桌面端能力（原来桌面端归另一个执行 AI），这是用户本轮直接要求，已在报告里说明。

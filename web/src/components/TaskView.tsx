@@ -8,6 +8,7 @@ import { ChangesPanel } from './ChangesPanel';
 import { Composer } from './Composer';
 import { CopyButton, Markdown } from './Markdown';
 import { PlanList } from './PlanList';
+import { BrowserShot } from './BrowserShot';
 import { ContinueBar, RetryBanner } from './RetryBanner';
 import { STATUS_TEXT, StatusDot, money } from './Sidebar';
 import { ThinkingBlock, ThinkingIndicator } from './Thinking';
@@ -311,6 +312,17 @@ export function TaskView() {
                   return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">已合并到 {it.into}（{it.commit.slice(0, 7)}）</div>;
                 case 'check':
                   return <CheckCard key={it.seq} it={it} />;
+                case 'browser_shot':
+                  return (
+                    <BrowserShot
+                      key={it.seq}
+                      taskId={task.id}
+                      url={it.url}
+                      title={it.title}
+                      attachment={it.attachment}
+                      {...(it.text ? { text: it.text } : {})}
+                    />
+                  );
                 case 'error':
                   return (
                     <div key={it.seq} className="anim-pop my-3 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[13px] text-err">

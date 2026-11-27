@@ -4,6 +4,8 @@ import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from '
 import os from 'node:os';
 import path from 'node:path';
 import { isAllowedOpenPath, isExternalHttpUrl, isTrustedSender } from './security.js';
+import type { BridgeHandle } from './browserBridge.js';
+import { startBrowserBridge } from './browserBridge.js';
 
 // ------------------------------------------------------------------ 布局：开发时在仓库里，打包后在 resources/app 里
 // 截图自检在部分显卡上会因 GPU 合成报 UnknownVizError；关掉硬件加速最稳定（不影响正常使用）
@@ -62,7 +64,27 @@ function showError(message: string) {
   void win.loadFile(path.join(STATIC_DIR, 'error.html'), { query: { msg: message, log: logTail.slice(-2500), logFile: LOG_FILE } });
 }
 
-function startServer() {
+/** 内置浏览器桥：给打工模型的 browser 工具用（应用自带 Chromium 截图） */
+let browserBridge: BridgeHandle | null = null;
+async function ensureBrowserBridge(): Promise<void> {
+  if (browserBridge) return;
+  try {
+    browserBridge = await startBrowserBridge();
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(
+      path.join(DATA_DIR, 'browser-bridge.json'),
+      JSON.stringify({ baseUrl: browserBridge.baseUrl, token: browserBridge.token, pid: process.pid }),
+      'utf8',
+    );
+    log(`内置浏览器桥已启动：${browserBridge.baseUrl}`);
+  } catch (e) {
+    browserBridge = null;
+    log(`内置浏览器桥启动失败（browser 工具将不可用）：${(e as Error).message}`);
+  }
+}
+
+async function startServer() {
+  await ensureBrowserBridge();
   port = null;
   log(`\n===== ${new Date().toISOString()} 启动服务 =====\n`);
   if (!existsSync(SERVER_ENTRY)) {
@@ -73,7 +95,13 @@ function startServer() {
   const child = utilityProcess.fork(SERVER_ENTRY, [], {
     serviceName: 'codingBot 服务',
     stdio: 'pipe',
-    env: { ...process.env, PORT: '0', CODINGBOT_HOME: DATA_DIR, CODINGBOT_WEB_DIR: WEB_DIR },
+    env: {
+      ...process.env,
+      PORT: '0',
+      CODINGBOT_HOME: DATA_DIR,
+      CODINGBOT_WEB_DIR: WEB_DIR,
+      ...(browserBridge ? { CODINGBOT_BROWSER_BRIDGE: browserBridge.baseUrl, CODINGBOT_BROWSER_TOKEN: browserBridge.token } : {}),
+    },
   });
   server = child;
   child.stdout?.on('data', (d: Buffer) => log(d.toString()));
@@ -176,7 +204,7 @@ function registerIpc() {
     'server:restart',
     guard(async () => {
       await stopServer();
-      startServer();
+      void startServer();
     }),
   );
   ipcMain.handle(
@@ -337,9 +365,21 @@ app.whenReady().then(() => {
   initLog();
   registerIpc();
   createWindow();
-  startServer();
+  void startServer();
   if (SELF_TEST) void runSelfTest(SELF_TEST);
   else if (SHOTS_DIR) void runShots(SHOTS_DIR);
+});
+
+// 退出时收掉内置浏览器桥，并删掉发现文件，避免留下能连的端口
+app.on('will-quit', () => {
+  const handle = browserBridge;
+  browserBridge = null;
+  try {
+    writeFileSync(path.join(DATA_DIR, 'browser-bridge.json'), JSON.stringify({ baseUrl: '', token: '' }), 'utf8');
+  } catch {
+    /* 忽略 */
+  }
+  if (handle) void handle.close();
 });
 
 app.on('window-all-closed', () => {

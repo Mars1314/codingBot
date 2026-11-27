@@ -36,6 +36,8 @@ export const paths = {
   taskDir: (id: string) => path.join(dataDir(), 'tasks', assertTaskId(id)),
   taskFile: (id: string) => path.join(paths.taskDir(id), 'task.json'),
   eventsFile: (id: string) => path.join(paths.taskDir(id), 'events.jsonl'),
+  /** 变更记录（每个工单完成追加一行） */
+  changesFile: (id: string) => path.join(paths.taskDir(id), 'changes.jsonl'),
   supervisorSessionsDir: (id: string) => path.join(paths.taskDir(id), 'sessions', 'supervisor'),
   workerSessionsDir: (id: string) => path.join(paths.taskDir(id), 'sessions', 'workers'),
   /** 任务附件目录。永远在数据目录下，不写进用户的项目目录。 */

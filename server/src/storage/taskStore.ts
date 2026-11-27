@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import { isValidTaskId, paths } from '../paths.js';
-import type { StoredEvent, TaskRecord } from '../types.js';
+import type { ChangeRecord, StoredEvent, TaskRecord } from '../types.js';
 import { appendLine, readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
 /** 第一轮保存的任务文件没有这些字段，读取时补上默认值 */
@@ -89,6 +89,35 @@ export class TaskStore {
   async lastSeq(taskId: string): Promise<number> {
     const all = await this.readEvents(taskId, 0);
     return all.length === 0 ? 0 : all[all.length - 1].seq;
+  }
+
+  /** 追加一条变更记录（每个工单做完一条） */
+  async appendChange(taskId: string, rec: ChangeRecord): Promise<void> {
+    if (!isValidTaskId(taskId)) throw new Error(`非法的任务 id: ${String(taskId).slice(0, 40)}`);
+    const file = paths.changesFile(taskId);
+    await withLock(file, () => appendLine(file, JSON.stringify(rec)));
+  }
+
+  /** 读变更记录，最新的在后；limit 限制返回条数（取最后 N 条） */
+  async readChanges(taskId: string, limit = 50): Promise<ChangeRecord[]> {
+    if (!isValidTaskId(taskId)) return [];
+    let text: string;
+    try {
+      text = await fs.readFile(paths.changesFile(taskId), 'utf8');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw e;
+    }
+    const out: ChangeRecord[] = [];
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        out.push(JSON.parse(line) as ChangeRecord);
+      } catch {
+        /* 跳过半行 */
+      }
+    }
+    return limit > 0 ? out.slice(-limit) : out;
   }
 
   async delete(taskId: string): Promise<void> {

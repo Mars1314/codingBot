@@ -7,6 +7,7 @@ export type TimelineItem =
   | { kind: 'tool'; seq: number; name: string; args: unknown; done: boolean; isError: boolean }
   | { kind: 'run'; seq: number; runId: string }
   | { kind: 'check'; seq: number; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
+  | { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
   | { kind: 'approval'; seq: number; approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }
   | { kind: 'compaction'; seq: number; reason: string; done: boolean; ok?: boolean; error?: string }
   | { kind: 'memory'; seq: number; id: string; text: string; accepted: boolean | null }
@@ -232,6 +233,9 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         break;
       case 'check':
         items.push({ kind: 'check', seq, exitCode: e.exitCode, timedOut: e.timedOut, durationMs: e.durationMs, output: e.output });
+        break;
+      case 'browser_shot':
+        items.push({ kind: 'browser_shot', seq, url: e.url, title: e.title, attachment: e.attachment, text: e.text });
         break;
       case 'error':
         items.push({ kind: 'error', seq, message: e.message });

@@ -401,7 +401,10 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   app.get('/api/tasks/:id/changes', async (req) => {
     const r = runnerOf((req.params as { id: string }).id);
     try {
-      return await taskChanges(r.task);
+      const current = await taskChanges(r.task);
+      // 变更记录：每个工单做完时追加的摘要（没有隔离任务时为空数组）
+      const history = await svc.store.readChanges(r.task.id, 50);
+      return { ...current, history };
     } catch (e) {
       throw toHttp(e);
     }

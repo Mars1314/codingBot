@@ -9,6 +9,7 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
   const [data, setData] = useState<ChangesResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<string | null>(null);
+  const [openRecord, setOpenRecord] = useState<number | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -79,6 +80,45 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
                 </div>
               ))}
               {data.truncated && <div className="pt-1 text-[11px] text-fg-faint">diff 过长，已截断。</div>}
+            </div>
+          )}
+
+          {data?.history && data.history.length > 0 && (
+            <div className="mt-4 border-t border-line pt-3">
+              <div className="mb-1.5 text-[12px] text-fg-faint">变更记录（每个工单一条，最新在上）</div>
+              <div className="space-y-1">
+                {data.history
+                  .slice()
+                  .reverse()
+                  .map((h, i) => (
+                    <div key={`${h.ts}-${i}`} className="rounded-lg border border-line bg-surface">
+                      <button
+                        type="button"
+                        onClick={() => setOpenRecord((v) => (v === i ? null : i))}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px]"
+                        title="点击看这次改了哪些文件"
+                      >
+                        <span className="shrink-0 text-[11px] text-fg-faint">
+                          {new Date(h.ts).toLocaleTimeString('zh-CN', { hour12: false })}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{h.title || '（未命名工单）'}</span>
+                        <span className="shrink-0 text-[11px] text-fg-faint">{h.files} 个文件</span>
+                        <span className="shrink-0 text-ok">+{h.additions}</span>
+                        <span className="shrink-0 text-err">-{h.deletions}</span>
+                        <span className="shrink-0 text-[10px] text-fg-faint">{openRecord === i ? '▾' : '▸'}</span>
+                      </button>
+                      {openRecord === i && (
+                        <div className="space-y-0.5 border-t border-line/60 px-3 py-1.5 font-mono text-[11px] text-fg-subtle">
+                          {h.paths.map((p) => (
+                            <div key={p} className="truncate">
+                              {p}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+              </div>
             </div>
           )}
         </div>
