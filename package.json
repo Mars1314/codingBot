@@ -13,9 +13,10 @@
   },
   "scripts": {
     "dev": "npm run dev -w server",
-    "build": "npm run build -w server && npm run build -w web",
+    "build": "npm run build -w server && npm run build -w web && npm run build -w desktop",
     "test": "npm run test -w server",
-    "typecheck": "npm run typecheck -w server"
+    "typecheck": "npm run typecheck -w server",
+    "pack": "npm run build && npm --prefix desktop/pack install && npm --prefix desktop/pack run dist"
   },
   "optionalDependencies": {
     "@esbuild/win32-x64": "0.28.2",

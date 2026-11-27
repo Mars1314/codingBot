@@ -32,6 +32,7 @@ const check = (name, pass, detail = '') => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (f) => createHash('sha256').update(readFileSync(f)).digest('hex');
+// 不覆盖 core.autocrlf：和应用 gitOps 执行 git 时用的系统默认保持一致，否则 worktree 里的换行转换会让 git diff/status 误判
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=e2e', '-c', 'user.email=e2e@local', ...args], { cwd, encoding: 'utf8' });
 
 async function api(method, url, body) {
@@ -179,8 +180,10 @@ try {
   check('测试项目一开始确实是失败的', pre !== 0, `node test.js 退出码 ${pre}`);
 
   const t0 = Date.now();
-  const createA = await api('POST', '/api/tasks', { prompt: '项目里的 math.js 有一个 bug，导致 node test.js 失败。请修复这个 bug，让 node test.js 通过。不要修改 test.js，也不要改其它文件。', projectPath: projectA });
-  const createB = await api('POST', '/api/tasks', { prompt: '请派工让打工模型依次创建 f1.txt 到 f10.txt，每个文件写 80 行互不相同的内容，每个文件单独一次 write 调用，不要合并。', projectPath: projectB });
+  // 默认权限是 auto-edit，打工模型跑 bash（如 node test.js）仍会弹审批；这个脚本没人点批准，所以用 full 跑通完整闭环。
+  // 审批流程本身由 e2e-approval-merge.mjs 在 ask 模式下单独验证。
+  const createA = await api('POST', '/api/tasks', { prompt: '项目里的 math.js 有一个 bug，导致 node test.js 失败。请修复这个 bug，让 node test.js 通过。不要修改 test.js，也不要改其它文件。', projectPath: projectA, permissionMode: 'full' });
+  const createB = await api('POST', '/api/tasks', { prompt: '请派工让打工模型依次创建 f1.txt 到 f10.txt，每个文件写 80 行互不相同的内容，每个文件单独一次 write 调用，不要合并。', projectPath: projectB, permissionMode: 'full' });
   check('用默认模型创建两个任务（请求里没带模型）', createA.status === 201 && createB.status === 201, `${createA.status}/${createB.status} ${createA.data?.error ?? ''} ${createB.data?.error ?? ''}`);
   const A = createA.data;
   const B = createB.data;

@@ -35,7 +35,39 @@ node server/scripts/live-check.mjs   # 真实启动服务并自检（不需要 k
 node server/scripts/dev-check.mjs    # 开发模式自检：演示后端 + vite 代理（不需要 key）
 ```
 
-端到端（会真实调用模型，花几美分）：先在环境变量里设置 `E2E_SUP_KEY`、`E2E_WRK_KEY`（可选 `E2E_BASE`、`E2E_SUP_MODEL`、`E2E_WRK_MODEL`、`E2E_MAX_USD`），再运行 `node server/scripts/e2e-real.mjs`。它用临时目录，key 不会落盘，超过预算自动中止。
+端到端（会真实调用模型，花几美分）：先在环境变量里设置 `E2E_SUP_KEY`、`E2E_WRK_KEY`（可选 `E2E_BASE`、`E2E_SUP_MODEL`、`E2E_WRK_MODEL`、`E2E_MAX_USD`），再运行：
+
+- `node server/scripts/e2e-real.mjs`：两个任务并发、中止、修 bug 后独立校验、重启后续聊。
+- `node server/scripts/e2e-approval-merge.mjs`：“每次询问”模式下拒绝审批后继续、本任务内都允许；合并时原目录有改动被拒、冲突自动撤销、正常合并。
+
+两者都用临时目录，结束后删除，超过预算自动中止。
+
+## 桌面版
+
+```powershell
+npm run build -w desktop
+node_modules\electron\dist\electron.exe desktop      # 开发时直接启动桌面版
+```
+
+### 打 Windows 安装包
+
+```powershell
+npm run pack
+```
+
+产物：`desktop\pack\release\codingBot-Setup-<版本>.exe`（NSIS，x64，可选安装目录，装在当前用户下，不需要管理员权限）。想输出到别处：
+
+```powershell
+cd desktop\pack
+npx electron-builder --config electron-builder.yml --win nsis --x64 "-c.directories.output=D:/codingbot-release"
+```
+
+说明：
+- 安装包自带 Electron 内置的 Node，**目标机器不需要安装 Node.js**；仍然需要 Git（打工模型的 `bash` 工具依赖 Git Bash）。
+- `electron-builder` 装在 `desktop/pack` 下单独的 `node_modules` 里，因为在 npm workspaces 根目录安装它会报 `Cannot read properties of null (reading 'location')`。
+- 打包后可自检：`codingBot.exe --self-test=C:\temp\st.json`，退出码 0 且 `st.json` 里 `ok: true` 即后端启动、界面渲染、接口可用。
+- **安装包未签名**。首次运行时 Windows SmartScreen 会提示“Windows 已保护你的电脑”，点“更多信息” → “仍要运行”。杀毒软件（如 360）可能拦截或在打包时锁住新生成的 exe，导致 `electron-builder` 报 `UNKNOWN: unknown error, open ...codingBot.exe`，换个输出目录或把输出目录加入信任即可。
+- 还没有配置应用图标，用的是 Electron 默认图标。
 
 ## 数据保存在哪里
 

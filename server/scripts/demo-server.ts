@@ -4,7 +4,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 import { buildApp } from '../src/api/app.js';
 import { Services } from '../src/services.js';
 
@@ -64,7 +64,32 @@ sup2.setResponses([
 ]);
 const t2 = await svc.manager.create({ prompt: '把登录流程梳理一下，给出改造方案', projectPath: project('b'), supervisor: ref('demo-sup-2'), worker: ref('demo-wrk-slow') });
 
+// 任务 3：ask 模式 + 思考内容，停在一张审批卡片上（演示审批 UI）
+const sup3 = await faux('demo-sup-3', 'Demo 主模型（带思考）');
+const wrk3 = await faux('demo-wrk-ask', 'Demo 打工模型（等审批）');
+// 一条消息里同时带思考和 write 工具调用：ask 模式下会被权限钩子拦在这里，任务停在 waiting
+wrk3.setResponses([
+  fauxAssistantMessage(
+    [
+      fauxThinking('先想一下要写什么，再动文件。'),
+      fauxText('我来创建一个说明文件。'),
+      fauxToolCall('write', { path: 'APPROVAL.md', content: '# 待批准\n\n这条写入需要你点“允许”后才会执行。\n' }),
+    ],
+    { stopReason: 'toolUse' },
+  ),
+]);
+sup3.setResponses([
+  fauxAssistantMessage([fauxThinking('这个需求很简单，派一个工单写文件即可。'), fauxToolCall('dispatch_worker', { title: '写入 APPROVAL.md', instructions: '在项目根目录创建 APPROVAL.md', files: ['APPROVAL.md'], acceptance: '文件存在' })], { stopReason: 'toolUse' }),
+]);
+const t3 = await svc.manager.create({
+  prompt: '往项目里加一个说明文件（我用的是“每次询问”，需要你批准写文件）',
+  projectPath: project('c'),
+  supervisor: ref('demo-sup-3'),
+  worker: ref('demo-wrk-ask'),
+  permissionMode: 'ask',
+});
+
 const app = await buildApp(svc);
 await app.listen({ host: '127.0.0.1', port });
-if (process.env.DEMO_IDS_FILE) writeFileSync(process.env.DEMO_IDS_FILE, JSON.stringify({ done: t1.task.id, running: t2.task.id }));
-console.log(`demo ready on ${port} ${t1.task.id} ${t2.task.id}`);
+if (process.env.DEMO_IDS_FILE) writeFileSync(process.env.DEMO_IDS_FILE, JSON.stringify({ done: t1.task.id, running: t2.task.id, approval: t3.task.id }));
+console.log(`demo ready on ${port} ${t1.task.id} ${t2.task.id} ${t3.task.id}`);

@@ -6,6 +6,8 @@ import path from 'node:path';
 import { isAllowedOpenPath, isExternalHttpUrl, isTrustedSender } from './security.js';
 
 // ------------------------------------------------------------------ 布局：开发时在仓库里，打包后在 resources/app 里
+// 截图自检在部分显卡上会因 GPU 合成报 UnknownVizError；关掉硬件加速最稳定（不影响正常使用）
+if (process.argv.some((a) => a.startsWith('--shots='))) app.disableHardwareAcceleration();
 const packagedServer = path.join(__dirname, '..', 'server', 'index.js');
 const PACKAGED = existsSync(packagedServer);
 const SERVER_ENTRY = PACKAGED ? packagedServer : path.join(__dirname, '..', '..', 'server', 'dist', 'index.js');
@@ -15,6 +17,7 @@ const DATA_DIR = process.env.CODINGBOT_HOME ?? path.join(os.homedir(), '.codingb
 const LOG_DIR = path.join(DATA_DIR, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'server.log');
 const SELF_TEST = process.argv.find((a) => a.startsWith('--self-test='))?.slice('--self-test='.length);
+const SHOTS_DIR = process.argv.find((a) => a.startsWith('--shots='))?.slice('--shots='.length);
 
 const BG = '#0a0a0a';
 let win: BrowserWindow | null = null;
@@ -273,6 +276,61 @@ async function runSelfTest(out: string) {
   app.exit(result.ok ? 0 : 1);
 }
 
+/** 依次打开若干路由并截图，用于人工核对界面。 */
+async function runShots(dir: string) {
+  const deadline = Date.now() + 60000;
+  while (port === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 300));
+  const result: Record<string, unknown> = { ok: false, port };
+  if (port !== null && win) {
+    await new Promise((r) => setTimeout(r, 3000));
+    mkdirSync(dir, { recursive: true });
+    const tasks = (await api<Array<{ id: string; status: string }>>('/api/tasks')) ?? [];
+    // 先确保首页稳定（also via about:blank so hash is honoured）
+    await win.webContents.loadURL('about:blank').catch(() => undefined);
+    await win.webContents.loadURL(`http://127.0.0.1:${port}/#/`).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 2500));
+    let idx = 0;
+    const shoot = async (name: string) => {
+      await new Promise((r) => setTimeout(r, 1200));
+      await win!.webContents.executeJavaScript('window.getSelection()?.removeAllRanges()').catch(() => undefined);
+      let png: Buffer | null = null;
+      for (let i = 0; i < 4 && !png; i++) {
+        try {
+          png = (await win!.webContents.capturePage()).toPNG();
+        } catch {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      }
+      if (png) writeFileSync(path.join(dir, `${name}.png`), png);
+      result[name] = await win!.webContents.executeJavaScript('document.body.innerText.slice(0, 500)');
+    };
+    await shoot('01-home');
+    // 直接按任务 id 打开（列表顺序/标题不可靠）；先跳空白页再加载 hash
+    const goto = async (hash: string) => {
+      await win!.webContents.loadURL('about:blank').catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 300));
+      await win!.webContents.loadURL(`http://127.0.0.1:${port}/${hash}`).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 2600));
+    };
+    const order = ['waiting', 'running', 'idle', 'done', 'error'];
+    const sorted = [...tasks].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
+    for (const t of sorted) {
+      await goto(`#/task/${t.id}`);
+      await shoot(`${String(++idx + 1).padStart(2, '0')}-task-${t.status}`);
+    }
+    // 设置：重新加载到 #/settings（store 启动时会读 hash 打开对话框）
+    await goto('#/settings');
+    await shoot('09-settings');
+    result.ok = true;
+  }
+  result.logTail = logTail.slice(-1200);
+  writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2));
+  quitting = true;
+  await stopServer();
+  app.exit(result.ok ? 0 : 1);
+}
+
+
 app.whenReady().then(() => {
   app.setAppUserModelId('com.codingbot.desktop');
   Menu.setApplicationMenu(null);
@@ -281,6 +339,7 @@ app.whenReady().then(() => {
   createWindow();
   startServer();
   if (SELF_TEST) void runSelfTest(SELF_TEST);
+  else if (SHOTS_DIR) void runShots(SHOTS_DIR);
 });
 
 app.on('window-all-closed', () => {

@@ -61,6 +61,7 @@ const SETTINGS: Settings = {
   checkCommand: null,
   checkTimeoutSec: 300,
   customProviders: [],
+  permissionMode: 'auto-edit',
 };
 let providers: ProviderInfo[];
 const TASK: TaskRecord = {
@@ -68,6 +69,8 @@ const TASK: TaskRecord = {
   status: 'running', createdAt: 1, updatedAt: 2,
   models: { supervisor: ref('p-sup', 'big') as any, worker: ref('p-wrk', 'cheap') as any },
   cost: { supervisor: 0.0131, worker: 0.0015 }, supervisorSessionFile: null, workerRuns: [],
+  pinned: false, archived: false, titleEdited: false, unread: false, permissionMode: 'auto-edit',
+  baseCommit: null, mergedAt: null, mergeCommit: null,
 };
 const run = (over: Partial<WorkerRun> = {}): WorkerRun => ({ id: 'r1', title: '新增 NOTES.md', status: 'running', sessionFile: null, cost: 0, startedAt: 1000, endedAt: null, summary: null, ...over });
 let seq: number;
@@ -98,6 +101,7 @@ beforeEach(() => {
     'GET /api/providers': () => providers,
     'GET /api/tasks': () => [TASK],
     'GET /api/tasks/t_abc12345': () => ({ task: TASK, events: taskEvents() }),
+    'GET /api/projects': () => [],
   };
   globalThis.fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
@@ -151,6 +155,7 @@ describe('首页与输入框', () => {
       projectPath: 'D:\\code\\demo',
       supervisor: { provider: 'p-sup', modelId: 'big', thinkingLevel: 'off' },
       worker: { provider: 'p-wrk', modelId: 'cheap2', thinkingLevel: 'off' },
+      permissionMode: 'auto-edit',
     });
   });
 
@@ -160,7 +165,7 @@ describe('首页与输入框', () => {
     fireEvent.change(screen.getByPlaceholderText(/项目目录的完整路径/), { target: { value: '' } });
     fireEvent.change(screen.getByPlaceholderText(/描述你要完成的开发任务/), { target: { value: 'x' } });
     fireEvent.click(screen.getByTitle('发送'));
-    await screen.findByText('请先填写项目路径');
+    await screen.findByText('请先选择或填写项目路径');
     expect(calledWith('POST', '/api/tasks')).toHaveLength(0);
   });
 

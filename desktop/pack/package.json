@@ -1,0 +1,12 @@
+{
+  "name": "codingbot-pack-tools",
+  "private": true,
+  "version": "0.0.0",
+  "devDependencies": {
+    "electron-builder": "26.8.1"
+  },
+  "description": "打包工具（独立安装，避开 npm workspaces 在安装 electron-builder 时的报错）",
+  "scripts": {
+    "dist": "node stage.mjs && electron-builder --config electron-builder.yml --win nsis --x64"
+  }
+}

@@ -1,0 +1,23 @@
+appId: com.codingbot.desktop
+productName: codingBot
+electronVersion: 45.5.0
+electronDist: ../../node_modules/electron/dist
+npmRebuild: false
+nodeGypRebuild: false
+buildDependenciesFromSource: false
+directories:
+  app: stage
+  output: release
+asar: true
+asarUnpack:
+  - node_modules/**/*.wasm
+win:
+  target:
+    - target: nsis
+      arch: x64
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  artifactName: codingBot-Setup-${version}.exe
