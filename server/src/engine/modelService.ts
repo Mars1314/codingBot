@@ -7,6 +7,14 @@ import type { ModelInfo, ModelRef, Settings } from '../types.js';
 
 type PiModel = NonNullable<ReturnType<ModelRuntime['getModel']>>;
 
+/** 模型声明的输入类型；SDK 里没有或为空时按只能输入文字。 */
+function modelInputOf(m: PiModel): ('text' | 'image')[] {
+  const raw = (m as { input?: readonly ('text' | 'image')[] }).input;
+  const list = Array.isArray(raw) ? raw.filter((v): v is 'text' | 'image' => v === 'text' || v === 'image') : [];
+  const uniq = [...new Set(list)];
+  return uniq.length > 0 ? uniq : ['text'];
+}
+
 export class ModelService {
   private keyed = new Set<string>();
   private custom = new Set<string>();
@@ -55,7 +63,7 @@ export class ModelService {
           id: m.id,
           name: m.name,
           reasoning: m.reasoning,
-          input: ['text'] as ('text' | 'image')[],
+          input: (m.input ?? ['text']) as ('text' | 'image')[],
           cost: { ...m.cost },
           contextWindow: m.contextWindow,
           maxTokens: m.maxTokens,
@@ -107,6 +115,7 @@ export class ModelService {
           thinkingLevels: getSupportedThinkingLevels(m) as string[],
           cost: { input: m.cost.input, output: m.cost.output, cacheRead: m.cost.cacheRead, cacheWrite: m.cost.cacheWrite },
           hasAuth,
+          input: modelInputOf(m),
         });
       }
     }
@@ -115,6 +124,13 @@ export class ModelService {
 
   getModel(ref: Pick<ModelRef, 'provider' | 'modelId'>): PiModel | undefined {
     return this.runtime.getModel(ref.provider, ref.modelId);
+  }
+
+  /** 这个模型能不能看图。S3 用它决定图片能不能发给主模型。 */
+  modelAcceptsImages(ref: Pick<ModelRef, 'provider' | 'modelId'>): boolean {
+    const model = this.getModel(ref);
+    if (!model) return false;
+    return modelInputOf(model).includes('image');
   }
 
   /** 模型存在且有密钥才返回，否则抛带中文原因的错误。 */

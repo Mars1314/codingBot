@@ -100,6 +100,37 @@ describe('SettingsStore', () => {
     expect(() => validateSettings({ customProviders: [{ ...goodProvider, id: 'deepseek' }] }, { reservedProviderIds: new Set(['deepseek']) })).toThrow(/重名/);
   });
 
+  it('自定义模型：input 非法（不含 text、有未知值、不是数组）被拒绝并带中文原因', () => {
+    const withInput = (input: unknown) => ({ customProviders: [{ ...goodProvider, models: [{ ...goodProvider.models[0], input }] }] });
+    expect(() => validateSettings(withInput(['image']))).toThrow(/只能包含 text 和 image/);
+    expect(() => validateSettings(withInput(['text', 'video']))).toThrow(/只能包含 text 和 image/);
+    expect(() => validateSettings(withInput('text'))).toThrow(/必须是数组/);
+    expect(() => validateSettings(withInput([{}]))).toThrow(/只能包含 text 和 image/);
+    // 合法：缺省/null/'text'/'text+image' 都通过，且去重
+    expect(validateSettings(withInput(undefined)).customProviders[0].models[0].input).toBeUndefined();
+    expect(validateSettings(withInput(null)).customProviders[0].models[0].input).toBeUndefined();
+    expect(validateSettings(withInput(['text'])).customProviders[0].models[0].input).toBeUndefined();
+    expect(validateSettings(withInput(['text', 'image', 'image'])).customProviders[0].models[0].input).toEqual(['text', 'image']);
+  });
+
+  it('旧的设置文件（模型没有 input 字段）能正常读取', async () => {
+    const legacy = {
+      customProviders: [
+        {
+          id: 'old-relay',
+          name: '旧中转站',
+          baseUrl: 'https://example.invalid/v1',
+          api: 'openai-completions',
+          models: [{ id: 'old-m', name: 'Old', reasoning: false, contextWindow: 32000, maxTokens: 8192, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }],
+        },
+      ],
+    };
+    writeFileSync(paths.settingsFile(), JSON.stringify(legacy), 'utf8');
+    const loaded = await new SettingsStore().load();
+    expect(loaded.customProviders[0].models[0].id).toBe('old-m');
+    expect(loaded.customProviders[0].models[0].input).toBeUndefined();
+  });
+
   it('设置文件内容被改坏时，load 报错而不是静默用默认值', async () => {
     writeFileSync(paths.settingsFile(), '{"maxConcurrentTasks": 99}', 'utf8');
     await expect(new SettingsStore().load()).rejects.toThrow(/内容不合法/);

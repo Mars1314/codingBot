@@ -26,6 +26,11 @@ export interface CustomModel {
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   /** 传给 pi 的兼容配置，例如 DeepSeek 需要回传 reasoning_content 时使用。可空。 */
   compat?: Record<string, unknown>;
+  /**
+   * 该模型能接收的输入类型。缺省按只能输入文字。
+   * 由用户在设置页勾选「支持看图」决定，模型或中转站不支持时请求会报错。
+   */
+  input?: ('text' | 'image')[];
 }
 
 export interface CustomProvider {
@@ -92,6 +97,16 @@ export interface TaskRecord {
 
 export type Scope = 'supervisor' | 'worker';
 
+/** 附件的元数据。事件里只存这些，不存文件字节。 */
+export interface AttachmentMeta {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  /** image：图片（可给支持看图的模型）；text：文本/代码，可内联给模型；binary：只存和给路径 */
+  kind: 'image' | 'text' | 'binary';
+}
+
 export type ApprovalDecision = 'allow' | 'allow_task' | 'deny';
 
 export interface ApprovalInfo {
@@ -112,13 +127,29 @@ export interface ContextUsageInfo {
 
 export type UiEvent =
   | { t: 'status'; status: TaskStatus }
-  | { t: 'user'; text: string }
+  | { t: 'user'; text: string; attachments?: AttachmentMeta[] }
   | { t: 'assistant_delta'; scope: Scope; runId?: string; delta: string }
   | { t: 'assistant_end'; scope: Scope; runId?: string; text: string }
   | { t: 'thinking_delta'; scope: Scope; runId?: string; delta: string }
   | { t: 'thinking_end'; scope: Scope; runId?: string; text: string; durationMs: number }
   | { t: 'tool_start'; scope: Scope; runId?: string; name: string; args: unknown }
-  | { t: 'tool_end'; scope: Scope; runId?: string; name: string; isError: boolean }
+  | { t: 'tool_end'; scope: Scope; runId?: string; name: string; isError: boolean; preview?: string; durationMs?: number }
+  | {
+      t: 'retry';
+      scope: Scope;
+      runId?: string;
+      phase: 'wait' | 'recovered' | 'gave_up';
+      attempt: number;
+      maxAttempts?: number;
+      delayMs?: number;
+      /** 毫秒时间戳，界面用它做倒计时 */
+      retryAt?: number;
+      /** 给人看的短句，如「网络连接中断」 */
+      reason: string;
+      /** 原始错误，折叠显示 */
+      detail?: string;
+    }
+  | { t: 'plan'; items: PlanItem[] }
   | { t: 'worker_run'; run: WorkerRun }
   | { t: 'cost'; cost: { supervisor: number; worker: number } }
   | { t: 'check'; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
@@ -139,6 +170,15 @@ export interface StoredEvent {
   event: UiEvent;
 }
 
+export const PLAN_STATUSES = ['pending', 'in_progress', 'done'] as const;
+export type PlanStatus = (typeof PLAN_STATUSES)[number];
+
+/** 主模型维护的任务清单里的一项。update_plan 每次整体替换。 */
+export interface PlanItem {
+  text: string;
+  status: PlanStatus;
+}
+
 export interface ModelInfo {
   provider: string;
   providerName: string;
@@ -148,6 +188,12 @@ export interface ModelInfo {
   thinkingLevels: string[];
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   hasAuth: boolean;
+  /**
+   * 该模型能接收的输入类型。界面据此决定能不能贴图。
+   * 服务端 `listModels()` 总会填这个字段；类型上留成可选，是为了让网页端已有的
+   * 假数据和旧响应不至于直接报类型错，读取时按 `m.input ?? ['text']` 处理。
+   */
+  input?: ('text' | 'image')[];
 }
 
 export interface ProviderInfo {

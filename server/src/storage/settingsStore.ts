@@ -77,6 +77,21 @@ export function validateModelRefStrict(v: unknown, label: string): ModelRef {
   return r;
 }
 
+/** 模型能接收的输入类型。允许自定义模型只写 image 以外的组合，但必须含 text。 */
+function validateModelInput(v: unknown, label: string): ('text' | 'image')[] | undefined {
+  // 缺省、undefined、null 都按只能输入文字
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v)) throw new SettingsError(`${label} 的 input 必须是数组`);
+  for (const item of v) {
+    if (item !== 'text' && item !== 'image') {
+      throw new SettingsError(`${label} 的 input 只能包含 text 和 image`);
+    }
+  }
+  const uniq = [...new Set(v as ('text' | 'image')[])];
+  if (!uniq.includes('text')) throw new SettingsError(`${label} 的 input 只能包含 text 和 image，并且必须包含 text`);
+  return uniq;
+}
+
 function validateCustomModel(v: unknown, label: string): CustomModel {
   if (!isObject(v)) throw new SettingsError(`${label} 格式不对`);
   const id = str(v.id, `${label} 的 id`);
@@ -99,6 +114,9 @@ function validateCustomModel(v: unknown, label: string): CustomModel {
     if (!isObject(v.compat)) throw new SettingsError(`${label} 的 compat 必须是对象`);
     model.compat = v.compat;
   }
+  const input = validateModelInput(v.input, label);
+  // 只存非默认值，旧的设置文件读进来再存出去时不会多出一个恒等字段
+  if (input && !(input.length === 1 && input[0] === 'text')) model.input = input;
   return model;
 }
 

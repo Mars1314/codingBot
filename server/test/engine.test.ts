@@ -63,6 +63,32 @@ describe('ModelService（2.1）', () => {
     await env.models.apply(DEFAULT_SETTINGS, {});
     expect(() => env.models.getUsableModel({ provider: 'deepseek', modelId: ds[0].id, thinkingLevel: 'off' }, '打工模型')).toThrow(/没有配置密钥|还没有配置密钥/);
   });
+
+  it('自定义模型：input 缺省按只能输入文字，写 image 后列表里能看到', async () => {
+    const base = {
+      id: 'my-relay2',
+      name: '中转站2',
+      baseUrl: 'https://example.invalid/v1',
+      api: 'openai-completions' as const,
+    };
+    const model = { id: 'm-txt', name: 'M', reasoning: false, contextWindow: 128000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } };
+
+    // 没写 input：只能输入文字
+    await env.models.apply({ ...DEFAULT_SETTINGS, customProviders: [{ ...base, models: [model] }] }, { 'my-relay2': 'sk-relay-abcdef' });
+    const plain = env.models.listModels('my-relay2')[0];
+    expect(plain.input).toEqual(['text']);
+    expect(env.models.modelAcceptsImages({ provider: 'my-relay2', modelId: 'm-txt' })).toBe(false);
+
+    // 写了 image：列表里带 image，可以看图
+    await env.models.apply(
+      { ...DEFAULT_SETTINGS, customProviders: [{ ...base, models: [{ ...model, input: ['text', 'image'] as ('text' | 'image')[] }] }] },
+      { 'my-relay2': 'sk-relay-abcdef' },
+    );
+    expect(env.models.listModels('my-relay2')[0].input).toEqual(['text', 'image']);
+    expect(env.models.modelAcceptsImages({ provider: 'my-relay2', modelId: 'm-txt' })).toBe(true);
+    // 不存在的模型不能看图，不抛错
+    expect(env.models.modelAcceptsImages({ provider: 'my-relay2', modelId: 'nope' })).toBe(false);
+  });
 });
 
 describe('workspace（2.2）', () => {
