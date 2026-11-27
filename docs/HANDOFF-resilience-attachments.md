@@ -13,7 +13,7 @@
 
 | 现象 | 证据 | 原因 |
 |---|---|---|
-| 上游出错后任务直接失败 | 任务 `t_mwxr5678ydpm7` 的工单「重绘鹈鹕上身…」状态为 error，错误是 `Upstream returned no displayable answer` | 这句话不在 pi 和本项目代码里，来自中转站。pi 的"可重试错误"名单里没有它，所以不重试，直接失败 |
+| 上游出错后任务直接失败 | 任务 `t_mwxr5678ydpm7` 的工单「重绘鹈鹕上身…」状态为 error，错误是 `Upstream returned no displayable answer` | 这句话不在 pi 和本项目代码里，来自中转站。pi 的"可重试错误"名单里没有它，所以不重试，直接失败。**更可能的根因不是网络**：完整错误后半句是"如果设置了输出上限，请检查它是否给最终答案留了空间"；该工单的打工模型思考强度是 `high`，模型配置的 `maxTokens` 只有 8192，思考很可能把额度用光了（推测，需要用更大的 `maxTokens` 重跑验证）。所以这类错误**只重试有限次**，不能无限等 |
 | 网络断几秒就失败 | `server/src/engine/pi.ts` 里 `retry: { enabled: true, maxRetries: 2 }`，pi 默认基础延迟 2 秒、翻倍 | 只重试 2 次，总共约 6 秒。断网超过 6 秒就整段失败 |
 | 失败后要用户手动重发 | `TaskRunner.run()` 出错就 `finish('error')` | 没有"等网络恢复后接着做" |
 | 失败的工单把错误交给主模型 | `dispatchWorker.ts` 对打工失败返回 `isError` | 主模型可能重新派一个新工单，白白消耗"最多派工次数"，并且丢掉打工会话已经做了的上下文 |
@@ -34,18 +34,20 @@
   - 用在两处：主模型的 `session.prompt`（`taskRunner.ts` 的 `run()`）；打工模型的 `worker.prompt`（`dispatchWorker.ts`）。打工模型在**同一个会话**里续做，不让主模型重新派工。
   - 如果恢复后又往前做了几步再失败，等待时间从头算（用"成功的 assistant 消息 + 工具结果"的数量判断有没有进展）。
   - 用户点中止，立即结束等待，不会卡在退避睡眠里。
-- 错误分类 `isTransientError(message)`：
-  - 暂时性：网络（fetch failed、ECONNRESET、ENOTFOUND、socket hang up、timeout、terminated）、HTTP 429/500/502/503/504/520/524、overloaded、rate limit，以及中转站特有的 `no displayable answer`、`upstream`、`empty response`。
-  - 永久性（不重试，直接报错）：401/403、invalid api key、余额/额度不足、400 请求非法、模型不存在、上下文超长。**永久性规则优先于暂时性**。
+- 错误分类 `classifyError(message)`，三类，**判断顺序：先永久，再有限，最后暂时**：
+  - `permanent`（不重试，直接报错）：401/403、invalid api key、余额/额度不足（含 `insufficient_quota`、`quota exceeded`、"余额不足"，注意有的服务用 429 表示额度用完，所以永久规则必须排在 429 之前）、400 请求非法、模型不存在、上下文超长。
+  - `limited`（最多再试 2 次，之后报错并给出建议）：`no displayable answer`、`empty response`、`returned an empty`。给用户的建议文字："模型没有给出可显示的回答，可能是输出上限（maxTokens）太小被思考用光，请调大该模型的最大输出，或降低思考强度。"
+  - `transient`（按退避一直等，直到总预算用完）：网络（fetch failed、ECONNRESET、ENOTFOUND、socket hang up、timeout、terminated、connection error）、HTTP 429/500/502/503/504/520/524、overloaded、rate limit。
+  - 不认识的错误当 `permanent`，不要无限重试一个没见过的错误。
 - 卡住不报错的情况（连接半开、上游不再吐字）：加一个看门狗，模型在输出阶段超过 120 秒没有任何事件，且当前没有工具在执行，就中止这次请求并当作暂时性错误重试。工具执行期间（例如 `npm install` 跑 5 分钟）不计时。**这一条必须用真实中转站验证**，不同模型的"首字延迟"差别很大，阈值先写成常量。
-- 应用重启后：`restore()` 把仍是 `running` 的 `workerRuns` 改成 `aborted`，摘要写"应用重启时被中断"，任务状态改为 idle，并记一条事件。**不自动续跑**（会在用户没注意时花钱），界面给一个"继续"按钮，等于发一条"继续"。
+- 应用重启后：`restore()` 对重启前处于 `queued` / `running` / `waiting` 的任务：把仍是 `running` 的 `workerRuns` 改成 `aborted`，摘要写"应用重启时被中断"；任务状态改为 **`error`**（不再是 idle，这条**取代** `HANDOFF-round2.md` 里"改记为 idle"的说法），并记一条 `error` 事件，文字："上次运行被中断（应用重启或崩溃），点「继续」接着做"。**不自动续跑**（已决定，会在用户没注意时花钱）。界面在状态为 `error` 或 `aborted` 时显示"继续"按钮，点击等于发一条"继续"。
 - 手动"继续"：不新增接口，直接 `POST /messages` 发"继续"。
 
 ### S2 进度数据
 
 - `tool_end` 新增可选字段 `preview`（结果前 300 字，bash 取末尾 300 字）和 `durationMs`。
 - 事件里已经有的、界面可以直接用的：`thinking_delta/end`（打工和主模型都有）、`assistant_delta/end`（工具调用之间的"旁白"）、`tool_start.args`、`worker_run`、每条事件的 `ts`。
-- 不在服务端新增"计划"工具。是否让主模型维护一个可见的任务清单，需要用户决定（会改变主模型的提示词和行为），见第 6 节。
+- **新增主模型工具 `update_plan`（已决定要做）**：参数 `{ items: { text: string; status: 'pending' | 'in_progress' | 'done' }[] }`，每次调用**整体替换**清单（模型不需要记 id，便宜模型也不会出错）。校验：最多 12 项，每项 ≤ 120 字，同时最多一项 `in_progress`，违反时返回错误文字让模型改。通过后发 `plan` 事件，工具返回"计划已更新"。清单不单独存储，界面取最后一个 `plan` 事件。主模型提示词里加一段：开始动手前先调用 `update_plan` 列 3 到 8 步，每做完一步更新状态，全部 `done` 前不要收尾。
 
 ### S3 附件
 
@@ -60,7 +62,7 @@
   - 文本/代码类文件：在消息里附上"[附件] 文件名 → 绝对路径"，并把前 20000 字符内联给主模型。
   - 打工模型：看不到图片。主模型必须在工单里用文字描述图片要点；文件用绝对路径，打工模型用 `read` 读（读取不需要审批，也不会写进项目）。
   - PDF、Word 等二进制：只保存并给路径，**不做文字提取**（这一版不做，会在界面标明）。
-- 模型能力：`CustomModel` 增加可选 `input?: ('text'|'image')[]`，设置页加"能看图"开关。把现有 `claude-sonnet-5-5` 的配置补成可看图（需要用户确认，因为中转站实际是否透传图片没验证过，要先用真实请求试一次）。
+- 模型能力（**已决定：由用户自己配置，默认不能看图**）：`CustomModel` 增加可选 `input?: ('text'|'image')[]`，缺省按 `['text']`。设置页每个模型加一个"支持看图"勾选框，旁边小字："勾选后会把图片发给该模型，模型或中转站不支持时请求会报错。"内置 provider 的模型沿用 SDK 里的 `input`。不替用户改现有配置：用户自己去勾选 `claude-sonnet-5-5`。
 - 落盘：事件里只存元数据 `{id,name,mime,size,kind}`，不存字节。pi 自己的会话文件会包含图片的 base64，会话变大是已知代价，靠上下文压缩兜底。
 
 ### S4 可靠性验证
@@ -85,6 +87,11 @@
 - `phase: 'recovered'`：条幅消失，补一行"已恢复"。
 - `phase: 'gave_up'`：条幅变红，提示"已等待 N 分钟仍未恢复，网络好了点「继续」"。
 - 任务状态仍是 `running`，**不新增状态值**，避免影响侧边栏。
+
+```ts
+// 主模型的任务清单。界面取任务里最后一个 plan 事件整体渲染。
+{ t: 'plan'; items: { text: string; status: 'pending' | 'in_progress' | 'done' }[] }
+```
 
 扩展：
 
@@ -111,9 +118,10 @@ type AttachmentMeta = { id: string; name: string; mime: string; size: number; ki
    - 工具调用之间的旁白（`assistant_delta`）当作进度文字显示。
    - 每个工具调用一行：图标 + 人话摘要（读/改/运行 + 文件或命令）+ 耗时 + 结果摘要 `preview`，失败标红。
    - 重试条幅（第 3 节）。
-4. **主任务视图**：工单清单（已有 `workerRuns`）做成带状态的步骤列表，顶部显示"3/5 个工单完成"。
-5. **"继续"按钮**：任务状态是 error / 被中断时显示，点击发"继续"。
-6. 设置页：模型的"能看图"开关。
+4. **任务清单**：任务页顶部渲染最后一个 `plan` 事件（待办 / 进行中 / 完成三种图标，进行中的一项有动效），旁边显示"3/5 完成"。没有 `plan` 事件时不显示这一块。工单列表（`workerRuns`）保留在下面。
+5. **"继续"按钮**：任务状态是 `error` 或 `aborted` 时显示，点击发"继续"。
+6. 设置页（`SettingsDialog.tsx`）：每个模型一个"支持看图"勾选框；新建模型勾选"支持思考"时，最大输出默认填 32768。
+7. `ModelPicker.tsx` 的 `pickLevel` 加 `role` 参数，打工模型默认 `low`（见第 6 节）。
 
 ## 5. 可靠性验证（回答"能不能保证和 Codex / ZCode 一样"）
 
@@ -130,12 +138,13 @@ type AttachmentMeta = { id: string; name: string; mime: string; size: number; ki
 - 打工模型是便宜模型，单步质量上限由它决定，靠主模型验收兜底。这个架构的价值是省钱，不是比单个强模型更准。
 - 以上对第二轮新增功能（审批、压缩、合并、记忆）都还没有用真实模型验证过。
 
-## 6. 需要用户决定的事
+## 6. 用户已经做的决定（不要再问用户）
 
-1. 打工模型默认思考强度：`off` 时看不到思考内容，开了会多花 token。建议能思考的模型默认 `low`。
-2. 要不要让主模型维护一个可见的任务清单（新增 `update_plan` 工具）。
-3. 应用重启后是否自动续跑被中断的任务（默认不续，只给"继续"按钮）。
-4. `claude-sonnet-5-5` 是否标成可看图（要先用真实请求验证中转站是否透传图片）。
+1. 打工模型能思考时，默认思考强度 `low`（主模型默认不变）。只影响新选模型时的默认值，不改用户已保存的选择。实现在 `web/src/components/ModelPicker.tsx` 的 `pickLevel`，加一个 `role: 'supervisor' | 'worker'` 参数：打工且模型支持 `low` 时返回 `low`，否则沿用现有逻辑。
+2. 要做 `update_plan`（主模型可见任务清单），见 S2。
+3. 应用重启后**不**自动续跑，只给"继续"按钮，见 S1。
+4. 模型是否能看图由用户在设置页勾选，默认不能，见 S3。
+5. 模型的 `maxTokens`：设置页新建**支持思考**的模型时，"最大输出"默认填 32768（不支持思考的仍是 8192）。已有模型不动。
 
 ## 7. 顺序和验收
 
