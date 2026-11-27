@@ -30,11 +30,18 @@ export class TaskManager {
     return isValidTaskId(id) ? this.runners.get(id) : undefined;
   }
 
-  async create(input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef; permissionMode?: PermissionMode }): Promise<TaskRunner> {
+  async create(input: {
+    prompt: string;
+    projectPath: string;
+    supervisor: ModelRef;
+    worker: ModelRef;
+    permissionMode?: PermissionMode;
+    attachmentIds?: string[];
+  }): Promise<TaskRunner> {
     const runner = await TaskRunner.create(this.deps, { ...input, permissionMode: input.permissionMode ?? 'auto-edit' });
     this.runners.set(runner.task.id, runner);
     try {
-      await runner.send(input.prompt);
+      await runner.send(input.prompt, input.attachmentIds ?? []);
     } catch (e) {
       this.runners.delete(runner.task.id);
       await this.deps.store.delete(runner.task.id);

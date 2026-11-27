@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { createAgentSession, defineTool, SessionManager } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { paths } from '../paths.js';
@@ -8,6 +9,7 @@ import type { TaskStore } from '../storage/taskStore.js';
 import type {
   ApprovalDecision,
   ApprovalInfo,
+  AttachmentMeta,
   ContextUsageInfo,
   ModelRef,
   PermissionMode,
@@ -33,6 +35,9 @@ import { makeRunCheck } from './runCheck.js';
 import { SchedulerCancelled } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
 import { createWorkspace } from './workspace.js';
+import type { AttachmentStore } from '../storage/attachmentStore.js';
+import { MAX_ATTACHMENTS_PER_MESSAGE, imageExt } from '../storage/attachmentStore.js';
+import { SUPERVISOR_ATTACHMENT_HINT } from './prompts.js';
 
 /** 非 git 目录没有隔离，同一个目录同时只允许一个运行中的任务。 */
 export class DirLocks {
@@ -57,6 +62,7 @@ export interface RunnerDeps {
   hub: EventHub;
   dirLocks: DirLocks;
   memory: MemoryStore;
+  attachments: AttachmentStore;
   getSettings: () => Settings;
   /** 断线自愈参数。测试里设成很小的值，避免真等 */
   recovery?: Partial<RecoveryPolicy> & { sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number };
@@ -212,19 +218,24 @@ export class TaskRunner {
     while (this.current) await this.current;
   }
 
-  /** 空闲时开始新一轮；运行中则作为插话送给主模型。 */
-  async send(text: string): Promise<void> {
+  /**
+   * 空闲时开始新一轮；运行中则作为插话送给主模型。
+   * 附件先由调用方校验并把 id 传进来，这里负责从暂存移到任务目录、发事件、给模型组装内容。
+   */
+  async send(text: string, attachmentIds: string[] = []): Promise<void> {
     const t = this.task;
+    const attached = attachmentIds.length > 0 ? await this.takeAttachments(attachmentIds) : [];
     if (this.current) {
       if (t.status === 'queued' || !this.session) throw new Error('任务正在排队或启动，暂时不能发送消息');
-      await this.emit({ t: 'user', text });
-      await this.session.steer(text);
+      await this.emit({ t: 'user', text, ...(attached.length > 0 ? { attachments: attached } : {}) });
+      const payload = await this.attachmentPayload(attached, text);
+      await this.session.steer(payload.text, payload.images);
       return;
     }
     if (t.isolation === 'none' && !this.deps.dirLocks.tryAcquire(t.workDir, t.id)) {
       throw new Error('该目录不是 git 仓库，没有隔离，同一目录同时只能运行一个任务');
     }
-    this.current = this.run(text).finally(() => {
+    this.current = this.run(text, attached).finally(() => {
       this.current = null;
     });
   }
@@ -378,13 +389,72 @@ export class TaskRunner {
 
   // ---------------------------------------------------------------- 内部
 
-  private async run(text: string): Promise<void> {
+  /**
+   * 把暂存里的附件移进任务目录。任一失败就尽量回滚，不留半成品。
+   * 已在任务目录里的（例如创建任务时先移过来的）直接认领。
+   */
+  private async takeAttachments(ids: string[]): Promise<AttachmentMeta[]> {
+    if (ids.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+      throw new Error(`每条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+    }
+    const store = this.deps.attachments;
+    const out: AttachmentMeta[] = [];
+    for (const id of ids) {
+      // 先看是不是已经在这个任务里了（创建任务时移过来的）
+      const already = await store.getInTask(this.task.id, id);
+      if (already) {
+        out.push(already);
+        continue;
+      }
+      const moved = await store.moveToTask(this.task.id, id);
+      if (!moved) throw new Error('附件不存在或已过期，请重新上传');
+      out.push(moved);
+    }
+    return out;
+  }
+
+  /**
+   * 组装送给主模型的内容：
+   * - 文字 = 用户的话 + 附件说明块（每个附件一行绝对路径）
+   * - 文本类附件再内联前 20000 字符，并标明是否截断
+   * - 图片转成 pi 的 images（base64），由主模型决定能不能看
+   */
+  private async attachmentPayload(
+    attachments: AttachmentMeta[],
+    userText = '',
+  ): Promise<{ text: string; images: { type: 'image'; data: string; mimeType: string }[] | undefined }> {
+    if (attachments.length === 0) return { text: userText, images: undefined };
+    const store = this.deps.attachments;
+    const dir = store.taskDir(this.task.id);
+    const lines: string[] = [];
+    const images: { type: 'image'; data: string; mimeType: string }[] = [];
+    for (const a of attachments) {
+      const abs = path.join(dir, `${a.id}.${a.kind === 'image' ? imageExt(a.mime) : 'bin'}`);
+      const sizeKb = Math.max(1, Math.round(a.size / 1024));
+      lines.push(`[附件] ${a.name}（${a.kind === 'image' ? '图片' : a.kind === 'text' ? '文本' : '二进制'}，${sizeKb} KB）→ ${abs}`);
+      if (a.kind === 'image') {
+        const got = await store.readBytes(this.task.id, a.id);
+        if (got) images.push({ type: 'image', data: got.buf.toString('base64'), mimeType: a.mime });
+      } else if (a.kind === 'text') {
+        const got = await store.readText(this.task.id, a.id, 20000);
+        if (got) {
+          lines.push(`\`\`\`\n${got.text}\n\`\`\``);
+          if (got.truncated) lines.push(`（${a.name} 太长，只内联了前 20000 个字符；完整内容请按上面的路径读取）`);
+        }
+      }
+    }
+    // 用户的话在前，附件说明块在后
+    const block = lines.join('\n');
+    return { text: userText ? `${userText}\n\n${block}` : block, images: images.length > 0 ? images : undefined };
+  }
+
+  private async run(text: string, attachments: AttachmentMeta[] = []): Promise<void> {
     const id = this.task.id;
     this.aborting = false;
     const ctl = new AbortController();
     this.abortCtl = ctl;
     try {
-      await this.emit({ t: 'user', text });
+      await this.emit({ t: 'user', text, ...(attachments.length > 0 ? { attachments } : {}) });
       await this.deps.scheduler.acquire(id, () => void this.setStatus('queued'));
       if (this.aborting) throw new SchedulerCancelled();
       await this.setStatus('running');
@@ -396,11 +466,14 @@ export class TaskRunner {
       this.memoryDirty = false;
       const session = await this.ensureSession();
       await this.applyModel(session);
+      // 附件说明块和图片随这一轮送出去；没有附件时和以前完全一样。
+      const payload = attachments.length > 0 ? await this.attachmentPayload(attachments, text) : { text, images: undefined };
       // 断线续做：pi 自带重试用完仍然失败时，暂时性错误继续按退避等，恢复后在同一会话里接着做。
       // 用完 pi 那层重试后 quit 掉的「继续」提示不会发成 user 事件，界面上看不到它。
       const rec = this.deps.recovery;
       const outcome = await promptWithRecovery({
-        prompt: () => session.prompt(text),
+        prompt: () => session.prompt(payload.text, payload.images ? { images: payload.images } : undefined),
+        // 续做时不再重发图片：会话里已经有了，重发只是白花 token
         resume: () => session.prompt(RESUME_NUDGE),
         lastError: () => lastAssistantError(session),
         progress: () => progressMark(session),
@@ -545,7 +618,11 @@ export class TaskRunner {
       thinkingLevel: ref.thinkingLevel,
       tools: SUPERVISOR_TOOLS,
       customTools: [dispatch, runCheck, proposeMemory, updatePlan] as never,
-      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(SUPERVISOR_PROMPT, SUPERVISOR_MEMORY_HINT)),
+      resourceLoader: await makeLoader(
+        t.workDir,
+        this.piSettings,
+        await this.systemPrompt(`${SUPERVISOR_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}`, SUPERVISOR_MEMORY_HINT),
+      ),
       settingsManager: this.piSettings,
       sessionManager,
     });

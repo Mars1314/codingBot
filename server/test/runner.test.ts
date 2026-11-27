@@ -8,6 +8,7 @@ import { Scheduler } from '../src/engine/scheduler.js';
 import { TaskManager } from '../src/engine/taskManager.js';
 import { paths } from '../src/paths.js';
 import { MemoryStore } from '../src/storage/memoryStore.js';
+import { AttachmentStore } from '../src/storage/attachmentStore.js';
 import { TaskStore } from '../src/storage/taskStore.js';
 import type { ModelRef, StoredEvent } from '../src/types.js';
 import { makeEnv, registerFaux, waitFor } from './engineEnv.js';
@@ -436,6 +437,7 @@ describe('TaskRunner 断线续做（S1c）', () => {
       scheduler: new Scheduler(() => e.settings.maxConcurrentTasks),
       hub: e.hub,
       memory: new MemoryStore(),
+      attachments: new AttachmentStore(),
       getSettings: () => e.settings,
       recovery: { ...fastPolicy, sleep: fastSleep },
     });
@@ -508,6 +510,7 @@ describe('TaskRunner 断线续做（S1c）', () => {
       scheduler: new Scheduler(() => env.settings.maxConcurrentTasks),
       hub: env.hub,
       memory: new MemoryStore(),
+      attachments: new AttachmentStore(),
       getSettings: () => env.settings,
       recovery: {
         ...fastPolicy,

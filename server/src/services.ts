@@ -33,7 +33,15 @@ export class Services {
     s.settings = await s.settingsStore.load({ reservedProviderIds: s.models.builtinProviderIds() });
     await s.models.apply(s.settings, await s.secrets.all());
     s.scheduler = new Scheduler(() => s.settings.maxConcurrentTasks);
-    s.manager = new TaskManager({ store: s.store, models: s.models, scheduler: s.scheduler, hub: s.hub, memory: s.memory, getSettings: () => s.settings });
+    s.manager = new TaskManager({
+      store: s.store,
+      models: s.models,
+      scheduler: s.scheduler,
+      hub: s.hub,
+      memory: s.memory,
+      attachments: s.attachments,
+      getSettings: () => s.settings,
+    });
     await s.manager.init();
     // 暂存目录里超过 24 小时没被领走的附件清掉：启动时一次，之后每小时一次
     await s.attachments.cleanupStaging().catch(() => 0);

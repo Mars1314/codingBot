@@ -9,8 +9,8 @@ import { SecretsError } from '../storage/secretsStore.js';
 import { GitError, taskChanges } from '../engine/gitOps.js';
 import { TaskBusyError } from '../engine/taskRunner.js';
 import { SettingsError, validateCustomProvider, validateModelRefStrict, validatePermissionMode } from '../storage/settingsStore.js';
-import { AttachmentError } from '../storage/attachmentStore.js';
-import { MAX_OTHER_BYTES } from '../storage/attachmentStore.js';
+import { AttachmentError, MAX_ATTACHMENTS_PER_MESSAGE, MAX_OTHER_BYTES } from '../storage/attachmentStore.js';
+import { isValidAttachmentId } from '../paths.js';
 import type { Services } from '../services.js';
 import type { StoredEvent } from '../types.js';
 
@@ -36,6 +36,47 @@ function reqString(v: unknown, label: string, max: number): string {
 }
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * 解析并校验 attachmentIds：最多 8 个、元素必须是合法 id、必须都在暂存或该任务里。
+ * 返回去重后的 id 列表。
+ */
+function parseAttachmentIds(v: unknown): string[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw bad('attachmentIds 必须是数组');
+  if (v.length > MAX_ATTACHMENTS_PER_MESSAGE) throw bad(`每条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+  const out: string[] = [];
+  for (const x of v) {
+    if (!isValidAttachmentId(x)) throw bad('附件 id 格式不对');
+    if (!out.includes(x)) out.push(x);
+  }
+  return out;
+}
+
+/**
+ * 有图片但主模型不支持看图时直接 400——绝不悄悄把图片丢掉。
+ * 必须在创建任务之前调用，失败时不会留下任务，也不会把附件移出暂存目录。
+ */
+async function assertImagesSupported(
+  svc: Services,
+  supervisor: { provider: string; modelId: string },
+  attachmentIds: string[],
+): Promise<void> {
+  if (attachmentIds.length === 0) return;
+  let hasImage = false;
+  for (const id of attachmentIds) {
+    const meta = await svc.attachments.getFromStaging(id);
+    if (meta?.kind === 'image') {
+      hasImage = true;
+      break;
+    }
+  }
+  if (!hasImage) return;
+  if (!svc.models.modelAcceptsImages(supervisor)) {
+    throw bad('当前主模型没有勾选「支持看图」，不能发送图片。请换一个能看图的模型，或在设置里勾选。');
+  }
+}
+
 function hostnameOf(hostHeader: string): string {
   const h = hostHeader.trim().toLowerCase();
   if (h.startsWith('[')) return h.slice(0, h.indexOf(']') + 1);
@@ -243,8 +284,11 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const permissionMode = body.permissionMode !== undefined ? validatePermissionMode(body.permissionMode) : svc.settings.permissionMode;
     if (!supervisor) throw bad('请先选择主模型');
     if (!worker) throw bad('请先选择打工模型');
+    const attachmentIds = parseAttachmentIds(body.attachmentIds);
+    // 有图片但主模型看不了：必须在这里拒绝，不能悄悄丢掉图片，也不能先留下任务
+    await assertImagesSupported(svc, supervisor, attachmentIds);
     try {
-      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker, permissionMode });
+      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker, permissionMode, attachmentIds });
       await svc.projects.touch(projectPath).catch(() => undefined);
       await svc.rememberPermissionMode(permissionMode);
       return reply.code(201).send(runner.task);
@@ -367,9 +411,12 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
 
   app.post('/api/tasks/:id/messages', async (req, reply) => {
     const r = runnerOf((req.params as { id: string }).id);
-    const text = reqString(asObject(req.body).text, '消息', 20000);
+    const body = asObject(req.body);
+    const text = reqString(body.text, '消息', 20000);
+    const attachmentIds = parseAttachmentIds(body.attachmentIds);
+    await assertImagesSupported(svc, r.task.models.supervisor, attachmentIds);
     try {
-      await r.send(text);
+      await r.send(text, attachmentIds);
     } catch (e) {
       throw toHttp(e);
     }
