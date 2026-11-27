@@ -18,6 +18,12 @@ export interface WorkerTool {
   args: unknown;
   done: boolean;
   isError: boolean;
+  /** 工具耗时（毫秒），来自 tool_end.durationMs */
+  durationMs?: number;
+  /** 结果摘要，来自 tool_end.preview */
+  preview?: string;
+  /** 开始时间，用于算未结束工具的已耗时 */
+  startedAt?: number;
 }
 
 export interface RunDetail {
@@ -33,6 +39,10 @@ export interface RunDetail {
   reports: string[];
   /** 这个工单里等待用户处理的审批 */
   approvals: Array<{ approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }>;
+  /** 重试状态：wait 表示正在等；recovered / gave_up 是已结束的一次重试过程 */
+  retry?: { phase: 'wait' | 'recovered' | 'gave_up'; attempt: number; retryAt?: number; reason: string; detail?: string };
+  /** 这个工单最后一个事件的时间戳，界面用它算「多久没动静」 */
+  lastEventAt: number;
 }
 
 /** 把事件流整理成界面要显示的时间线。纯函数，可重复调用。 */
@@ -56,12 +66,13 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         tools: [],
         reports: [],
         approvals: [],
+        lastEventAt: fallback?.startedAt ?? 0,
       };
     }
     return runs[id];
   };
 
-  for (const { seq, event: e } of events) {
+  for (const { seq, ts, event: e } of events) {
     switch (e.t) {
       case 'user':
         openSup = null;
@@ -135,7 +146,7 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
           // 派工和检查有各自的卡片，不重复显示
           if (e.name !== 'dispatch_worker' && e.name !== 'run_check' && e.name !== 'propose_memory') items.push({ kind: 'tool', seq, name: e.name, args: e.args, done: false, isError: false });
         } else if (e.runId) {
-          detail(e.runId).tools.push({ name: e.name, args: e.args, done: false, isError: false });
+          detail(e.runId).tools.push({ name: e.name, args: e.args, done: false, isError: false, startedAt: ts });
         }
         break;
       case 'tool_end':
@@ -153,13 +164,26 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
           if (t) {
             t.done = true;
             t.isError = e.isError;
+            if (typeof e.durationMs === 'number') t.durationMs = e.durationMs;
+            if (e.preview) t.preview = e.preview;
           }
+          detail(e.runId).lastEventAt = ts;
         }
         break;
+      case 'retry': {
+        // 只有打工的重试挂在工单上；主模型的重试由 RetryBanner 显示
+        if (e.scope === 'worker' && e.runId) {
+          const d = detail(e.runId);
+          d.retry = { phase: e.phase, attempt: e.attempt, ...(e.retryAt ? { retryAt: e.retryAt } : {}), reason: e.reason, ...(e.detail ? { detail: e.detail } : {}) };
+          d.lastEventAt = ts;
+        }
+        break;
+      }
       case 'worker_run': {
         const existed = !!runs[e.run.id];
         const d = detail(e.run.id, e.run);
         d.run = e.run;
+        d.lastEventAt = ts;
         if (!existed || !items.some((it) => it.kind === 'run' && it.runId === e.run.id)) items.push({ kind: 'run', seq, runId: e.run.id });
         break;
       }

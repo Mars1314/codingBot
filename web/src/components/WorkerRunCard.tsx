@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { RunDetail, WorkerTool } from '../timeline';
+import { phaseText, runPhase, toolDuration, toolSummary } from '../runPhase';
+import { ThinkingBlock } from './Thinking';
 import { money } from './Sidebar';
 
 const STATUS: Record<string, { text: string; cls: string }> = {
@@ -9,7 +11,8 @@ const STATUS: Record<string, { text: string; cls: string }> = {
   aborted: { text: '已中止', cls: 'text-fg-subtle' },
 };
 
-function useNow(active: boolean): number {
+/** 只在工单运行中每秒刷新一次，避免整条时间线重渲染 */
+function useTick(active: boolean): number {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!active) return;
@@ -19,45 +22,93 @@ function useNow(active: boolean): number {
   return now;
 }
 
-function brief(args: unknown): string {
-  if (!args || typeof args !== 'object') return '';
-  const a = args as Record<string, unknown>;
-  const v = a.path ?? a.command ?? a.pattern ?? a.file ?? Object.values(a)[0];
-  const s = typeof v === 'string' ? v : JSON.stringify(v ?? '');
-  return s.length > 80 ? `${s.slice(0, 80)}…` : s;
-}
-
-function ToolLine({ t }: { t: WorkerTool }) {
+/** 工具行：图标 + 人话摘要 + 耗时 + 结果预览（限 2 行，点击展开） */
+function ToolLine({ t, now, startedAt }: { t: WorkerTool; now: number; startedAt: number }) {
+  const [open, setOpen] = useState(false);
+  const dur = toolDuration(t, now, startedAt);
   return (
-    <div className="flex items-center gap-2 py-0.5 font-mono text-[12px] text-fg-subtle">
-      <span className={t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}>{t.isError ? '✗' : t.done ? '✓' : '…'}</span>
-      <span className="text-fg">{t.name}</span>
-      <span className="truncate">{brief(t.args)}</span>
+    <div className="border-b border-line/50 py-1 last:border-0">
+      <div className="flex items-center gap-2 text-[12px]">
+        <span className={t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}>{t.isError ? '✗' : t.done ? '✓' : '…'}</span>
+        <span className="min-w-0 flex-1 truncate text-fg-subtle">{toolSummary(t)}</span>
+        {dur && <span className="shrink-0 text-[11px] text-fg-faint">{dur}</span>}
+      </div>
+      {t.preview && (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          className={`mt-0.5 block w-full text-left font-mono text-[11px] ${t.isError ? 'text-err/80' : 'text-fg-faint'} ${open ? '' : 'line-clamp-2'}`}
+          title={open ? '点击收起' : '点击展开全文'}
+        >
+          {t.preview}
+        </button>
+      )}
     </div>
   );
 }
 
 export function WorkerRunCard({ d }: { d: RunDetail }) {
   const { run } = d;
-  const [open, setOpen] = useState(run.status === 'running');
-  const now = useNow(run.status === 'running');
-  const secs = Math.max(0, Math.round(((run.endedAt ?? now) - run.startedAt) / 1000));
-  const st = STATUS[run.status] ?? STATUS.done;
+  const running = run.status === 'running';
+  const [open, setOpen] = useState(running);
+  // 结束后自动折叠成一行标题 + 汇报摘要
+  useEffect(() => {
+    if (!running) setOpen(false);
+  }, [running]);
+
+  const now = useTick(running);
+  const phase = runPhase(d, now);
+  const status = STATUS[run.status] ?? STATUS.done;
+  const total = Math.max(0, Math.round(((run.endedAt ?? now) - run.startedAt) / 1000));
   const report = d.reports.length ? d.reports[d.reports.length - 1] : run.summary;
+  const steps = d.tools.length;
 
   return (
     <div className="my-2 rounded-xl border border-line bg-surface">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 px-3 py-2 text-left">
         <span className="rounded bg-card px-1.5 text-[11px]">工</span>
         <span className="min-w-0 flex-1 truncate text-[13px]">{run.title}</span>
-        <span className={`text-[12px] ${st.cls}`}>{run.status === 'running' ? '● ' : ''}{st.text}</span>
-        <span className="text-[11px] text-fg-faint">{secs}s</span>
-        {run.cost > 0 && <span className="text-[11px] text-fg-faint">{money(run.cost)}</span>}
-        <span className="text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
+        <span className={`shrink-0 text-[12px] ${status.cls}`}>
+          {running ? '● ' : ''}
+          {status.text}
+        </span>
+        <span className="shrink-0 text-[11px] text-fg-faint">{total}s</span>
+        {run.cost > 0 && <span className="shrink-0 text-[11px] text-fg-faint">{money(run.cost)}</span>}
+        <span className="shrink-0 text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
       </button>
+
+      {/* 实时状态行：不展开也能一眼看出在做什么 */}
+      {(running || open) && (
+        <div
+          className={`flex items-center gap-2 border-t border-line px-3 py-1.5 text-[12px] ${
+            phase.stale ? 'text-warn' : 'text-fg-subtle'
+          }`}
+        >
+          <span className="min-w-0 flex-1 truncate">{phaseText(phase, d, now)}</span>
+          {steps > 0 && <span className="shrink-0 text-[11px] text-fg-faint">第 {steps} 步</span>}
+          <span className="shrink-0 text-[11px] text-fg-faint">{total}s</span>
+        </div>
+      )}
+
+      {/* 折叠时给一行汇报摘要 */}
+      {!open && report && (
+        <div className="truncate border-t border-line px-3 py-1.5 text-[12px] text-fg-subtle">{report.split('\n')[0]}</div>
+      )}
+
       {open && (
         <div className="border-t border-line px-3 py-2">
-          {d.tools.length > 0 && <div className="mb-2 max-h-[180px] overflow-y-auto">{d.tools.map((t, i) => <ToolLine key={i} t={t} />)}</div>}
+          {d.thinking && (
+            <div className="mb-2">
+              <ThinkingBlock text={d.thinking} done={d.thinkingDone} durationMs={d.thinkingMs} />
+            </div>
+          )}
+          {d.tools.length > 0 && (
+            <div className="mb-2 max-h-[220px] overflow-y-auto">
+              {d.tools.map((t, i) => (
+                <ToolLine key={i} t={t} now={now} startedAt={d.lastEventAt || run.startedAt} />
+              ))}
+            </div>
+          )}
           {d.streaming && <div className="md-pre mb-2 text-[12px] text-fg-subtle">{d.streaming}</div>}
           {report && (
             <div>
@@ -65,7 +116,9 @@ export function WorkerRunCard({ d }: { d: RunDetail }) {
               <div className="md-pre rounded-lg bg-app p-2 text-[12px]">{report}</div>
             </div>
           )}
-          {!report && !d.streaming && d.tools.length === 0 && <div className="text-[12px] text-fg-faint">等待打工模型开始…</div>}
+          {!report && !d.streaming && d.tools.length === 0 && !d.thinking && (
+            <div className="text-[12px] text-fg-faint">等待打工模型开始…</div>
+          )}
         </div>
       )}
     </div>

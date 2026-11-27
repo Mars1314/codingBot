@@ -1,0 +1,111 @@
+import type { RunDetail, WorkerTool } from './timeline';
+
+/** 距离最后一个事件超过这么久没动静，就把状态行标黄 */
+export const STALE_MS = 30_000;
+
+export type RunPhase =
+  | { kind: 'retry'; text: string; countdown: number; stale: boolean }
+  | { kind: 'approval'; text: string; stale: boolean }
+  | { kind: 'tool'; text: string; elapsed: number; stale: boolean }
+  | { kind: 'thinking'; text: string; stale: boolean }
+  | { kind: 'writing'; text: string; stale: boolean }
+  | { kind: 'waiting'; text: string; stale: boolean }
+  | { kind: 'finished'; text: string; stale: false };
+
+const secs = (ms: number) => Math.max(0, Math.round(ms / 1000));
+
+/** 工具名 → 人话 */
+export function toolSummary(t: Pick<WorkerTool, 'name' | 'args'>): string {
+  const a = (t.args && typeof t.args === 'object' ? t.args : {}) as Record<string, unknown>;
+  const pick = (...keys: string[]) => {
+    for (const k of keys) if (typeof a[k] === 'string' && (a[k] as string).trim()) return a[k] as string;
+    return '';
+  };
+  const path = pick('path', 'file', 'filePath');
+  const cmd = pick('command', 'cmd');
+  const pat = pick('pattern', 'query');
+  switch (t.name) {
+    case 'read':
+      return path ? `正在读 ${path}` : '正在读文件';
+    case 'edit':
+    case 'write':
+      return path ? `正在修改 ${path}` : '正在写文件';
+    case 'bash':
+    case 'shell':
+      return cmd ? `正在运行 ${cmd.slice(0, 40)}` : '正在运行命令';
+    case 'grep':
+      return pat ? `正在查找 ${pat}` : '正在查找';
+    case 'find':
+    case 'ls':
+      return '正在查找文件';
+    default:
+      return `正在执行 ${t.name}`;
+  }
+}
+
+/**
+ * 从工单详情推导「此刻在做什么」。优先级：
+ * 重试等待 > 待审批 > 未结束的工具 > 思考中 > 正在写汇报 > 等待响应 > 已结束。
+ * **纯函数，当前时间由调用方传入**，方便测试。
+ */
+export function runPhase(d: RunDetail, now: number): RunPhase {
+  const { run } = d;
+  const sinceLast = Math.max(0, now - (d.lastEventAt || run.startedAt));
+  const stale = run.status === 'running' && sinceLast > STALE_MS;
+
+  if (run.status !== 'running') {
+    const label = run.status === 'done' ? '已完成' : run.status === 'error' ? '失败' : '已中止';
+    return { kind: 'finished', text: label, stale: false };
+  }
+
+  // 1) 重试等待（还没 recovered / gave_up）
+  if (d.retry && d.retry.phase === 'wait') {
+    const left = d.retry.retryAt ? Math.max(0, Math.ceil((d.retry.retryAt - now) / 1000)) : 0;
+    return { kind: 'retry', text: `网络/上游中断：${d.retry.reason}，第 ${d.retry.attempt} 次重试`, countdown: left, stale };
+  }
+
+  // 2) 等审批
+  const waitingApproval = d.approvals.some((x) => x.decision === null);
+  if (waitingApproval) return { kind: 'approval', text: '等待你的批准', stale };
+
+  // 3) 有未结束的工具
+  const open = [...d.tools].reverse().find((t) => !t.done);
+  if (open) return { kind: 'tool', text: toolSummary(open), elapsed: sinceLast, stale };
+
+  // 4) 正在思考（有思考内容且没结束）
+  if (d.thinking && !d.thinkingDone) {
+    return { kind: 'thinking', text: `思考中 ${secs(sinceLast)} 秒`, stale };
+  }
+
+  // 5) 正在输出文字
+  if (d.streaming.trim()) {
+    const lastLine = d.streaming.trim().split('\n').filter((l) => l.trim()).pop() ?? '';
+    return { kind: 'writing', text: `正在写汇报：${lastLine.slice(0, 40)}`, stale };
+  }
+
+  // 6) 其它运行中
+  return { kind: 'waiting', text: '等待模型响应', stale };
+}
+
+/** 状态行的最终文案（含倒计时与「已 N 秒没有新动静」） */
+export function phaseText(p: RunPhase, d: RunDetail, now: number): string {
+  if (p.kind === 'finished') {
+    const total = secs((d.run.endedAt ?? now) - d.run.startedAt);
+    return `${p.text}，用时 ${total}s`;
+  }
+  const base = p.kind === 'retry' ? `${p.text}，${p.countdown} 秒后` : p.kind === 'tool' ? `${p.text}（${secs(p.elapsed)}s）` : p.text;
+  // 任何运行中的状态卡住了都要说清楚，不能让人以为还在正常干活
+  if (p.stale) {
+    const silence = secs(Math.max(0, now - (d.lastEventAt || d.run.startedAt)));
+    return `${base} · 已 ${silence} 秒没有新动静`;
+  }
+  return base;
+}
+
+/** 工具行右侧的耗时文字 */
+export function toolDuration(t: WorkerTool, now: number, fallbackStart: number): string {
+  if (typeof t.durationMs === 'number') return `${(t.durationMs / 1000).toFixed(1)}s`;
+  // 未结束：用工具自己的开始时间算，避免用整条工单的起点导致数字爆表
+  if (!t.done) return `${secs(Math.max(0, now - (t.startedAt ?? fallbackStart)))}s`;
+  return '';
+}

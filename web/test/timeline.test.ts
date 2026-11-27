@@ -43,7 +43,8 @@ describe('buildTimeline', () => {
     const d = runs.r1;
     expect(d.run.status).toBe('done');
     expect(d.run.cost).toBe(0.003);
-    expect(d.tools).toEqual([{ name: 'write', args: { path: 'a.txt' }, done: true, isError: false }]);
+    // startedAt 是 W3 新增的耗时依据，这里只关心工具的身份与状态
+    expect(d.tools).toMatchObject([{ name: 'write', args: { path: 'a.txt' }, done: true, isError: false }]);
     expect(d.reports).toEqual(['## 汇报\n完成']);
     expect(d.streaming).toBe('');
   });
