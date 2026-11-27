@@ -37,6 +37,12 @@ afterEach(async () => {
 
 type ExecResult = { isError?: boolean; content: Array<{ text: string }> };
 
+/** pi 的 execute 有 5 个参数，测试只关心前两个，这里统一包一层避免签名噪音 */
+function run(tool: unknown, params: Record<string, unknown>): Promise<ExecResult> {
+  const exec = (tool as { execute: (...a: unknown[]) => Promise<ExecResult> }).execute;
+  return exec.call(tool, 'c1', params, undefined, undefined, undefined);
+}
+
 function ctx(bridge: () => { baseUrl: string; token: string } | null) {
   const events: UiEvent[] = [];
   const saved: Array<{ name: string; bytes: number }> = [];
@@ -61,7 +67,7 @@ describe('内置浏览器工具 browser', () => {
   it('成功：截图存成附件、发出 browser_shot 事件，并把标题/正文回给模型', async () => {
     const bridge = await stubBridge();
     const c = ctx(() => bridge);
-    const r = (await c.tool.execute('c1', { url: 'http://127.0.0.1:9/' }, undefined as never)) as ExecResult;
+    const r = await run(c.tool, { url: 'http://127.0.0.1:9/' });
 
     expect(r.isError).toBeFalsy();
     expect(r.content[0].text).toContain('页面标题');
@@ -80,7 +86,7 @@ describe('内置浏览器工具 browser', () => {
 
   it('没有桥接（只跑 server 时）：明确报错，不假装成功', async () => {
     const c = ctx(() => null);
-    const r = (await c.tool.execute('c1', { url: 'http://127.0.0.1:9/' }, undefined as never)) as ExecResult;
+    const r = await run(c.tool, { url: 'http://127.0.0.1:9/' });
     expect(r.isError).toBe(true);
     expect(r.content[0].text).toContain('没有可用的内置浏览器');
     expect(c.saved.length).toBe(0);
@@ -89,7 +95,7 @@ describe('内置浏览器工具 browser', () => {
 
   it('网址不是 http(s)：直接拒绝', async () => {
     const c = ctx(() => ({ baseUrl: 'http://127.0.0.1:1', token: 'tk' }));
-    const r = (await c.tool.execute('c1', { url: 'file:///C:/Windows' }, undefined as never)) as ExecResult;
+    const r = await run(c.tool, { url: 'file:///C:/Windows' });
     expect(r.isError).toBe(true);
     expect(r.content[0].text).toContain('http:// 或 https://');
   }, 20000);
@@ -97,7 +103,7 @@ describe('内置浏览器工具 browser', () => {
   it('桥接返回错误码：把原因透传出来', async () => {
     const bridge = await stubBridge({ status: 500, body: { error: '窗口被关了' } });
     const c = ctx(() => bridge);
-    const r = (await c.tool.execute('c1', { url: 'http://127.0.0.1:9/' }, undefined as never)) as ExecResult;
+    const r = await run(c.tool, { url: 'http://127.0.0.1:9/' });
     expect(r.isError).toBe(true);
     expect(r.content[0].text).toContain('窗口被关了');
   }, 20000);

@@ -23,6 +23,7 @@ import type {
 } from '../types.js';
 import { makeDispatchWorker } from './dispatchWorker.js';
 import { createBrowserTool } from './browserTool.js';
+import { normalizeThinkingPayload } from './thinkingCompat.js';
 import type { EventHub } from './eventHub.js';
 import { mergeTask, taskChanges } from './gitOps.js';
 import type { ModelService } from './modelService.js';
@@ -628,6 +629,7 @@ export class TaskRunner {
         t.workDir,
         this.piSettings,
         await this.systemPrompt(`${SUPERVISOR_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}`, SUPERVISOR_MEMORY_HINT),
+        [this.thinkingCompat(() => ref.modelId)],
       ),
       settingsManager: this.piSettings,
       sessionManager,
@@ -725,6 +727,20 @@ export class TaskRunner {
     };
   }
 
+  /**
+   * Claude 新模型的 thinking 兼容：关闭思考时不发 thinking 字段、打开时改成 adaptive。
+   * 具体原因见 thinkingCompat.ts 顶部注释（上游只认 adaptive / between_tools / 省略）。
+   */
+  private thinkingCompat(modelId: () => string): InlineExtensions[number] {
+    return {
+      name: 'codingbot-thinking-compat',
+      hidden: true,
+      factory: (pi) => {
+        pi.on('before_provider_request', (event) => normalizeThinkingPayload(event.payload, modelId()));
+      },
+    };
+  }
+
   private async requestApproval(runId: string, tool: string, kind: ApprovalInfo['kind'], input: unknown): Promise<{ decision: ApprovalDecision; feedback?: string }> {
     if (this.aborting) return { decision: 'deny', feedback: '任务已被用户中止' };
     const info: ApprovalInfo = { id: newId('a_'), runId, tool, kind, ...describeToolCall(tool, input), createdAt: Date.now() };
@@ -759,7 +775,10 @@ export class TaskRunner {
           scope: () => ({ scope: 'worker' as const, runId }),
         }),
       ] as never,
-      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT), [this.permissionGate(runId)]),
+      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT), [
+        this.permissionGate(runId),
+        this.thinkingCompat(() => ref.modelId),
+      ]),
       settingsManager: this.piSettings,
       sessionManager: SessionManager.create(t.workDir, paths.workerSessionsDir(t.id)),
     });

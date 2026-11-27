@@ -675,3 +675,35 @@ ALL PASS (5/5)
   3. 全量测试偶发抖动：server 的「改动列表」、web 的「工单卡片展开后能看到汇报」在 14/11 文件并行时各失败过一次，
      单独跑和随后重跑全量都通过 —— **不是本轮改动引入的确定 bug，但确实是 flaky**，没找到根因。
 - 偏离任务书的地方：新增了桌面端能力（原来桌面端归另一个执行 AI），这是用户本轮直接要求，已在报告里说明。
+
+## W8 Claude 思考参数兼容（2026-11-27 22:10）
+
+用户要求（原话）：「claude模型的思考要兼容啊」+ 截图：主模型 claude-sonnet-5-5、思考档位「关闭」，每轮都报
+`400 claude-sonnet-5-5 requires adaptive thinking or thinking.type=between_tools; omit thinking or use one of those modes`。
+
+根因（读了 pi-ai 源码确认，不是猜）：
+- `anthropic-messages.js:1007/1075` —— 思考关闭时发 `thinking:{type:"disabled"}`，新 Claude 不认这个值；
+- `anthropic-messages.js:855` —— 打开思考时只有 `compat.forceAdaptiveThinking` 才发 adaptive，否则发
+  `{type:"enabled",budget_tokens:N}`，新模型也同样不认；
+- 上游只允许两条路：省略 thinking，或 `adaptive` / `between_tools`。
+
+改法（`server/src/engine/thinkingCompat.ts` + `taskRunner` 里挂一个 extension）：
+- 用 pi 的扩展钩子 `before_provider_request`（handler 返回值就是替换后的 payload，见 `extensions/runner.js:1080`）
+- 关闭思考 → 直接 `delete payload.thinking`（语义不变，永远合法）
+- 打开思考 + 识别为需要 adaptive 的型号（sonnet-5 起 / opus-4.7 起 / fable）→ 改成 `{type:"adaptive"}`，
+  并按 budget 近似映射 `output_config.effort`（≤4k low、≤16k medium、其余 high）
+- 主模型和打工模型两条会话都挂上
+
+测试与证据：
+- `server/test/thinkingCompat.test.ts`：9 条单测 + **2 条真链路**（起一个真的 Anthropic 兼容 HTTP 桩，
+  走 TaskRunner → pi → HTTP，抓请求体断言）
+  - 思考关闭 → 请求体里 `'thinking' in body === false` ✅
+  - 思考打开 → `body.thinking.type === 'adaptive'` 且 `output_config.effort` 是字符串 ✅
+- 全量：server **165 通过 / 15 文件**，server/web/desktop 三端 typecheck 0 错误
+
+没验证的：
+1. **没打真实供应商**（用户的 baseUrl + key 我没去用），只用本地桩验证了请求体形态；
+   真机是否还有别的 400（比如 output_config 字段名不同）无法确认。
+2. 顺带发现：`server/test/browserTool.test.ts` 之前 typecheck 是过的，但其实 `execute` 有 5 个参数签名，
+   tsc 一跑就报 TS2554 —— 已在测试里包了一层 `run()` 修掉，说明**上一轮「三端 typecheck 0 错误」的结论
+   是在新测试文件加进来之前跑的**，属于上一轮报告的口径失误。
