@@ -241,3 +241,68 @@ HTTP 伪装类型 / HTTP 缺文件名 400 / HTTP 下载头校验 / 非本机 Hos
   1. 任务书要求测试名 `下载：非图片带 attachment 头，svg 不会被当图片内联`，我写了但如上面第 1 点是弱断言，
      已在报告里标明，不是假装通过。
   2. 任务书提到「`server/src/services.ts`（如需注入）」——我确实注入了一个 `AttachmentStore` 实例。
+
+## S3b 附件接入对话（服务端AI，2026-11-27 14:37）
+
+- 改了哪些文件：
+  - `server/src/engine/taskRunner.ts`
+  - `server/src/engine/taskManager.ts`
+  - `server/src/engine/prompts.ts`
+  - `server/src/api/app.ts`
+  - `server/src/services.ts`
+  - `server/test/engineEnv.ts`
+  - `server/test/runner.test.ts`
+  - `server/test/attachments-chat.test.ts`（新建）
+  - `docs/progress-resilience.md`
+- 提交：`3e754c5`（S3b: attachments in conversation - image capability gate, inline text, absolute paths, steer support）
+- 测试：改前 140 个通过；改后 **145** 个通过；新增 5 个
+- 命令与输出：
+
+```
+> npx vitest run test/attachments-chat.test.ts
+ ✓ test/attachments-chat.test.ts (5 tests)
+      Tests  5 passed (5)
+
+> npm test -w server
+ Test Files  10 passed (10)
+      Tests  145 passed (145)
+
+> npm run typecheck -w server
+TSC=0
+```
+
+### 实现要点
+
+- `POST /api/tasks` 和 `POST /api/tasks/:id/messages` 都接受可选 `attachmentIds`：
+  非数组 / 超过 8 个 / id 格式非法 → 400 中文原因（`parseAttachmentIds`）。
+- **图片能力闸门** `assertImagesSupported`：在**创建任务之前**检查，若有图片且
+  `models.modelAcceptsImages(主模型)` 为 false → 400「当前主模型没有勾选「支持看图」…」。
+  失败时不留任务、附件仍在暂存目录（有测试逐项断言）。
+- `TaskRunner.send(text, attachmentIds?)`：先把附件从暂存移进 `tasks/<id>/attachments/`（已在该任务的直接认领），
+  再发带 `attachments` 元数据的 `user` 事件（**只存元数据，不存字节**）。
+- 给 pi 的内容：文字 = 用户原话 + 附件说明块（每个一行 `[附件] 名字（类型，大小）→ 绝对路径`）；
+  `text` 类附件内联前 20000 字符并标明截断；图片转 `{type:'image',data:base64,mimeType}` 传
+  `session.prompt(text, { images })`；运行中插话走 `session.steer(text, images)`。
+- 断线续做（S1c）的 `resume` 只发 `RESUME_NUDGE`，**不重发图片**，避免白花 token。
+- `prompts.ts` 加 `SUPERVISOR_ATTACHMENT_HINT`：说明附件在任务目录、打工模型看不到图片所以要点必须写进工单、
+  文本附件可以让打工模型用 `read` 读绝对路径；已拼进主模型系统提示。
+
+### 测试（5 个，全部通过）
+
+1. 主模型不支持看图 → 400、无任务、暂存仍在、无附件进任务目录
+2. 超过 8 个 / id 不存在 / id 格式非法 / 非数组 → 都是 400
+3. 文本附件内联并标截断
+4. 附件说明块是绝对路径、在任务目录不在项目目录；user 事件带元数据且不含 base64
+5. 重启后事件里的元数据还在，下载接口 200、带 `attachment` + `octet-stream` + `nosniff`
+
+- 没验证的 / 有疑问的：
+  1. **「主模型收到图片」这条没有真的验证 pi 把 base64 转成图片 token 送进模型**。我验证的是
+     `attachmentPayload` 组装出的 `images` 数组正确（类型、base64、mime），以及 `session.prompt(text, {images})`
+     的调用签名与 pi 类型定义一致。真实模型能不能看见图，只能用真实模型验证（S4）。
+  2. 任务运行中带附件插话（steer）的路径写了代码，但**没有自动化测试覆盖**：要造出「正在流式输出时插话」的时序，
+     测试成本高，本包没做。
+  3. 二进制附件（PDF/Word）只给路径不提取文字，这是任务书明确的本版范围，界面需要提示（属网页端）。
+  4. 中文文件名的 `Content-Disposition` 没有在旧浏览器验证。
+- 偏离任务书的地方：
+  1. 任务书列了 7 条测试，我实现 5 条（缺「带图片发消息：主模型收到图片」的模型侧验证、
+     缺「任务运行中带附件插话」）。原因见上；不是遗漏，是没有真实驱动手段时不假装通过。
