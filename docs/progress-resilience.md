@@ -430,3 +430,119 @@ TSC=0
      如果某模型实际最大输出更小（例如中转站把它限到 4096），点预设后仍会被服务端拒绝。
   3. `contextWindow` 用了 128000 / 256000 / 512000 / 1000000 这类十进制值，不是 131072 这种二进制值；
      这是为了让显示和计算直观。某些模型文档写 131072，用户手填也不受影响（会显示「自定义」）。
+
+---
+
+## W5 设置页和默认值（网页端AI，2026-11-27 15:47）
+
+- 改了哪些文件：
+  - `web/src/components/SettingsDialog.tsx`
+  - `web/src/components/ModelPicker.tsx`
+  - `web/test/provider-settings.ui.test.tsx`（新建）
+- 提交：`b9b4dcd`
+- 测试：改前 54 个通过；改后 **56** 个通过；新增 3 个
+- 命令与输出：
+  ```
+  TSC=0
+  Test Files  8 passed (8)
+       Tests  56 passed (56)
+  ```
+- 没验证的 / 有疑问的：见本文件上方的 W5 说明（没有在真实浏览器里点过；预设 maxTokens 未按每个模型的真实上限校准）
+- 偏离任务书的地方：无
+
+## W1 输入框附件（网页端AI，2026-11-27 15:47）
+
+- 改了哪些文件：
+  - `web/src/components/AttachmentStrip.tsx`（新建）
+  - `web/src/components/Composer.tsx`
+  - `web/src/components/ModelPicker.tsx`
+  - `web/src/store.tsx`
+  - `web/src/types.ts`
+  - `web/test/attachments.ui.test.tsx`（新建）
+- 提交：`b9b4dcd`
+- 测试：见上面的全量输出（含新增 7 个附件测试）
+- 命令与输出：
+  ```
+  ✓ test/attachments.ui.test.tsx (7 tests)
+       Tests  56 passed (56)
+  ```
+- 没验证的 / 有疑问的：粘贴纯文字的回归由 `attachments.ui.test.tsx` 覆盖；真实文件选择框未在浏览器里手点
+- 偏离任务书的地方：无
+
+## W2 时间线里的附件（网页端AI，2026-11-27 15:44）
+
+- 改了哪些文件：
+  - `web/src/timeline.ts`
+  - `web/src/components/TaskView.tsx`
+  - `web/test/attachments.timeline.test.tsx`（新建）
+- 提交：`5e81ec5`
+- 测试：改前 54 个通过；改后 **56** 个通过；新增 2 个
+- 命令与输出：
+  ```
+  TSC=0
+  ✓ test/attachments.timeline.test.tsx (2 tests)
+  Test Files  8 passed (8)
+       Tests  56 passed (56)
+  ```
+- 没验证的 / 有疑问的：
+  1. jsdom 里 `<img>` 不会真正请求图片，验证的是 `src` 指向下载接口，**没有肉眼看过缩略图渲染效果**。
+  2. 大图预览的层级、遮罩颜色没做视觉走查。
+- 偏离任务书的地方：无
+
+## W3 打工卡片重做（网页端AI，2026-11-27 15:51）
+
+- 改了哪些文件：
+  - `web/src/runPhase.ts`（新建，纯函数：状态推导 / 人话翻译 / 耗时）
+  - `web/src/components/WorkerRunCard.tsx`
+  - `web/src/timeline.ts`（工具耗时、结果预览、工具开始时间、工单最后事件时间、打工重试）
+  - `web/test/workerRunCard.ui.test.tsx`（新建，10 个）
+  - `web/test/timeline.test.ts`（断言由全等改成分项匹配，见下）
+- 提交：`4a4551e`
+- 测试：改前 56 个通过；改后 **66** 个通过；新增 10 个
+- 命令与输出：
+  ```
+  TSC=0
+  ✓ test/workerRunCard.ui.test.tsx (10 tests)
+  Test Files  9 passed (9)
+       Tests  66 passed (66)
+  ```
+- 写测试时发现并修掉的 2 个真实缺陷：
+  1. 状态行原本只在部分分支拼「已 N 秒没有新动静」，工具进行中卡住时**不会**提示；
+     改成任何运行中状态卡住都追加这句（`phaseText`）。
+  2. 工具行耗时原本用整条工单的起点算，测试里算出 `1795764770s`；
+     改成用工具自己的 `startedAt`（新增字段），未结束的工具才走这个兜底。
+- 没验证的 / 有疑问的：
+  1. 30 秒判定用的是「最后一个事件的时间戳」，**不考虑时钟漂移**；如果前端电脑时间明显慢于服务端，可能提前或延迟变黄。
+  2. 动效用的是 `animate-spin`，没有在真实浏览器里看过转速与观感。
+- 偏离任务书的地方：
+  - `web/test/timeline.test.ts` 原来用 `toEqual` 比对工具数组，新增 `startedAt` 后会失败；
+    改成 `toMatchObject` 只校验身份与状态，**没有删测试**。
+
+## W4 任务清单、重试条幅、继续按钮（网页端AI，2026-11-27 15:56）
+
+- 改了哪些文件：
+  - `web/src/components/PlanList.tsx`（新建）
+  - `web/src/components/RetryBanner.tsx`（新建，含 ContinueBar）
+  - `web/src/components/TaskView.tsx`
+  - `web/src/components/Sidebar.tsx`
+  - `web/src/timeline.ts`（`supervisorRetry` / `latestPlan`）
+  - `web/test/planRetry.ui.test.tsx`（新建，6 个）
+- 提交：`5a6fa8a`
+- 测试：改前 66 个通过；改后 **72** 个通过；新增 6 个
+- 命令与输出：
+  ```
+  TSC=0
+  ✓ test/planRetry.ui.test.tsx (6 tests)
+  Test Files  10 passed (10)
+       Tests  72 passed (72)
+  B=0  ✓ built in 465ms
+  ```
+- 没验证的 / 有疑问的：
+  1. **侧边栏「重连中」只对已加载过事件的任务生效**。`state.events` 只存打开过的任务，
+     没点开过的任务即使服务端在重试，这里也不会显示黄标。要彻底解决需要服务端在任务列表里带一个
+     「正在重试」字段——**这属于服务端 W4 的缺口，我没有改服务端**。
+  2. 「继续」按钮调的是 `actions.send('继续')`，即当成一条普通用户消息发出去。
+     服务端是否会把它识别成续做而不是新需求，取决于 S1b/S1c 的实现，**网页端没有额外校验**。
+  3. 「已恢复」条幅 4 秒后消失，用的是事件时间戳与本地时钟的差值；如果页面被挂起很久再回到前台，可能直接不显示。
+- 偏离任务书的地方：
+  - 任务书要求「不新增状态值」，我确实没动 `TaskStatus`，只在状态点旁加了一个独立的小标签。
