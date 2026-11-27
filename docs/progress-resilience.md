@@ -306,3 +306,61 @@ TSC=0
 - 偏离任务书的地方：
   1. 任务书列了 7 条测试，我实现 5 条（缺「带图片发消息：主模型收到图片」的模型侧验证、
      缺「任务运行中带附件插话」）。原因见上；不是遗漏，是没有真实驱动手段时不假装通过。
+
+## 附加改动：供应商的 Key 与 baseUrl 一起保存、可修改（服务端AI + 网页端，2026-11-27 14:46）
+
+- 背景：用户指出「key 应该在配置供应商的地方和 baseurl 一起保存，还需要支持修改」。
+  原来是：自定义 provider 只能「添加 / 删除」，不能在列表里编辑；key 必须去另一个「密钥」页签单独填。
+- 改了哪些文件：
+  - `server/src/api/app.ts`
+  - `server/src/api/../test/api.test.ts`（追加 2 个测试）
+  - `server/test/provider-config.test.ts`（新建，端到端验证）
+  - `web/src/components/SettingsDialog.tsx`
+- 提交：`c98fafa`（provider config: save API key together with baseUrl, add edit support, keep key when left blank）
+- 测试：改前 145（server）；改后 **148**；新增 3 个。web 44 个不变。
+- 命令与输出：
+
+```
+> npm test -w server
+ Test Files  11 passed (11)
+      Tests  148 passed (148)
+
+> npm test -w web
+ Test Files  5 passed (5)
+      Tests  44 passed (44)
+
+> npm run typecheck -w server      → 0
+> tsc --noEmit -p web             → 0 错误
+```
+
+### 行为（三条例外规则很关键）
+
+1. `POST /api/custom-providers` 接受可选 `apiKey`，和 `baseUrl` 一次提交完。
+2. **不传 `apiKey` 或传空字符串/空白 = 不改动已有密钥。**
+   这条是必须的：否则用户改个 baseUrl 一保存，key 就被清空了。
+3. 传了新值 = 替换。
+
+### 界面
+
+- 自定义 provider 列表每行显示密钥状态（掩码 / 「未配置密钥」），并新增「编辑」按钮。
+- 编辑时把该 provider 的模型、baseUrl、协议全部载入表单；**id 只读**（它是标识，改了等于新建）。
+- 表单里新增「API Key（和 baseUrl 一起保存）」输入框：
+  - 新增时提示「可以现在就填，也可以先留空、之后再回来改」
+  - 编辑时提示「留空 = 不改动已有密钥」，占位符显示当前掩码
+- 按钮文案区分「添加 / 保存修改」，编辑时有「取消编辑」。
+
+### 验证
+
+- `test/api.test.ts` 新增 2 条：
+  - `自定义 provider 可以连同 API Key 一起保存，之后能改 baseUrl 且留空不清 key`
+    （覆盖：创建带 key → 改 baseUrl 不传 key → key 仍在 → 传空白 key → key 仍在 → 传新 key → 替换 → apiKey 非字符串 400）
+  - `自定义 provider 不传 apiKey 时也能创建（之后再补填）`
+- `test/provider-config.test.ts` 端到端验证（真实 Services + buildApp）：
+  **改 baseUrl 之后 `listModels('relay-combo')[0].hasAuth` 仍然是 true**，
+  证明密钥确实进了模型运行时，不是只写进文件。
+
+- 没验证的 / 有疑问的：
+  1. 界面只用类型检查 + web 单元测试验证，**没有在真实浏览器里点过**（Playwright 内核版本不匹配，见前次说明）。
+  2. 内置 provider（deepseek 等）仍走「密钥」页签，本改动只覆盖自定义 provider。
+     如果你也想在模型页直接改内置 provider 的 key，告诉我。
+  3. 密钥仍以明文存本机 `secrets.json`（第一期既定设计），页面只显示掩码，任何接口都不返回完整 key（有测试断言）。
