@@ -11,6 +11,7 @@ import type {
   ContextUsageInfo,
   ModelRef,
   PermissionMode,
+  PlanItem,
   Settings,
   StoredEvent,
   TaskRecord,
@@ -23,9 +24,11 @@ import type { EventHub } from './eventHub.js';
 import { mergeTask } from './gitOps.js';
 import type { ModelService } from './modelService.js';
 import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
-import { assistantText, lastAssistantError, makeLoader, makeSettingsManager } from './pi.js';
+import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview } from './pi.js';
 import type { InlineExtensions, PiSession } from './pi.js';
 import { SUPERVISOR_MEMORY_HINT, SUPERVISOR_PROMPT, WORKER_PERMISSION_HINT, WORKER_PROMPT } from './prompts.js';
+import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
+import type { RecoveryPolicy, RetryReporter } from './resilience.js';
 import { makeRunCheck } from './runCheck.js';
 import { SchedulerCancelled } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
@@ -55,6 +58,8 @@ export interface RunnerDeps {
   dirLocks: DirLocks;
   memory: MemoryStore;
   getSettings: () => Settings;
+  /** 断线自愈参数。测试里设成很小的值，避免真等 */
+  recovery?: Partial<RecoveryPolicy> & { sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number };
 }
 
 export class TaskBusyError extends Error {
@@ -63,10 +68,12 @@ export class TaskBusyError extends Error {
   }
 }
 
-const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'propose_memory'];
+const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'propose_memory', 'update_plan'];
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
 const MAX_TITLE = 80;
+const MAX_PLAN_ITEMS = 12;
+const MAX_PLAN_TEXT = 120;
 
 export function newTaskId(): string {
   return `t_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -90,7 +97,12 @@ export class TaskRunner {
   private readonly pending = new Map<string, PendingApproval>();
   /** "本任务内同类操作都允许"，任务对象存在期间有效 */
   private readonly allowedKinds = new Set<'edit' | 'bash'>();
-  private readonly piSettings = makeSettingsManager();
+  /** pi 自带的那层重试：默认 5 次、2 秒起、单次最长 60 秒 */
+  private readonly piSettings: ReturnType<typeof makeSettingsManager>;
+  /** 主模型的重试上报器：pi 自带重试和我们的续做共用，保证 recovered / gave_up 只发一次 */
+  private readonly retry: RetryReporter;
+  /** 本轮运行的中止信号；abort() 先触发它，退避等待会立刻结束，不会卡在睡眠里 */
+  private abortCtl: AbortController | null = null;
 
   private constructor(
     private readonly deps: RunnerDeps,
@@ -98,6 +110,12 @@ export class TaskRunner {
     lastSeq: number,
   ) {
     this.seq = lastSeq;
+    const rec = deps.recovery;
+    this.piSettings = makeSettingsManager({
+      maxRetries: rec?.piMaxRetries ?? DEFAULT_PI_RETRY.maxRetries,
+      baseDelayMs: rec?.piBaseDelayMs ?? DEFAULT_PI_RETRY.baseDelayMs,
+    });
+    this.retry = makeRetryReporter((e) => void this.emit(e), 'supervisor', undefined, rec?.now);
   }
 
   /** 创建任务目录和记录，但不开始运行。调用方随后调用 send(prompt)。 */
@@ -137,7 +155,10 @@ export class TaskRunner {
     return new TaskRunner(deps, task, 0);
   }
 
-  /** 应用重启后恢复。上次没跑完的任务改记为 idle，会话文件仍在，再发消息即可续上。 */
+  /**
+   * 应用重启后恢复。上次没跑完的任务记为 error 并给一条说明，用户点「继续」再发消息即可续上；
+   * 不自动续跑（会在用户没注意时花钱，已决定）。已经是 idle/error/aborted/done 的任务不动。
+   */
   static async restore(deps: RunnerDeps, task: TaskRecord): Promise<TaskRunner> {
     const events = await deps.store.readEvents(task.id, 0);
     const runner = new TaskRunner(deps, task, events.length ? events[events.length - 1].seq : 0);
@@ -148,7 +169,34 @@ export class TaskRunner {
         break;
       }
     }
-    if (task.status === 'queued' || task.status === 'running' || task.status === 'waiting') await runner.setStatus('idle');
+    // 审批等待队列只存在内存里，重启后已无法被用户点了。若事件流里还有没回应的审批，
+    // 补一条 deny，让它显示为"已失效"，避免出现"任务已完成 + 仍可点批准"的矛盾状态。
+    const resolved = new Set(
+      events.filter((e) => e.event.t === 'approval_resolved').map((e) => (e.event as Extract<UiEvent, { t: 'approval_resolved' }>).id),
+    );
+    for (const { event: e } of events) {
+      if (e.t === 'approval_request' && !resolved.has(e.approval.id)) {
+        await runner.emit({
+          t: 'approval_resolved',
+          id: e.approval.id,
+          decision: 'deny',
+          feedback: '应用重启，这条审批已失效；需要的话请重新发消息让模型再试一次',
+        });
+      }
+    }
+    const interrupted = task.status === 'queued' || task.status === 'running' || task.status === 'waiting';
+    if (interrupted) {
+      // 工单显示「运行中」但进程已经没了：改成 aborted，界面才不会留一个永远转圈的卡片
+      for (const r of runner.task.workerRuns) {
+        if (r.status !== 'running') continue;
+        r.status = 'aborted';
+        r.endedAt ??= Date.now();
+        r.summary = '应用重启时被中断';
+        await runner.emit({ t: 'worker_run', run: { ...r } });
+      }
+      await runner.emit({ t: 'error', message: '上次运行被中断（应用重启或崩溃），点「继续」接着做' });
+      await runner.finish('error');
+    }
     return runner;
   }
 
@@ -182,14 +230,18 @@ export class TaskRunner {
   }
 
   async abort(): Promise<void> {
-    if (!this.current) return;
+    // 先抓住当前这一轮：下面的 await 期间它可能已经跑完并把 this.current 置空
+    const cur = this.current;
+    if (!cur) return;
     this.aborting = true;
+    // 先触发中止信号：正在退避等待的重试会立刻结束，不会卡在睡眠里
+    this.abortCtl?.abort();
     this.deps.scheduler.cancel(this.task.id);
     // 先让等待审批的工具调用结束，否则会话停不下来
     for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', '任务已被用户中止');
     // 双保险：主会话中止会通过 signal 级联到打工会话，这里再直接停一次
     await Promise.allSettled([this.currentWorker?.abort(), this.session?.abort()]);
-    await Promise.race([this.current.catch(() => undefined), new Promise((r) => setTimeout(r, ABORT_WAIT_MS))]);
+    await Promise.race([cur.catch(() => undefined), new Promise((r) => setTimeout(r, ABORT_WAIT_MS))]);
     for (const r of this.task.workerRuns) {
       if (r.status === 'running') {
         r.status = 'aborted';
@@ -329,6 +381,8 @@ export class TaskRunner {
   private async run(text: string): Promise<void> {
     const id = this.task.id;
     this.aborting = false;
+    const ctl = new AbortController();
+    this.abortCtl = ctl;
     try {
       await this.emit({ t: 'user', text });
       await this.deps.scheduler.acquire(id, () => void this.setStatus('queued'));
@@ -342,11 +396,26 @@ export class TaskRunner {
       this.memoryDirty = false;
       const session = await this.ensureSession();
       await this.applyModel(session);
-      await session.prompt(text);
+      // 断线续做：pi 自带重试用完仍然失败时，暂时性错误继续按退避等，恢复后在同一会话里接着做。
+      // 用完 pi 那层重试后 quit 掉的「继续」提示不会发成 user 事件，界面上看不到它。
+      const rec = this.deps.recovery;
+      const outcome = await promptWithRecovery({
+        prompt: () => session.prompt(text),
+        resume: () => session.prompt(RESUME_NUDGE),
+        lastError: () => lastAssistantError(session),
+        progress: () => progressMark(session),
+        signal: ctl.signal,
+        ...(rec ? { policy: rec } : {}),
+        ...(rec?.sleep ? { sleep: rec.sleep } : {}),
+        ...(rec?.now ? { now: rec.now } : {}),
+        onWait: (i) => this.retry.wait({ attempt: i.attempt, delayMs: i.delayMs, errorMessage: i.detail }),
+        onRecovered: (i) => this.retry.recovered({ attempts: i.attempts }),
+        onGiveUp: (i) => this.retry.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
+      });
       if (this.aborting) return;
-      const err = lastAssistantError(session);
+      const err = outcome.error;
       if (err) {
-        await this.emit({ t: 'error', message: err });
+        await this.emit({ t: 'error', message: outcome.cls === 'limited' ? `${err}\n\n${limitedAdvice()}` : err });
         await this.finish('error');
       } else {
         await this.finish('idle');
@@ -356,6 +425,7 @@ export class TaskRunner {
       await this.emit({ t: 'error', message: e instanceof Error ? e.message : String(e) });
       await this.finish('error').catch(() => undefined);
     } finally {
+      this.abortCtl = null;
       this.deps.scheduler.release(id);
       this.deps.dirLocks.release(this.task.workDir, id);
     }
@@ -433,6 +503,40 @@ export class TaskRunner {
       },
     });
 
+    // 任务清单：每次整体替换，模型不用记 id。界面取任务里最后一个 plan 事件。
+    const updatePlan = defineTool({
+      name: 'update_plan',
+      label: '更新计划',
+      description:
+        '更新给用户看的任务清单。每次调用整体替换上一次的清单。开工前先列 3 到 8 个步骤，每完成一步再调一次把状态改成 done，把下一个改成 in_progress。',
+      parameters: Type.Object({
+        items: Type.Array(
+          Type.Object({
+            text: Type.String({ description: '这一步要做什么，一句话' }),
+            status: Type.Union([Type.Literal('pending'), Type.Literal('in_progress'), Type.Literal('done')]),
+          }),
+        ),
+      }),
+      executionMode: 'sequential',
+      execute: async (_id, params) => {
+        const reject = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
+        const raw = Array.isArray(params.items) ? params.items : [];
+        if (raw.length === 0) return reject('清单不能为空，请列出 3 到 8 个步骤。');
+        if (raw.length > MAX_PLAN_ITEMS) return reject(`清单最多 ${MAX_PLAN_ITEMS} 项，请合并成更少的步骤。`);
+        const items: PlanItem[] = [];
+        for (const it of raw) {
+          const text = String(it.text ?? '').replace(/[ \t]+/g, ' ').trim();
+          if (!text) return reject('有一项没有写内容，请把每一步都写清楚。');
+          if (text.length > MAX_PLAN_TEXT) return reject(`「${text.slice(0, 20)}…」太长了，每一步最多 ${MAX_PLAN_TEXT} 个字。`);
+          items.push({ text, status: it.status });
+        }
+        const running = items.filter((i) => i.status === 'in_progress').length;
+        if (running > 1) return reject('同时只能有一项是 in_progress，请把其它的改成 pending 或 done。');
+        await this.emit({ t: 'plan', items });
+        return { content: [{ type: 'text' as const, text: '计划已更新' }], details: {} };
+      },
+    });
+
     const { session } = await createAgentSession({
       cwd: t.workDir,
       agentDir: paths.piAgentDir(),
@@ -440,7 +544,7 @@ export class TaskRunner {
       model,
       thinkingLevel: ref.thinkingLevel,
       tools: SUPERVISOR_TOOLS,
-      customTools: [dispatch, runCheck, proposeMemory] as never,
+      customTools: [dispatch, runCheck, proposeMemory, updatePlan] as never,
       resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(SUPERVISOR_PROMPT, SUPERVISOR_MEMORY_HINT)),
       settingsManager: this.piSettings,
       sessionManager,
@@ -471,7 +575,25 @@ export class TaskRunner {
           void this.emit({ t: 'tool_start', scope: 'supervisor', name: e.toolName, args: e.args });
           break;
         case 'tool_execution_end':
-          void this.emit({ t: 'tool_end', scope: 'supervisor', name: e.toolName, isError: !!e.isError });
+          {
+            const preview = toolPreview(e.toolName, e.result);
+            void this.emit({
+              t: 'tool_end',
+              scope: 'supervisor',
+              name: e.toolName,
+              isError: !!e.isError,
+              ...(preview ? { preview } : {}),
+              ...(typeof e.durationMs === 'number' ? { durationMs: e.durationMs } : {}),
+            });
+            break;
+          }
+        case 'auto_retry_start':
+          // pi 自带的第一层重试：转发出去，界面才能显示倒计时
+          this.retry.wait({ attempt: e.attempt, delayMs: e.delayMs, attemptMax: e.maxAttempts, errorMessage: e.errorMessage });
+          break;
+        case 'auto_retry_end':
+          // 失败时什么都不发，交给 promptWithRecovery 决定后面还要不要继续等
+          if (e.success) this.retry.recovered({ attempts: e.attempt });
           break;
         case 'compaction_start':
           void this.emit({ t: 'compaction', phase: 'start', reason: e.reason });

@@ -337,22 +337,43 @@ describe('上下文压缩', () => {
   }, 60000);
 });
 describe('等待、完成后的未读标记', () => {
-  it('占位：事件类型 waiting 在旧版本任务文件里被读成 idle（重启后没有人能批准）', async () => {
+  // S1c 改了行为：重启后任务记为 error（不再是 idle），并留一条 error 说明让用户点「继续」。
+  // 已核对 HANDOFF-resilience-attachments.md S1：这条取代 HANDOFF-round2.md 里改记为 idle 的说法。
+  it('重启时悬空审批被补记为失效：任务转 error，事件流里多一条 deny 和一条说明（不会出现\\"已完成 + 仍可批准\\"）', async () => {
     const env = await makeEnv();
     try {
       await registerFaux(env, 'faux-sup', 's');
       await registerFaux(env, 'faux-wrk', 'w');
-      const r = await env.manager.create({ prompt: 'x', projectPath: os.tmpdir(), supervisor: ref('faux-sup', 's'), worker: ref('faux-wrk', 'w') }).catch(() => null);
-      if (r) {
-        await r.whenIdle();
-        await env.store.save({ ...r.task, status: 'waiting' });
-        const m2 = await env.restart();
-        expect(m2.get(r.task.id)!.task.status).toBe('idle');
-        await m2.shutdown();
-      }
+      const r = await env.manager.create({ prompt: 'x', projectPath: os.tmpdir(), supervisor: ref('faux-sup', 's'), worker: ref('faux-wrk', 'w') });
+      await r.whenIdle();
+
+      // 造一个\\"审批还在等着\\"的现场：事件流最后是 approval_request，任务文件里是 waiting。
+      // 等待队列只在内存里，重启后这条审批已经不可能被点到了。
+      const approval = { id: 'a_dangling', runId: 'run_x', tool: 'write', kind: 'edit' as const, summary: '写入文件 APPROVAL.md', detail: 'x', createdAt: Date.now() };
+      const before = await env.store.readEvents(r.task.id);
+      await env.store.appendEvent({ taskId: r.task.id, seq: before[before.length - 1].seq + 1, ts: Date.now(), event: { t: 'approval_request', approval } });
+      await env.store.save({ ...r.task, status: 'waiting' });
+
+      const m2 = await env.restart();
+      const restored = m2.get(r.task.id)!;
+      expect(restored.task.status).toBe('error');
+      const events = await env.store.readEvents(r.task.id);
+      const resolved = events.filter((e) => e.event.t === 'approval_resolved').map((e) => e.event as { id: string; decision: string; feedback?: string });
+      expect(resolved).toHaveLength(1);
+      expect(resolved[0]).toMatchObject({ id: 'a_dangling', decision: 'deny' });
+      expect(resolved[0].feedback).toContain('已失效');
+      // 重启中断的说明也要落进事件流，界面靠它告诉用户「点继续」
+      const interrupted = events.filter((e) => e.event.t === 'error').map((e) => (e.event as { message: string }).message);
+      // 用包含而不是全等：之前那次运行自己也可能留下 error 事件（faux 脚本用完等），
+      // 这里只关心重启时确实补了这条说明。
+      expect(interrupted).toContain('上次运行被中断（应用重启或崩溃），点「继续」接着做');
+      // 事件 seq 必须继续递增，不能和已有事件撞号
+      const seqs = events.map((e) => e.seq);
+      expect(new Set(seqs).size).toBe(seqs.length);
+      expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+      await m2.shutdown();
     } finally {
       await env.cleanup();
     }
-    await waitFor(() => true, 10);
   });
 });

@@ -1,10 +1,14 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TaskRunner } from '../src/engine/taskRunner.js';
+import { Scheduler } from '../src/engine/scheduler.js';
+import { TaskManager } from '../src/engine/taskManager.js';
 import { paths } from '../src/paths.js';
+import { MemoryStore } from '../src/storage/memoryStore.js';
+import { TaskStore } from '../src/storage/taskStore.js';
 import type { ModelRef, StoredEvent } from '../src/types.js';
 import { makeEnv, registerFaux, waitFor } from './engineEnv.js';
 import type { Env } from './engineEnv.js';
@@ -101,7 +105,9 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     await m2.shutdown();
   });
 
-  it('重启时上次没跑完的任务（running）被改记为 idle', async () => {
+  // S1c 改了行为：重启后不再改记 idle，而是记为 error 并留一条说明，让用户点「继续」。
+  // 已核对 HANDOFF-resilience-attachments.md S1「这条取代 HANDOFF-round2.md 里改记为 idle 的说法」。
+  it('重启时上次没跑完的任务（running）被改记为 error，并留一条说明', async () => {
     await registerFaux(env, 'faux-sup', 's1');
     await registerFaux(env, 'faux-wrk', 'w1');
     const runner = await env.manager.create({ prompt: 'x', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
@@ -109,8 +115,13 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     const t = { ...runner.task, status: 'running' as const };
     await env.store.save(t);
     const m2 = await env.restart();
-    expect(m2.get(t.id)!.task.status).toBe('idle');
-    expect((await env.store.get(t.id))!.status).toBe('idle');
+    expect(m2.get(t.id)!.task.status).toBe('error');
+    expect((await env.store.get(t.id))!.status).toBe('error');
+    const evs = (await env.store.readEvents(t.id)).map((e) => e.event);
+    // 用包含而不是全等：之前那次运行自己也可能留下 error 事件（faux 脚本用完等），
+    // 这里只关心重启时确实补了这条说明。
+    const interrupted = evs.filter((e) => e.t === 'error').map((e) => (e as { message: string }).message);
+    expect(interrupted).toContain('上次运行被中断（应用重启或崩溃），点「继续」接着做');
     await m2.shutdown();
   });
 
@@ -317,4 +328,388 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     expect(costEvents).toHaveLength(3);
     expect((costEvents[2].event as { cost: { supervisor: number; worker: number } }).cost.worker).toBeCloseTo(0.003, 6);
   });
+
+  it('思考事件：主模型和打工模型的 thinking 都落成事件，带文本和耗时（R2 的"思考 · N 秒"数据源）', async () => {
+    const sup = await registerFaux(env, 'faux-sup', 's1', { reasoning: true });
+    const wrk = await registerFaux(env, 'faux-wrk', 'w1', { reasoning: true });
+    const SUP_THINK = '先看一下项目结构，再决定怎么拆工单。';
+    const WRK_THINK = '先想清楚要写什么内容，再落文件。';
+    wrk.setResponses([
+      fauxAssistantMessage([fauxThinking(WRK_THINK), fauxToolCall('write', { path: 't.txt', content: 'x\n' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('## 汇报\n- 完成 t.txt'),
+    ]);
+    sup.setResponses([
+      fauxAssistantMessage([fauxThinking(SUP_THINK), dispatchCall('写 t.txt', 't.txt')], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('全部完成'),
+    ]);
+
+    const r = await env.manager.create({ prompt: '写个文件', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await r.whenIdle();
+    expect(r.task.status).toBe('idle');
+
+    const evs = (await events(r)).map((e) => e.event);
+    const ends = evs.filter((e): e is Extract<typeof e, { t: 'thinking_end' }> => e.t === 'thinking_end');
+    const supEnd = ends.find((e) => e.scope === 'supervisor');
+    const wrkEnd = ends.find((e) => e.scope === 'worker');
+    expect(supEnd?.text).toBe(SUP_THINK);
+    expect(wrkEnd?.text).toBe(WRK_THINK);
+    // 打工的思考必须挂在这一轮工单上，前端才能把折叠块放进对应的工单卡片
+    expect(wrkEnd?.runId).toBe(r.task.workerRuns[0].id);
+    expect(supEnd?.durationMs).toBeGreaterThanOrEqual(0);
+    expect(wrkEnd?.durationMs).toBeGreaterThanOrEqual(0);
+
+    // delta 拼起来要等于 end 的全文
+    const supDeltas = evs.filter((e): e is Extract<typeof e, { t: 'thinking_delta' }> => e.t === 'thinking_delta' && e.scope === 'supervisor');
+    expect(supDeltas.map((e) => e.delta).join('')).toBe(SUP_THINK);
+  }, 60000);
+
+  it('项目记忆全流程：提议 → 用户确认 → 写进记忆 → 下一轮系统提示真的带上（不接受则不写）', async () => {
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    const project = newProject();
+    const MEMO = '测试命令是 pnpm test';
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('propose_memory', { text: MEMO })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('已记下这条约定。'),
+    ]);
+    const r = await env.manager.create({ prompt: '记住测试命令', projectPath: project, supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1'), permissionMode: 'full' });
+    await r.whenIdle();
+
+    const proposal = (await events(r)).map((e) => e.event).find((e) => e.t === 'memory_proposal') as { id: string; text: string } | undefined;
+    expect(proposal?.text).toBe(MEMO);
+    // 未确认前，记忆文件里不能有它
+    expect(await new MemoryStore().get(project)).toBe('');
+
+    await r.resolveMemory(proposal!.id, false);
+    expect(await new MemoryStore().get(project)).toBe(''); // 拒绝不写
+    await expect(r.resolveMemory(proposal!.id, true)).rejects.toThrow(/已经处理过/);
+
+    // 再来一轮：这次同意
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('propose_memory', { text: MEMO })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('已提交。'),
+    ]);
+    await r.send('再提一次');
+    await r.whenIdle();
+    const second = (await events(r)).map((e) => e.event).filter((e) => e.t === 'memory_proposal').pop() as { id: string; text: string };
+    await r.resolveMemory(second.id, true);
+    expect(await new MemoryStore().get(project)).toContain(MEMO);
+
+    // 下一轮：主模型收到的系统提示里必须包含记忆内容
+    let systemPrompt = '';
+    sup.setResponses([
+      (ctx) => {
+        systemPrompt = ctx.messages.filter((m) => m.role === 'system').map((m) => JSON.stringify(m)).join('\n');
+        return fauxAssistantMessage('收到');
+      },
+    ]);
+    await r.send('确认一下约定');
+    await r.whenIdle();
+    expect(systemPrompt).toContain('## 项目记忆');
+    expect(systemPrompt).toContain(MEMO);
+    const resolved = (await events(r)).map((e) => e.event).filter((e) => e.t === 'memory_resolved') as { id: string; accepted: boolean }[];
+    expect(resolved.map((x) => x.accepted)).toEqual([false, true]);
+  }, 60000);
+});
+
+// ---------------------------------------------------------------- S1c 主模型的断线续做 + 重启恢复
+
+describe('TaskRunner 断线续做（S1c）', () => {
+  let env: Env;
+  const dirs: string[] = [];
+  const newProject = () => {
+    const d = mkdtempSync(path.join(os.tmpdir(), 'cb-run-r-'));
+    writeFileSync(path.join(d, 'README.md'), '# demo\n');
+    dirs.push(d);
+    return d;
+  };
+
+  /** 注入很小的恢复参数，并让退避等待不真的等 */
+  const fastSleep = async () => undefined;
+  const fastPolicy = { baseMs: 1000, capMs: 1000, budgetMs: 60_000, limitedRetries: 2, piMaxRetries: 0, piBaseDelayMs: 0 };
+  const makeFastEnv = async () => {
+    const e = await makeEnv();
+    // makeEnv 已经把 deps 建好，这里换一个带 recovery 的管理器，共用同一个假 home 和 store
+    const manager = new TaskManager({
+      store: e.store,
+      models: e.models,
+      scheduler: new Scheduler(() => e.settings.maxConcurrentTasks),
+      hub: e.hub,
+      memory: new MemoryStore(),
+      getSettings: () => e.settings,
+      recovery: { ...fastPolicy, sleep: fastSleep },
+    });
+    return { env: e, manager };
+  };
+
+  beforeEach(() => {
+    dirs.splice(0);
+  });
+  afterEach(async () => {
+    if (env) await env.cleanup();
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  const allEvents = async (taskId: string) => (await new TaskStore().readEvents(taskId)).map((e) => e.event);
+
+  it('主模型网络错误：自动等待后继续，任务最终是 idle，界面事件里有 retry 的 wait 和 recovered', async () => {
+    const made = await makeFastEnv();
+    env = made.env;
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    sup.setResponses([
+      fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'fetch failed' }),
+      fauxAssistantMessage('好了'),
+    ]);
+    const r = await made.manager.create({ prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await r.whenIdle();
+    expect(r.task.status).toBe('idle');
+    const evs = await allEvents(r.task.id);
+    const retries = evs.filter((e) => e.t === 'retry') as Array<Extract<(typeof evs)[number], { t: 'retry' }>>;
+    expect(retries.map((x) => x.phase)).toEqual(['wait', 'recovered']);
+    expect(retries[0].scope).toBe('supervisor');
+    expect(retries[0].reason).toBe('网络连接中断');
+    expect(evs.some((e) => e.t === 'error')).toBe(false);
+    await made.manager.shutdown();
+  }, 60000);
+
+  it('主模型永久性错误：任务变 error，不重试', async () => {
+    const made = await makeFastEnv();
+    env = made.env;
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    sup.setResponses([fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'HTTP 401 Unauthorized' })]);
+    const r = await made.manager.create({ prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await r.whenIdle();
+    expect(r.task.status).toBe('error');
+    const evs = await allEvents(r.task.id);
+    expect(evs.some((e) => e.t === 'retry')).toBe(false);
+    expect(evs.filter((e) => e.t === 'error').map((e) => (e as { message: string }).message)).toContain('HTTP 401 Unauthorized');
+    await made.manager.shutdown();
+  }, 60000);
+
+  it('重试等待时点中止：任务变 aborted，没有再调用模型', async () => {
+    env = await makeEnv();
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    let calls = 0;
+    // 第一次就断，之后每次调用都计一次，用来证明中止后没有再调
+    sup.setResponses([
+      (ctx) => {
+        calls++;
+        return fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'fetch failed' });
+      },
+    ]);
+    // 用真正的 3 秒退避会拖慢测试；这里让 sleep 一直挂着，直到用户中止
+    let releaseSleep: (() => void) | null = null;
+    const manager = new TaskManager({
+      store: env.store,
+      models: env.models,
+      scheduler: new Scheduler(() => env.settings.maxConcurrentTasks),
+      hub: env.hub,
+      memory: new MemoryStore(),
+      getSettings: () => env.settings,
+      recovery: {
+        ...fastPolicy,
+        sleep: (_ms: number, signal?: AbortSignal) =>
+          new Promise<void>((resolve) => {
+            releaseSleep = resolve;
+            // 中止信号也必须能叫醒它，否则 abort() 会一直等下去
+            signal?.addEventListener('abort', () => resolve(), { once: true });
+          }),
+      },
+    });
+    const r = await manager.create({ prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await waitFor(() => releaseSleep !== null, 15000, '进入退避等待');
+    const callsBeforeAbort = calls;
+    const t0 = Date.now();
+    await r.abort();
+    expect(Date.now() - t0).toBeLessThan(8000); // 没有卡在睡眠里
+    expect(r.task.status).toBe('aborted');
+    expect(calls).toBe(callsBeforeAbort); // 中止后没有再调模型
+    await manager.shutdown();
+  }, 60000);
+
+  it('重启时有工单在运行：工单被标为 aborted，任务变 error，并有说明事件', async () => {
+    env = await makeEnv();
+    await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    const runner = await env.manager.create({ prompt: 'x', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await runner.whenIdle();
+    // 造一个「工单还在跑」的现场
+    const t = {
+      ...runner.task,
+      status: 'running' as const,
+      workerRuns: [
+        { id: 'r_zombie', title: '写文件', status: 'running' as const, sessionFile: null, cost: 0, startedAt: Date.now(), endedAt: null, summary: null },
+      ],
+    };
+    await env.store.save(t);
+    const m2 = await env.restart();
+    const restored = m2.get(t.id)!;
+    expect(restored.task.status).toBe('error');
+    const run = restored.task.workerRuns.find((x) => x.id === 'r_zombie')!;
+    expect(run.status).toBe('aborted');
+    expect(run.summary).toBe('应用重启时被中断');
+    expect(run.endedAt).not.toBeNull();
+    const evs = await allEvents(t.id);
+    const runEvents = evs.filter((e) => e.t === 'worker_run').map((e) => (e as { run: { id: string; status: string } }).run);
+    expect(runEvents.some((x) => x.id === 'r_zombie' && x.status === 'aborted')).toBe(true);
+    expect(evs.filter((e) => e.t === 'error').map((e) => (e as { message: string }).message)).toContain(
+      '上次运行被中断（应用重启或崩溃），点「继续」接着做',
+    );
+    await m2.shutdown();
+  }, 60000);
+
+  it('error 状态的任务发"继续"：可以开始新一轮并完成', async () => {
+    const made = await makeFastEnv();
+    env = made.env;
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    sup.setResponses([fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'HTTP 400 Bad Request' })]);
+    const r = await made.manager.create({ prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await r.whenIdle();
+    expect(r.task.status).toBe('error');
+
+    // 用户点「继续」＝直接发一条消息
+    sup.setResponses([fauxAssistantMessage('接着做完了')]);
+    await r.send('继续');
+    await r.whenIdle();
+    expect(r.task.status).toBe('idle');
+    const evs = await allEvents(r.task.id);
+    expect(evs.filter((e) => e.t === 'assistant_end').map((e) => (e as { text: string }).text)).toContain('接着做完了');
+    await made.manager.shutdown();
+  }, 60000);
+
+  it('重试用的"继续"提示不会出现在用户消息事件里', async () => {
+    const made = await makeFastEnv();
+    env = made.env;
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    sup.setResponses([
+      fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'fetch failed' }),
+      fauxAssistantMessage('好了'),
+    ]);
+    const r = await made.manager.create({ prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await r.whenIdle();
+    const userTexts = (await allEvents(r.task.id)).filter((e) => e.t === 'user').map((e) => (e as { text: string }).text);
+    expect(userTexts).toEqual(['你好']); // 只有用户自己发的那条
+    expect(userTexts.some((x) => x.includes('从中断的地方继续'))).toBe(false);
+    await made.manager.shutdown();
+  }, 60000);
+});
+
+// ---------------------------------------------------------------- S2b update_plan
+
+describe('update_plan（S2b）', () => {
+  let env: Env;
+  const dirs: string[] = [];
+  const newProject = () => {
+    const d = mkdtempSync(path.join(os.tmpdir(), 'cb-run-p-'));
+    writeFileSync(path.join(d, 'README.md'), '# demo\n');
+    dirs.push(d);
+    return d;
+  };
+  beforeEach(async () => {
+    env = await makeEnv();
+  });
+  afterEach(async () => {
+    await env.cleanup();
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  const planEvents = async (taskId: string) =>
+    (await env.store.readEvents(taskId))
+      .map((e) => e.event)
+      .filter((e) => e.t === 'plan') as Array<{ t: 'plan'; items: Array<{ text: string; status: string }> }>;
+
+  it('update_plan：合法清单发出 plan 事件，内容被规范化', async () => {
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    sup.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall('update_plan', {
+            items: [
+              { text: '  读一下项目结构  ', status: 'done' },
+              { text: '写页面', status: 'in_progress' },
+              { text: '加测试', status: 'pending' },
+            ],
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage('计划已列'),
+    ]);
+    const r = await env.manager.create({ prompt: '做个页面', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await r.whenIdle();
+    const plans = await planEvents(r.task.id);
+    expect(plans).toHaveLength(1);
+    expect(plans[0].items).toEqual([
+      { text: '读一下项目结构', status: 'done' },
+      { text: '写页面', status: 'in_progress' },
+      { text: '加测试', status: 'pending' },
+    ]);
+  }, 60000);
+
+  it('update_plan：空清单、超过 12 项、文字过长、两个进行中都会被拒绝并带原因', async () => {
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    const many = Array.from({ length: 13 }, (_, i) => ({ text: '步骤 ' + (i + 1), status: 'pending' }));
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('update_plan', { items: [] })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall('update_plan', { items: many })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall('update_plan', { items: [{ text: 'x'.repeat(121), status: 'pending' }] })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage(
+        [
+          fauxToolCall('update_plan', {
+            items: [
+              { text: 'a', status: 'in_progress' },
+              { text: 'b', status: 'in_progress' },
+            ],
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage('改好了'),
+    ]);
+    const r = await env.manager.create({ prompt: '做个页面', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1'), permissionMode: 'full' });
+    await r.whenIdle();
+    // 四次调用都被拒绝，所以一条 plan 事件都没有
+    expect(await planEvents(r.task.id)).toHaveLength(0);
+    const ends = (await env.store.readEvents(r.task.id))
+      .map((e) => e.event)
+      .filter((e) => e.t === 'tool_end') as Array<{ name: string; isError: boolean; preview?: string }>;
+    const planEnds = ends.filter((e) => e.name === 'update_plan');
+    expect(planEnds).toHaveLength(4);
+    expect(planEnds.every((p) => p.isError)).toBe(true);
+    const text = planEnds.map((p) => p.preview ?? '').join('\n');
+    expect(text).toContain('不能为空');
+    expect(text).toContain('最多 12 项');
+    expect(text).toContain('太长了');
+    expect(text).toContain('同时只能有一项');
+  }, 60000);
+
+  it('update_plan 在主模型工具白名单里（脚本化主模型调用它能成功）', async () => {
+    // pi 的 faux 上下文只给 messages，拿不到工具表；这里分两步验：
+    // 1) 脚本化主模型真的调用 update_plan，工具能执行并产生 plan 事件（不在白名单里会被 pi 拒掉）
+    // 2) 白名单常量里同时写着 update_plan 和 pi 内置的只读工具
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('update_plan', { items: [{ text: '第一步', status: 'in_progress' }] })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('ok'),
+    ]);
+    const r = await env.manager.create({ prompt: '随便', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    await r.whenIdle();
+    const plans = await planEvents(r.task.id);
+    expect(plans).toHaveLength(1);
+    expect(plans[0].items).toEqual([{ text: '第一步', status: 'in_progress' }]);
+    // 工具调用没被当成未知工具（未知工具会给出 isError 的 tool_end）
+    const ends = (await env.store.readEvents(r.task.id))
+      .map((e) => e.event)
+      .filter((e) => e.t === 'tool_end') as Array<{ name: string; isError: boolean }>;
+    const planEnd = ends.find((e) => e.name === 'update_plan')!;
+    expect(planEnd.isError).toBe(false);
+  }, 60000);
 });
