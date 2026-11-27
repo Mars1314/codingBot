@@ -180,6 +180,8 @@ interface ModelRow {
   id: string;
   name: string;
   reasoning: boolean;
+  /** 勾选后会把图片发给该模型 */
+  image: boolean;
   contextWindow: string;
   maxTokens: string;
   input: string;
@@ -188,7 +190,35 @@ interface ModelRow {
   cacheWrite: string;
   compat: string;
 }
-const emptyRow = (): ModelRow => ({ id: '', name: '', reasoning: false, contextWindow: '128000', maxTokens: '8192', input: '', output: '', cacheRead: '0', cacheWrite: '0', compat: '' });
+
+/**
+ * 上下文长度预设：用户点一下就把「上下文长度」和「最大输出」一起填好。
+ * 让用户自己算两个 token 数字是不现实的——填小了会自动压缩、填大了直接超限报错。
+ * 最大输出按上下文的大约 1/8 给，并封顶 65536，避免把额度全留成输出。
+ */
+const CTX_PRESETS = [
+  { key: '128k', label: '128K', contextWindow: 128000, maxTokens: 8192, reasoningMaxTokens: 32768 },
+  { key: '256k', label: '256K', contextWindow: 256000, maxTokens: 16384, reasoningMaxTokens: 32768 },
+  { key: '512k', label: '512K', contextWindow: 512000, maxTokens: 32768, reasoningMaxTokens: 32768 },
+  { key: '1m', label: '1M', contextWindow: 1000000, maxTokens: 65536, reasoningMaxTokens: 65536 },
+] as const;
+
+/** 按 contextWindow 反推是哪个预设；对不上返回 'custom'。 */
+const presetOf = (ctx: string): string => CTX_PRESETS.find((p) => String(p.contextWindow) === String(Number(ctx)))?.key ?? 'custom';
+
+const emptyRow = (): ModelRow => ({
+  id: '',
+  name: '',
+  reasoning: false,
+  image: false,
+  contextWindow: '128000',
+  maxTokens: '8192',
+  input: '',
+  output: '',
+  cacheRead: '0',
+  cacheWrite: '0',
+  compat: '',
+});
 
 function CustomTab() {
   const { state, actions } = useApp();
@@ -224,6 +254,7 @@ function CustomTab() {
         id: m.id,
         name: m.name,
         reasoning: m.reasoning,
+        image: (m.input ?? []).includes('image'),
         contextWindow: String(m.contextWindow),
         maxTokens: String(m.maxTokens),
         input: String(m.cost.input),
@@ -253,6 +284,8 @@ function CustomTab() {
           id: r.id.trim(),
           name: r.name.trim() || r.id.trim(),
           reasoning: r.reasoning,
+          // 由勾选框决定，统一按 pi 的约定写成 ['text'] 或 ['text','image']
+          input: (r.image ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
           contextWindow: Number(r.contextWindow),
           maxTokens: Number(r.maxTokens),
           cost: { input: Number(r.input), output: Number(r.output), cacheRead: Number(r.cacheRead || 0), cacheWrite: Number(r.cacheWrite || 0) },
@@ -279,7 +312,16 @@ function CustomTab() {
 
   return (
     <div>
-      <div className="mb-3 text-[12px] text-fg-subtle">用于接入目录里没有的 OpenAI / Anthropic 兼容端点（例如中转站）。单价用来估算费用，请按服务商实际价格填写（美元 / 百万 token）。<span className="text-warn">上下文长度必须按模型的真实上限填写（例如 128000）；填得太小会自动压缩几乎无法触发，玩得太大则会在超限时直接报错。</span></div>
+      <div className="mb-3 text-[12px] text-fg-subtle">
+        用于接入目录里没有的 OpenAI / Anthropic 兼容端点（例如中转站）。单价用来估算费用，请按服务商实际价格填写（美元 / 百万 token）。
+        <div className="mt-1">
+          上下文长度直接点 <b>128K / 256K / 512K / 1M</b>，会自动把上下文和最大输出填好；也可以手填。
+          <span className="text-warn">必须按模型的真实上限选：选小了会频繁触发自动压缩，选大了会在超限时直接报错。</span>
+        </div>
+        <div className="mt-1">
+          勾选 <b>支持看图</b> 后会把图片发给该模型；模型或中转站不支持时请求会报错，所以不确定就先别勾。
+        </div>
+      </div>
       {customs.map((p) => (
         <div key={p.id} className="mb-2 flex items-center gap-3 rounded-lg border border-line px-3 py-2 text-[13px]">
           <div className="min-w-0 flex-1">
@@ -340,10 +382,71 @@ function CustomTab() {
             <div className="grid grid-cols-3 gap-2">
               <input className={inputCls} placeholder="模型 id" value={r.id} onChange={(e) => setRow(i, { id: e.target.value })} />
               <input className={inputCls} placeholder="显示名（可空）" value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} />
-              <label className="flex items-center gap-2 text-[12px] text-fg-subtle"><input type="checkbox" checked={r.reasoning} onChange={(e) => setRow(i, { reasoning: e.target.checked })} />支持思考</label>
-              <input className={inputCls} placeholder="上下文长度（按模型真实上限填）" value={r.contextWindow} onChange={(e) => setRow(i, { contextWindow: e.target.value })} />
-              <input className={inputCls} placeholder="最大输出" value={r.maxTokens} onChange={(e) => setRow(i, { maxTokens: e.target.value })} />
-              <span />
+              <div className="flex flex-col justify-center gap-1">
+                <label className="flex items-center gap-2 text-[12px] text-fg-subtle">
+                  <input
+                    type="checkbox"
+                    checked={r.reasoning}
+                    onChange={(e) => {
+                      const reasoning = e.target.checked;
+                      // 后端校验要求 maxTokens >= 1，勾选思考时顺手给个够用的默认值
+                      setRow(i, { reasoning });
+                    }}
+                  />
+                  支持思考
+                </label>
+                <label className="flex items-center gap-2 text-[12px] text-fg-subtle">
+                  <input type="checkbox" checked={r.image} onChange={(e) => setRow(i, { image: e.target.checked })} />
+                  支持看图
+                </label>
+              </div>
+              <div className="col-span-3">
+                <div className="mb-1 text-[11px] text-fg-faint">上下文长度（点一下自动填好上下文和最大输出）</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {CTX_PRESETS.map((p) => {
+                    const active = presetOf(r.contextWindow) === p.key;
+                    return (
+                      <button
+                        key={p.key}
+                        type="button"
+                        title={`上下文 ${p.contextWindow.toLocaleString()}，最大输出 ${(r.reasoning ? p.reasoningMaxTokens : p.maxTokens).toLocaleString()}`}
+                        className={
+                          'rounded-md border px-2.5 py-1 text-[12px] ' +
+                          (active ? 'border-brand bg-brand/10 text-brand' : 'border-line text-fg-subtle hover:bg-hover')
+                        }
+                        onClick={() =>
+                          setRow(i, {
+                            contextWindow: String(p.contextWindow),
+                            maxTokens: String(r.reasoning ? p.reasoningMaxTokens : p.maxTokens),
+                          })
+                        }
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                  <span className={'text-[11px] ' + (presetOf(r.contextWindow) === 'custom' ? 'text-warn' : 'text-fg-faint')}>
+                    {presetOf(r.contextWindow) === 'custom' ? '自定义（可手填下面两个数字）' : ''}
+                  </span>
+                </div>
+              </div>
+              <input
+                className={inputCls}
+                placeholder="上下文长度"
+                value={r.contextWindow}
+                onChange={(e) => setRow(i, { contextWindow: e.target.value })}
+                inputMode="numeric"
+              />
+              <input
+                className={inputCls}
+                placeholder="最大输出"
+                value={r.maxTokens}
+                onChange={(e) => setRow(i, { maxTokens: e.target.value })}
+                inputMode="numeric"
+              />
+              <span className="self-center text-[11px] text-fg-faint">
+                {r.reasoning && Number(r.maxTokens) <= 8192 ? '思考模型建议 ≥32768，否则容易被思考用光' : ''}
+              </span>
               <input className={inputCls} placeholder="输入单价 $/M" value={r.input} onChange={(e) => setRow(i, { input: e.target.value })} />
               <input className={inputCls} placeholder="输出单价 $/M" value={r.output} onChange={(e) => setRow(i, { output: e.target.value })} />
               <span />
