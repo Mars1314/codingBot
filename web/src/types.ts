@@ -2,6 +2,7 @@
 export type {
   ApprovalDecision,
   ApprovalInfo,
+  AttachmentMeta,
   ChangedFile,
   ChangesResult,
   ContextUsageInfo,
@@ -12,6 +13,8 @@ export type {
   ModelInfo,
   ModelRef,
   PermissionMode,
+  PlanItem,
+  PlanStatus,
   ProjectInfo,
   ProviderInfo,
   Scope,

@@ -3,9 +3,15 @@ import type { ModelInfo, ModelRef, ThinkingLevel } from '../types';
 
 export const LEVEL_LABEL: Record<string, string> = { off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
 
-/** 换模型时尽量保留原来的思考强度；不支持就用关闭，再不行取第一个。 */
-export function pickLevel(m: ModelInfo, prev: string | undefined): ThinkingLevel {
+/**
+ * 换模型时尽量保留原来的思考强度；不支持就用关闭，再不行取第一个。
+ * 打工模型在**用户还没选过**（prev 为空）时默认 low：打工是执行具体改动，低成本模型开高档思考
+ * 既慢又容易把 maxTokens 用光（HANDOFF 里那次 no displayable answer 就是这个原因）。
+ * 主模型沿用原逻辑。用户已经保存过的选择永远不改。
+ */
+export function pickLevel(m: ModelInfo, prev: string | undefined, role: 'supervisor' | 'worker' = 'supervisor'): ThinkingLevel {
   if (prev && m.thinkingLevels.includes(prev)) return prev as ThinkingLevel;
+  if (role === 'worker' && !prev && m.thinkingLevels.includes('low')) return 'low';
   if (m.thinkingLevels.includes('off')) return 'off';
   return (m.thinkingLevels[0] ?? 'off') as ThinkingLevel;
 }
@@ -93,7 +99,11 @@ export function ModelPicker(props: {
                       type="button"
                       disabled={!m.hasAuth}
                       onClick={() => {
-                        onChange({ provider: m.provider, modelId: m.id, thinkingLevel: pickLevel(m, value?.thinkingLevel) });
+                        onChange({
+                          provider: m.provider,
+                          modelId: m.id,
+                          thinkingLevel: pickLevel(m, value?.thinkingLevel, label === '工' ? 'worker' : 'supervisor'),
+                        });
                       }}
                       className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent ${selected ? 'bg-surface' : ''}`}
                     >

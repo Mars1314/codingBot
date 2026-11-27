@@ -104,8 +104,16 @@ function reducer(s: State, a: Action): State {
 export interface Actions {
   reload: () => Promise<void>;
   select: (id: string) => Promise<void>;
-  createTask: (input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef; permissionMode: PermissionMode }) => Promise<void>;
-  send: (text: string) => Promise<void>;
+  createTask: (input: {
+    prompt: string;
+    projectPath: string;
+    supervisor: ModelRef;
+    worker: ModelRef;
+    permissionMode: PermissionMode;
+    /** 已上传附件的 id（服务端会把它们从暂存移进任务目录） */
+    attachmentIds?: string[];
+  }) => Promise<void>;
+  send: (text: string, attachmentIds?: string[]) => Promise<void>;
   abort: () => Promise<void>;
   patchModels: (patch: { supervisor?: ModelRef; worker?: ModelRef }) => Promise<void>;
   updateTask: (id: string, patch: { title?: string; pinned?: boolean; archived?: boolean; unread?: boolean; permissionMode?: PermissionMode }) => Promise<void>;
@@ -243,10 +251,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           throw e;
         }
       },
-      send: async (text) => {
+      send: async (text, attachmentIds) => {
         const id = stateRef.current.currentId;
         try {
-          await api('POST', `/api/tasks/${id}/messages`, { text });
+          await api('POST', `/api/tasks/${id}/messages`, {
+            text,
+            ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+          });
         } catch (e) {
           fail(e);
           throw e;

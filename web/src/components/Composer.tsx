@@ -1,27 +1,109 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../store';
-import type { ModelRef } from '../types';
+import { isDesktop } from '../platform';
+import type { ModelRef, PermissionMode } from '../types';
+import { ContextRing } from './ContextRing';
 import { ModelPicker } from './ModelPicker';
+import {
+  AttachmentStrip,
+  MAX_ATTACHMENTS,
+  checkSize,
+  guessIsImage,
+  uploadAttachment,
+} from './AttachmentStrip';
+import type { PendingAttachment } from './AttachmentStrip';
 
-const RECENT_KEY = 'cb.recentProjects';
-const loadRecent = (): string[] => {
-  try {
-    const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
-    return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 8) : [];
-  } catch {
-    return [];
-  }
+const MODE_LABEL: Record<PermissionMode, string> = { ask: '每次询问', 'auto-edit': '自动编辑', full: '完全访问' };
+const MODE_HINT: Record<PermissionMode, string> = {
+  ask: '改文件、跑命令都要你批准',
+  'auto-edit': '改文件自动，跑命令要批准',
+  full: '都不询问。仅在你信任任务时使用',
 };
-const saveRecent = (p: string) => localStorage.setItem(RECENT_KEY, JSON.stringify([p, ...loadRecent().filter((x) => x !== p)].slice(0, 8)));
+
+/** 切到完全访问前的二次确认（参照 ZCode）。 */
+function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
+  const [checked, setChecked] = useState(false);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="w-full max-w-[440px] rounded-2xl border border-line-strong bg-card p-5 shadow-2xl" role="dialog" aria-label="完全访问确认">
+        <div className="mb-2 text-[15px] font-medium">开启完全访问？</div>
+        <div className="mb-3 space-y-1.5 text-[13px] leading-relaxed text-fg-subtle">
+          <p>打工模型将可以不经批准地修改文件、执行任意命令。</p>
+          <p>命令以你当前的 Windows 用户权限运行；git worktree 不是沙箱，不能阻止误删或对外发请求。</p>
+          <p>建议只在隔离环境或你完全信任的任务里使用。</p>
+        </div>
+        <label className="mb-4 flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+          我已了解风险
+        </label>
+        <div className="flex justify-end gap-2">
+          <button className="rounded-lg px-3 py-1.5 text-[12px] text-fg-subtle hover:bg-hover" onClick={onCancel}>
+            取消
+          </button>
+          <button
+            className="rounded-lg bg-err px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-40"
+            disabled={!checked}
+            onClick={onConfirm}
+          >
+            开启完全访问
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange: (m: PermissionMode) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title="打工模型的权限模式"
+        className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
+      >
+        {value === 'full' ? '⚠ ' : ''}
+        {MODE_LABEL[value]}
+        <span className="text-[9px]">▴</span>
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
+          <div className="absolute bottom-full left-0 z-30 mb-1 w-[220px] overflow-hidden rounded-lg border border-line-strong bg-card py-1 shadow-xl">
+            {(Object.keys(MODE_LABEL) as PermissionMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onChange(m);
+                }}
+                className={`flex w-full flex-col items-start px-3 py-1.5 text-left hover:bg-hover ${m === value ? 'bg-surface' : ''}`}
+              >
+                <span className="text-[12px]">{MODE_LABEL[m]}</span>
+                <span className="text-[11px] text-fg-faint">{MODE_HINT[m]}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const { state, actions } = useApp();
   const task = mode === 'task' ? state.tasks.find((t) => t.id === state.currentId) : undefined;
   const [text, setText] = useState('');
-  const [project, setProject] = useState(() => loadRecent()[0] ?? '');
   const [sup, setSup] = useState<ModelRef | null>(null);
   const [wrk, setWrk] = useState<ModelRef | null>(null);
+  const [perm, setPerm] = useState<PermissionMode | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [manual, setManual] = useState(false);
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
 
   // 首页：默认值取自全局设置，用户在这里改动只影响将要创建的任务
@@ -34,8 +116,83 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
 
   const supValue = mode === 'task' ? (task?.models.supervisor ?? null) : sup;
   const wrkValue = mode === 'task' ? (task?.models.worker ?? null) : wrk;
+  const permValue: PermissionMode = mode === 'task' ? (task?.permissionMode ?? 'auto-edit') : (perm ?? state.settings?.permissionMode ?? 'auto-edit');
+  const project = state.draftProject;
   const running = task?.status === 'running';
+  const waiting = task?.status === 'waiting';
   const queued = task?.status === 'queued';
+  const ctx = mode === 'task' && task ? (state.context[task.id] ?? null) : null;
+
+  // 当前主模型能不能看图：决定图片附件是否可以发送
+  const supModel = supValue ? state.models.find((m) => m.provider === supValue.provider && m.id === supValue.modelId) : undefined;
+  const modelAcceptsImages = (supModel?.input ?? ['text']).includes('image');
+
+  /** 把一批文件加入待上传列表（先做大小/数量检查，不合格直接提示，不浪费一次上传） */
+  const addFiles = (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setAttachments((cur) => {
+      const room = MAX_ATTACHMENTS - cur.length;
+      if (room <= 0) {
+        actions.toast(`每条消息最多 ${MAX_ATTACHMENTS} 个附件`);
+        return cur;
+      }
+      const accepted = list.slice(0, room);
+      if (list.length > room) actions.toast(`每条消息最多 ${MAX_ATTACHMENTS} 个附件，多余的已忽略`);
+      const next: PendingAttachment[] = [];
+      for (const f of accepted) {
+        const why = checkSize(f);
+        if (why) {
+          actions.toast(why);
+          continue;
+        }
+        next.push({
+          localId: `l_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          name: f.name,
+          progress: 0,
+          status: 'uploading',
+          file: f,
+          ...(guessIsImage(f) ? { previewUrl: URL.createObjectURL(f) } : {}),
+        });
+      }
+      // 新加进去的立刻开始上传
+      for (const it of next) void doUpload(it.localId, it.file);
+      return [...cur, ...next];
+    });
+  };
+
+  const doUpload = async (localId: string, file: File) => {
+    try {
+      const meta = await uploadAttachment(file, (pct) =>
+        setAttachments((cur) => cur.map((x) => (x.localId === localId ? { ...x, progress: pct } : x))),
+      );
+      setAttachments((cur) => cur.map((x) => (x.localId === localId ? { ...x, meta, status: 'done', progress: 100 } : x)));
+    } catch (e) {
+      setAttachments((cur) =>
+        cur.map((x) => (x.localId === localId ? { ...x, status: 'error', error: e instanceof Error ? e.message : String(e) } : x)),
+      );
+    }
+  };
+
+  const removeAttachment = (localId: string) => {
+    setAttachments((cur) => {
+      const it = cur.find((x) => x.localId === localId);
+      if (it?.previewUrl) URL.revokeObjectURL(it.previewUrl);
+      return cur.filter((x) => x.localId !== localId);
+    });
+  };
+
+  const retryAttachment = (localId: string) => {
+    setAttachments((cur) => cur.map((x) => (x.localId === localId ? { ...x, status: 'uploading', progress: 0, error: undefined } : x)));
+    const it = attachments.find((x) => x.localId === localId);
+    if (it) void doUpload(localId, it.file);
+  };
+
+  /** 已上传完成的附件 id */
+  const readyIds = attachments.filter((a) => a.status === 'done' && a.meta).map((a) => a.meta!.id);
+  const uploading = attachments.some((a) => a.status === 'uploading');
+  const hasBlockedImage = attachments.some((a) => guessIsImage(a.file) && !modelAcceptsImages);
+  const canSend = !uploading && !hasBlockedImage;
 
   const grow = () => {
     const el = area.current;
@@ -44,20 +201,45 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   };
 
+  const changePerm = (m: PermissionMode) => {
+    if (m === 'full' && permValue !== 'full') {
+      setConfirming(true);
+      return;
+    }
+    applyPerm(m);
+  };
+  const applyPerm = (m: PermissionMode) => {
+    if (mode === 'task' && task) void actions.updateTask(task.id, { permissionMode: m });
+    else setPerm(m);
+  };
+
   const submit = async () => {
     const prompt = text.trim();
     if (!prompt || busy) return;
+    if (uploading) return actions.toast('还有附件在上传，稍等一下');
+    if (hasBlockedImage) return actions.toast('当前主模型没有勾选「支持看图」，不能发送图片。请换一个能看图的模型，或在设置里勾选。');
     setBusy(true);
     try {
       if (mode === 'home') {
-        if (!project.trim()) return actions.toast('请先填写项目路径');
+        if (!project.trim()) return actions.toast('请先选择或填写项目路径');
         if (!sup || !wrk) return actions.toast('请先选择主模型和打工模型');
-        await actions.createTask({ prompt, projectPath: project.trim(), supervisor: sup, worker: wrk });
-        saveRecent(project.trim());
+        await actions.createTask({
+          prompt,
+          projectPath: project.trim(),
+          supervisor: sup,
+          worker: wrk,
+          permissionMode: permValue,
+          ...(readyIds.length > 0 ? { attachmentIds: readyIds } : {}),
+        });
       } else {
-        await actions.send(prompt);
+        await actions.send(prompt, readyIds.length > 0 ? readyIds : undefined);
       }
       setText('');
+      // 发送成功后清空附件条
+      setAttachments((cur) => {
+        for (const it of cur) if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
+        return [];
+      });
       requestAnimationFrame(grow);
     } catch {
       /* 错误已由 store 弹出提示，保留输入内容 */
@@ -70,28 +252,74 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const onWrk = (v: ModelRef) => (mode === 'task' ? void actions.patchModels({ worker: v }) : setWrk(v));
 
   return (
-    <div className="w-full rounded-2xl border border-line bg-card shadow-lg">
+    <div
+      className="w-full rounded-2xl border border-line bg-card shadow-lg"
+      onDragOver={(e) => {
+        // 只有真的拖了文件才接管，拖文字不影响
+        if (Array.from(e.dataTransfer.types).includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          addFiles(e.dataTransfer.files);
+        }
+      }}
+    >
       {mode === 'home' && (
         <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-[12px]">
-          <span className="text-fg-subtle">项目</span>
-          <input
-            list="recent-projects"
-            value={project}
-            onChange={(e) => setProject(e.target.value)}
-            placeholder="项目目录的完整路径，例如 D:\code\my-app"
-            className="min-w-0 flex-1 bg-transparent placeholder:text-fg-faint"
-          />
-          <datalist id="recent-projects">
-            {loadRecent().map((p) => (
-              <option key={p} value={p} />
+          <span className="shrink-0 text-fg-subtle">项目</span>
+          <select
+            value={state.projects.some((p) => p.path === project) ? project : ''}
+            onChange={(e) => {
+              if (e.target.value === '__pick__') {
+                if (isDesktop()) void actions.pickFolder();
+                else setManual(true);
+                return;
+              }
+              if (e.target.value === '__manual__') return setManual(true);
+              actions.setDraftProject(e.target.value);
+            }}
+            className="min-w-0 max-w-[280px] shrink-0 rounded-md border border-line bg-app px-1.5 py-1 text-[12px]"
+          >
+            <option value="">{project ? project : '选择最近项目'}</option>
+            {state.projects.map((p) => (
+              <option key={p.path} value={p.path}>
+                {p.name}（{p.taskCount}）
+              </option>
             ))}
-          </datalist>
+            <option value="__pick__">{isDesktop() ? '打开文件夹…' : '填写路径…'}</option>
+            {isDesktop() && <option value="__manual__">手动输入路径…</option>}
+          </select>
+          {(manual || !isDesktop() || !state.projects.some((p) => p.path === project)) && (
+            <input
+              value={project}
+              onChange={(e) => actions.setDraftProject(e.target.value)}
+              placeholder="项目目录的完整路径，例如 D:\code\my-app"
+              className="min-w-0 flex-1 bg-transparent placeholder:text-fg-faint"
+            />
+          )}
+          {isDesktop() && (
+            <button type="button" onClick={() => void actions.pickFolder()} className="shrink-0 rounded px-1.5 py-0.5 text-fg-subtle hover:bg-hover" title="选择文件夹">
+              浏览…
+            </button>
+          )}
         </div>
       )}
       <textarea
         ref={area}
         value={text}
         rows={mode === 'home' ? 3 : 2}
+        onPaste={(e) => {
+          // 剪贴板里有文件才接管；纯文字粘贴保持原行为
+          const files = Array.from(e.clipboardData?.files ?? []);
+          if (files.length > 0) {
+            e.preventDefault();
+            addFiles(files);
+          }
+        }}
         onChange={(e) => {
           setText(e.target.value);
           grow();
@@ -104,28 +332,86 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
         }}
         disabled={queued}
         placeholder={
-          mode === 'home' ? '描述你要完成的开发任务，Enter 发送，Shift+Enter 换行' : running ? '插话：会在主模型完成当前步骤后送达' : queued ? '任务排队中，暂时不能发送' : '继续对话，Enter 发送'
+          mode === 'home'
+            ? '描述你要完成的开发任务，Enter 发送，Shift+Enter 换行'
+            : waiting
+              ? '任务在等你批准；也可以补充一句'
+              : running
+                ? '插话：会在主模型完成当前步骤后送达'
+                : queued
+                  ? '任务排队中，暂时不能发送'
+                  : '继续对话，Enter 发送'
         }
         className="block w-full resize-none bg-transparent px-4 pb-1 pt-3 placeholder:text-fg-faint"
       />
+      <AttachmentStrip
+        items={attachments}
+        onRemove={removeAttachment}
+        onRetry={retryAttachment}
+        modelAcceptsImages={modelAcceptsImages}
+      />
       <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
-        <span className="px-2 text-[11px] text-warn" title="打工模型执行的命令以当前用户权限运行，git worktree 不是沙箱">
-          ⚠ 以当前用户权限运行
-        </span>
-        <div className="flex items-center gap-1">
-          <ModelPicker label="主" hint="主模型：拆解、派工、审查" value={supValue} models={state.models} onChange={onSup} onNeedKey={() => actions.openSettings(true)} />
-          <ModelPicker label="工" hint="打工模型：执行具体编码" value={wrkValue} models={state.models} onChange={onWrk} onNeedKey={() => actions.openSettings(true)} />
+        <div className="flex min-w-0 items-center gap-1">
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) addFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
           <button
             type="button"
-            onClick={() => void submit()}
-            disabled={!text.trim() || busy || queued}
-            className="ml-1 flex h-7 w-7 items-center justify-center rounded-full bg-fg text-[14px] font-bold text-app disabled:bg-surface disabled:text-fg-faint"
-            title="发送"
+            onClick={() => fileInput.current?.click()}
+            title="添加附件（也可以粘贴或拖拽文件）"
+            aria-label="添加附件"
+            className="flex h-7 w-7 items-center justify-center rounded-full text-[15px] text-fg-subtle hover:bg-hover"
           >
-            ↑
+            ＋
           </button>
+          <PermissionSelect value={permValue} onChange={changePerm} />
+          <span className="truncate px-1 text-[11px] text-warn" title="打工模型执行的命令以当前用户权限运行，git worktree 不是沙箱">
+            ⚠ 以当前用户权限运行
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          {ctx && <ContextRing usage={ctx} busy={running} onCompact={() => void actions.compact()} />}
+          <ModelPicker label="主" hint="主模型：拆解、派工、审查" value={supValue} models={state.models} onChange={onSup} onNeedKey={() => actions.openSettings(true)} />
+          <ModelPicker label="工" hint="打工模型：执行具体编码" value={wrkValue} models={state.models} onChange={onWrk} onNeedKey={() => actions.openSettings(true)} />
+          {mode === 'task' && (running || waiting) && (
+            <button
+              type="button"
+              onClick={() => void actions.abort()}
+              title="停止任务"
+              className="ml-1 flex h-7 items-center gap-1 rounded-full border border-err/60 px-2.5 text-[12px] text-err hover:bg-err/10"
+            >
+              ■ 停止
+            </button>
+          )}
+          {(!(mode === 'task' && (running || waiting)) || text.trim()) && (
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={!text.trim() || busy || queued}
+              className="ml-1 flex h-7 w-7 items-center justify-center rounded-full bg-fg text-[14px] font-bold text-app disabled:bg-surface disabled:text-fg-faint"
+              title="发送"
+            >
+              ↑
+            </button>
+          )}
         </div>
       </div>
+      {confirming && (
+        <FullAccessConfirm
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => {
+            setConfirming(false);
+            applyPerm('full');
+          }}
+        />
+      )}
     </div>
   );
 }
