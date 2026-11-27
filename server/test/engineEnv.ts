@@ -40,10 +40,22 @@ export async function makeEnv(override: Partial<Settings> = {}) {
 export type Env = Awaited<ReturnType<typeof makeEnv>>;
 
 /** 注册一个脚本化的假模型，并给它一个运行时密钥以通过鉴权检查。 */
-export async function registerFaux(env: Env, provider: string, modelId: string, opts: { tokensPerSecond?: number; contextWindow?: number } = {}) {
+export async function registerFaux(
+  env: Env,
+  provider: string,
+  modelId: string,
+  opts: { tokensPerSecond?: number; contextWindow?: number; reasoning?: boolean } = {},
+) {
   const h = fauxProvider({
     provider,
-    models: [{ id: modelId, name: modelId, reasoning: false, ...(opts.contextWindow ? { contextWindow: opts.contextWindow } : {}) }],
+    models: [
+      {
+        id: modelId,
+        name: modelId,
+        reasoning: opts.reasoning ?? false,
+        ...(opts.contextWindow ? { contextWindow: opts.contextWindow } : {}),
+      },
+    ],
     ...(opts.tokensPerSecond ? { tokensPerSecond: opts.tokensPerSecond } : {}),
   });
   env.models.runtime.registerNativeProvider(h.provider);

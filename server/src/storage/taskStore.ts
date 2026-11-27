@@ -16,7 +16,8 @@ export function normalizeTask(raw: TaskRecord): TaskRecord {
     baseCommit: t.baseCommit ?? null,
     mergedAt: t.mergedAt ?? null,
     mergeCommit: t.mergeCommit ?? null,
-    status: t.status === 'waiting' ? 'idle' : t.status,
+    // 不在这里改写 status：转成 idle 由 TaskRunner.restore 统一处理，它还要负责把悬空审批收尾
+    status: t.status,
   };
 }
 
