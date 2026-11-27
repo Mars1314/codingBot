@@ -1,15 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api } from '../api';
 import { useApp } from '../store';
-import type { CustomApiType, CustomModel, CustomProvider, ModelRef, ProviderInfo } from '../types';
+import type { CustomApiType, CustomModel, CustomProvider, MemoryItem, ModelRef, PermissionMode, ProviderInfo } from '../types';
 import { ModelPicker } from './ModelPicker';
 
-type Tab = 'models' | 'keys' | 'custom';
+type Tab = 'models' | 'keys' | 'custom' | 'memory';
 const TABS: Array<[Tab, string]> = [
   ['models', '模型'],
   ['keys', '密钥'],
   ['custom', '自定义 provider'],
+  ['memory', '记忆'],
 ];
 
 const inputCls = 'w-full rounded-lg border border-line bg-app px-2.5 py-1.5 text-[13px] placeholder:text-fg-faint focus:border-brand';
@@ -34,6 +35,7 @@ function ModelsTab() {
   const [runs, setRuns] = useState(String(s.maxWorkerRunsPerTask));
   const [cmd, setCmd] = useState(s.checkCommand ?? '');
   const [timeout, setTimeoutSec] = useState(String(s.checkTimeoutSec));
+  const [perm, setPerm] = useState<PermissionMode>(s.permissionMode);
   const [err, setErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -49,6 +51,7 @@ function ModelsTab() {
         maxWorkerRunsPerTask: Number(runs),
         checkCommand: cmd.trim() === '' ? null : cmd.trim(),
         checkTimeoutSec: Number(timeout),
+        permissionMode: perm,
       });
       await actions.reload();
       actions.toast('已保存');
@@ -82,6 +85,13 @@ function ModelsTab() {
         <input className={`${inputCls} font-mono`} value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="npm test" />
       </Field>
       <Field label="检查命令超时（秒，5-1800）"><input className={inputCls} value={timeout} onChange={(e) => setTimeoutSec(e.target.value)} inputMode="numeric" /></Field>
+      <Field label="新任务默认权限模式" hint="每次询问：改文件、跑命令都要批准；自动编辑：改文件自动，跑命令要批准；完全访问：都不询问（创建任务时可再改，切到完全访问会二次确认）。">
+        <select className={inputCls} value={perm} onChange={(e) => setPerm(e.target.value as PermissionMode)}>
+          <option value="ask">每次询问</option>
+          <option value="auto-edit">自动编辑</option>
+          <option value="full">完全访问</option>
+        </select>
+      </Field>
       {err && <div className="mb-2 rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
       <button className={btnCls} disabled={saving} onClick={() => void save()}>
         {saving ? '保存中…' : '保存'}
@@ -188,8 +198,44 @@ function CustomTab() {
   const [baseUrl, setBaseUrl] = useState('');
   const [apiType, setApiType] = useState<CustomApiType>('openai-completions');
   const [rows, setRows] = useState<ModelRow[]>([emptyRow()]);
+  /** 和 baseUrl 一起填的 API Key；留空表示不改动已有密钥 */
+  const [apiKey, setApiKey] = useState('');
+  /** 正在编辑哪个已有的 provider（null = 新增） */
+  const [editing, setEditing] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const setRow = (i: number, patch: Partial<ModelRow>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+
+  const providerKey = (pid: string) => state.providers.find((p) => p.id === pid);
+  const reset = () => {
+    setEditing(null);
+    setId(''); setName(''); setBaseUrl(''); setApiType('openai-completions'); setRows([emptyRow()]); setApiKey('');
+  };
+  /** 把已有 provider 载入表单，连同它的模型一起改 */
+  const startEdit = (pid: string) => {
+    const p = customs.find((x) => x.id === pid);
+    if (!p) return;
+    setEditing(p.id);
+    setId(p.id);
+    setName(p.name);
+    setBaseUrl(p.baseUrl);
+    setApiType(p.api);
+    setRows(
+      p.models.map((m) => ({
+        id: m.id,
+        name: m.name,
+        reasoning: m.reasoning,
+        contextWindow: String(m.contextWindow),
+        maxTokens: String(m.maxTokens),
+        input: String(m.cost.input),
+        output: String(m.cost.output),
+        cacheRead: String(m.cost.cacheRead),
+        cacheWrite: String(m.cost.cacheWrite),
+        compat: m.compat ? JSON.stringify(m.compat) : '',
+      })),
+    );
+    setApiKey('');
+    setErr(null);
+  };
 
   const submit = async () => {
     setErr(null);
@@ -213,11 +259,19 @@ function CustomTab() {
           ...(compat ? { compat } : {}),
         };
       });
-      const body: CustomProvider = { id: id.trim(), name: name.trim() || id.trim(), baseUrl: baseUrl.trim(), api: apiType, models };
+      const body: CustomProvider & { apiKey?: string } = {
+        id: id.trim(),
+        name: name.trim() || id.trim(),
+        baseUrl: baseUrl.trim(),
+        api: apiType,
+        models,
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+      };
       await api('POST', '/api/custom-providers', body);
       await actions.reload();
-      setId(''); setName(''); setBaseUrl(''); setRows([emptyRow()]);
-      actions.toast('已添加，请到“密钥”页签为它填写 API Key');
+      const wasEditing = editing !== null;
+      reset();
+      actions.toast(wasEditing ? '已保存' : '已添加');
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
@@ -225,22 +279,35 @@ function CustomTab() {
 
   return (
     <div>
-      <div className="mb-3 text-[12px] text-fg-subtle">用于接入目录里没有的 OpenAI / Anthropic 兼容端点（例如中转站）。单价用来估算费用，请按服务商实际价格填写（美元 / 百万 token）。</div>
+      <div className="mb-3 text-[12px] text-fg-subtle">用于接入目录里没有的 OpenAI / Anthropic 兼容端点（例如中转站）。单价用来估算费用，请按服务商实际价格填写（美元 / 百万 token）。<span className="text-warn">上下文长度必须按模型的真实上限填写（例如 128000）；填得太小会自动压缩几乎无法触发，玩得太大则会在超限时直接报错。</span></div>
       {customs.map((p) => (
         <div key={p.id} className="mb-2 flex items-center gap-3 rounded-lg border border-line px-3 py-2 text-[13px]">
           <div className="min-w-0 flex-1">
             <div className="truncate">{p.name} <span className="text-[11px] text-fg-faint">{p.id}</span></div>
             <div className="truncate text-[11px] text-fg-faint">{p.baseUrl} · {p.api} · {p.models.map((m) => m.id).join(', ')}</div>
+            <div className="truncate text-[11px]">
+              {providerKey(p.id)?.hasKey ? (
+                <span className="font-mono text-ok">{providerKey(p.id)!.keyMask}</span>
+              ) : (
+                <span className="text-warn">未配置密钥</span>
+              )}
+            </div>
           </div>
+          <button className={btnCls} onClick={() => startEdit(p.id)}>编辑</button>
           <button className={btnCls} onClick={() => confirm(`删除 ${p.name}？它的密钥也会一并删除。`) && void api('DELETE', `/api/custom-providers/${p.id}`).then(actions.reload).catch((e) => actions.toast(String(e.message ?? e)))}>
             删除
           </button>
         </div>
       ))}
       <div className="mt-3 rounded-xl border border-line p-3">
-        <div className="mb-1 text-[13px] font-medium">添加自定义 provider</div>
+        <div className="mb-1 flex items-center justify-between">
+          <div className="text-[13px] font-medium">{editing ? `编辑 ${editing}` : '添加自定义 provider'}</div>
+          {editing && <button className="text-[11px] text-fg-subtle underline" onClick={reset}>取消编辑</button>}
+        </div>
         <div className="grid grid-cols-2 gap-x-3">
-          <Field label="id（小写字母、数字、连字符）"><input className={inputCls} value={id} onChange={(e) => setId(e.target.value)} placeholder="my-relay" /></Field>
+          <Field label="id（小写字母、数字、连字符）" hint={editing ? 'id 是标识，创建后不能改；要换 id 请新建一个' : undefined}>
+            <input className={inputCls} value={id} onChange={(e) => setId(e.target.value)} placeholder="my-relay" disabled={editing !== null} />
+          </Field>
           <Field label="显示名称"><input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="我的中转站" /></Field>
           <Field label="baseUrl" hint="OpenAI 协议通常以 /v1 结尾，Anthropic 协议通常不带 /v1"><input className={inputCls} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://example.com/v1" /></Field>
           <Field label="协议">
@@ -250,6 +317,23 @@ function CustomTab() {
               <option value="openai-responses">openai-responses</option>
             </select>
           </Field>
+          <Field
+            label="API Key（和 baseUrl 一起保存）"
+            hint={
+              editing
+                ? '留空 = 不改动已有密钥。填新值会直接替换。'
+                : '可以现在就填，也可以先留空、之后再回来改。'
+            }
+          >
+            <input
+              type="password"
+              autoComplete="off"
+              className={`${inputCls} font-mono`}
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={editing && providerKey(id)?.hasKey ? `已配置 ${providerKey(id)!.keyMask}，留空不改` : 'sk-…'}
+            />
+          </Field>
         </div>
         {rows.map((r, i) => (
           <div key={i} className="mt-2 rounded-lg bg-surface p-2.5">
@@ -257,7 +341,7 @@ function CustomTab() {
               <input className={inputCls} placeholder="模型 id" value={r.id} onChange={(e) => setRow(i, { id: e.target.value })} />
               <input className={inputCls} placeholder="显示名（可空）" value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} />
               <label className="flex items-center gap-2 text-[12px] text-fg-subtle"><input type="checkbox" checked={r.reasoning} onChange={(e) => setRow(i, { reasoning: e.target.checked })} />支持思考</label>
-              <input className={inputCls} placeholder="上下文长度" value={r.contextWindow} onChange={(e) => setRow(i, { contextWindow: e.target.value })} />
+              <input className={inputCls} placeholder="上下文长度（按模型真实上限填）" value={r.contextWindow} onChange={(e) => setRow(i, { contextWindow: e.target.value })} />
               <input className={inputCls} placeholder="最大输出" value={r.maxTokens} onChange={(e) => setRow(i, { maxTokens: e.target.value })} />
               <span />
               <input className={inputCls} placeholder="输入单价 $/M" value={r.input} onChange={(e) => setRow(i, { input: e.target.value })} />
@@ -273,8 +357,126 @@ function CustomTab() {
         ))}
         <button className="mt-2 text-[12px] text-brand underline" onClick={() => setRows((rs) => [...rs, emptyRow()])}>＋ 再加一个模型</button>
         {err && <div className="mt-2 rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
-        <div className="mt-3"><button className={btnCls} onClick={() => void submit()}>添加</button></div>
+        <div className="mt-3"><button className={btnCls} onClick={() => void submit()}>{editing ? '保存修改' : '添加'}</button></div>
       </div>
+    </div>
+  );
+}
+
+/** 项目记忆：每个项目一份，存在 ~/.codingbot/memory，新任务自动带上。 */
+function MemoryTab() {
+  const { state, actions } = useApp();
+  const [items, setItems] = useState<MemoryItem[]>([]);
+  const [cur, setCur] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const load = () => {
+    setLoading(true);
+    api<MemoryItem[]>('GET', '/api/memory')
+      .then((r) => {
+        setItems(r);
+        setLoading(false);
+      })
+      .catch((e) => {
+        setErr(e instanceof Error ? e.message : String(e));
+        setLoading(false);
+      });
+  };
+  useEffect(load, []);
+
+  const open = async (path: string) => {
+    setErr(null);
+    try {
+      const r = await api<{ path: string; text: string }>('GET', `/api/memory?path=${encodeURIComponent(path)}`);
+      setCur(path);
+      setText(r.text);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const save = async () => {
+    if (!cur) return;
+    setSaving(true);
+    setErr(null);
+    try {
+      await api('PUT', '/api/memory', { path: cur, text });
+      actions.toast('记忆已保存，新任务会自动带上');
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <p className="mb-2 text-[12px] text-fg-subtle">
+        每个项目一份记忆，新任务会自动带上。它存在本机 <span className="font-mono">~/.codingbot/memory</span>，不会写进你的仓库。你也可以在任务里让主模型提议“把这条记下来”，确认后才会写入。
+      </p>
+      {err && <div className="mb-2 rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
+      {loading ? (
+        <div className="text-[13px] text-fg-subtle">加载中…</div>
+      ) : items.length === 0 ? (
+        <div className="text-[13px] text-fg-subtle">还没有任何项目记忆。</div>
+      ) : (
+        <div className="flex gap-3">
+          <div className="w-[220px] shrink-0 space-y-1">
+            {items.map((m) => (
+              <button
+                key={m.path}
+                onClick={() => void open(m.path)}
+                className={`block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[12px] hover:bg-hover ${cur === m.path ? 'bg-surface' : ''}`}
+                title={m.path}
+              >
+                {m.path}
+              </button>
+            ))}
+          </div>
+          <div className="min-w-0 flex-1">
+            {cur ? (
+              <>
+                <div className="mb-1 truncate font-mono text-[11px] text-fg-faint" title={cur}>{cur}</div>
+                <textarea
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  rows={14}
+                  className="w-full rounded-lg border border-line bg-app px-3 py-2 font-mono text-[12.5px] leading-relaxed focus:border-brand"
+                  placeholder="这个项目的长期约定、偏好、注意事项…"
+                />
+                <button className={`${btnCls} mt-2`} disabled={saving} onClick={() => void save()}>
+                  {saving ? '保存中…' : '保存'}
+                </button>
+              </>
+            ) : (
+              <div className="text-[13px] text-fg-subtle">在左侧选择一个项目查看或编辑。</div>
+            )}
+          </div>
+        </div>
+      )}
+      {state.projects.length > 0 && (
+        <div className="mt-4 border-t border-line pt-3">
+          <div className="mb-1 text-[12px] text-fg-subtle">从最近项目新建记忆</div>
+          <div className="flex flex-wrap gap-1.5">
+            {state.projects.slice(0, 10).map((p) => (
+              <button
+                key={p.path}
+                className="rounded-full border border-line px-2.5 py-1 text-[11px] hover:bg-hover"
+                onClick={() => {
+                  setCur(p.path);
+                  setText('');
+                }}
+              >
+                ＋ {p.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -297,7 +499,17 @@ export function SettingsDialog() {
           ))}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {!state.settings ? <div className="text-fg-subtle">加载中…</div> : tab === 'models' ? <ModelsTab /> : tab === 'keys' ? <KeysTab /> : <CustomTab />}
+          {!state.settings ? (
+            <div className="text-fg-subtle">加载中…</div>
+          ) : tab === 'models' ? (
+            <ModelsTab />
+          ) : tab === 'keys' ? (
+            <KeysTab />
+          ) : tab === 'custom' ? (
+            <CustomTab />
+          ) : (
+            <MemoryTab />
+          )}
         </div>
       </div>
     </div>

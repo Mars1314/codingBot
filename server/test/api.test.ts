@@ -321,4 +321,71 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
     expect(c3.msgs[0].error).toContain('没有这个任务');
     for (const c of [c1, c2, c3]) c.ws.terminate();
   });
+
+  it('自定义 provider 可以连同 API Key 一起保存，之后能改 baseUrl 且留空不清 key', async () => {
+    const base = {
+      id: 'relay-x',
+      name: '中转站X',
+      baseUrl: 'https://relay.example.invalid/v1',
+      api: 'openai-completions' as const,
+      models: [{ id: 'mx', name: 'MX', reasoning: false, contextWindow: 128000, maxTokens: 8192, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }],
+      apiKey: 'sk-relay-x-abcdefgh',
+    };
+    // 1) 首次创建：baseUrl 和 key 一起提交
+    const r1 = await app.inject({ method: 'POST', url: '/api/custom-providers', payload: base });
+    expect(r1.statusCode).toBe(201);
+    // 列表里能看到这个 provider 且有密钥（只显示掩码）
+    const list1 = JSON.parse((await app.inject({ method: 'GET', url: '/api/providers' })).payload) as Array<{ id: string; hasKey: boolean; keyMask: string | null }>;
+    const px1 = list1.find((x) => x.id === 'relay-x')!;
+    expect(px1.hasKey).toBe(true);
+    expect(px1.keyMask).toBe('sk-…efgh');
+    // 完整 key 不能出现在任何接口响应里
+    expect((await app.inject({ method: 'GET', url: '/api/providers' })).payload).not.toContain('sk-relay-x-abcdefgh');
+
+    // 2) 改 baseUrl，不传 apiKey → key 必须保留
+    const r2 = await app.inject({
+      method: 'POST',
+      url: '/api/custom-providers',
+      payload: { ...base, baseUrl: 'https://relay2.example.invalid/v1', apiKey: undefined },
+    });
+    expect(r2.statusCode).toBe(201);
+    const settings2 = JSON.parse((await app.inject({ method: 'GET', url: '/api/settings' })).payload) as { customProviders: Array<{ id: string; baseUrl: string }> };
+    expect(settings2.customProviders.find((x) => x.id === 'relay-x')!.baseUrl).toBe('https://relay2.example.invalid/v1');
+    const list2 = JSON.parse((await app.inject({ method: 'GET', url: '/api/providers' })).payload) as Array<{ id: string; hasKey: boolean }>;
+    expect(list2.find((x) => x.id === 'relay-x')!.hasKey).toBe(true);
+
+    // 3) 传空字符串 apiKey → 也不清（留空=不改）
+    await app.inject({ method: 'POST', url: '/api/custom-providers', payload: { ...base, apiKey: '   ' } });
+    const list3 = JSON.parse((await app.inject({ method: 'GET', url: '/api/providers' })).payload) as Array<{ id: string; hasKey: boolean }>;
+    expect(list3.find((x) => x.id === 'relay-x')!.hasKey).toBe(true);
+
+    // 4) 传新 key → 替换
+    await app.inject({ method: 'POST', url: '/api/custom-providers', payload: { ...base, apiKey: 'sk-relay-x-NEWKEY99' } });
+    const list4 = JSON.parse((await app.inject({ method: 'GET', url: '/api/providers' })).payload) as Array<{ id: string; keyMask: string | null }>;
+    expect(list4.find((x) => x.id === 'relay-x')!.keyMask).toBe('sk-…EY99');
+    // 旧 key 已经不在响应里
+    expect((await app.inject({ method: 'GET', url: '/api/providers' })).payload).not.toContain('efgh');
+
+    // 5) apiKey 不是字符串 → 400
+    const r5 = await app.inject({ method: 'POST', url: '/api/custom-providers', payload: { ...base, apiKey: 123 } });
+    expect(r5.statusCode).toBe(400);
+    expect(JSON.parse(r5.payload).error).toContain('apiKey');
+  });
+
+  it('自定义 provider 不传 apiKey 时也能创建（之后再补填）', async () => {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/custom-providers',
+      payload: {
+        id: 'relay-y',
+        name: '中转站Y',
+        baseUrl: 'https://relay-y.example.invalid/v1',
+        api: 'openai-completions',
+        models: [{ id: 'my', name: 'MY', reasoning: false, contextWindow: 64000, maxTokens: 4096, cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }],
+      },
+    });
+    expect(r.statusCode).toBe(201);
+    const list = JSON.parse((await app.inject({ method: 'GET', url: '/api/providers' })).payload) as Array<{ id: string; hasKey: boolean }>;
+    expect(list.find((x) => x.id === 'relay-y')!.hasKey).toBe(false);
+  });
 });

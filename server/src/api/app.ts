@@ -223,9 +223,16 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
 
   app.get('/api/custom-providers', async () => svc.settings.customProviders);
   app.post('/api/custom-providers', async (req, reply) => {
-    const cp = validateCustomProvider(asObject(req.body), svc.models.builtinProviderIds());
+    const body = asObject(req.body);
+    const cp = validateCustomProvider(body, svc.models.builtinProviderIds());
+    // 可选的 apiKey：和 baseUrl 一起在同一个表单里保存，省得再去「密钥」页签填一次。
+    // 空字符串或未传 = 不改动已有密钥（编辑时这很重要，否则一保存就把 key 清了）。
+    const rawKey = body.apiKey;
+    if (rawKey !== undefined && rawKey !== null && typeof rawKey !== 'string') throw bad('apiKey 必须是字符串');
+    const apiKey = typeof rawKey === 'string' ? rawKey.trim() : '';
     const others = svc.settings.customProviders.filter((p) => p.id !== cp.id);
     await svc.saveSettings({ ...svc.settings, customProviders: [...others, cp] });
+    if (apiKey !== '') await svc.setKey(cp.id, apiKey);
     return reply.code(201).send(cp);
   });
   app.delete('/api/custom-providers/:id', async (req, reply) => {
