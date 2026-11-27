@@ -9,10 +9,21 @@ function compactionSettings() {
   return Number.isFinite(keep) && keep > 0 ? { enabled: true, keepRecentTokens: keep, reserveTokens: Math.min(4000, keep) } : { enabled: true };
 }
 
-export function makeSettingsManager() {
+/** pi 自带重试的参数。放在这里是为了让测试能把它调小，避免真等。 */
+export interface PiRetryOptions {
+  maxRetries: number;
+  baseDelayMs: number;
+}
+
+export const DEFAULT_PI_RETRY: PiRetryOptions = { maxRetries: 5, baseDelayMs: 2000 };
+
+/** 单次等待上限 60 秒（pi 的字段名是 maxAgentDelayMs，已核对 settings-schema.d.ts） */
+const PI_MAX_DELAY_MS = 60000;
+
+export function makeSettingsManager(piRetry: PiRetryOptions = DEFAULT_PI_RETRY) {
   return SettingsManager.inMemory({
     compaction: compactionSettings(),
-    retry: { enabled: true, maxRetries: 2 },
+    retry: { enabled: true, maxRetries: piRetry.maxRetries, baseDelayMs: piRetry.baseDelayMs, maxAgentDelayMs: PI_MAX_DELAY_MS },
     defaultProjectTrust: 'never',
     cacheWarming: 'off',
   });
@@ -62,4 +73,45 @@ export function lastAssistantError(session: PiSession): string | null {
     if (m.role === 'assistant') return m.stopReason === 'error' ? (m.errorMessage ?? '模型调用失败') : null;
   }
   return null;
+}
+
+/**
+ * 单调不减的「进展计数」：成功的工具结果数 + 正常结束的 assistant 消息数。
+ * 恢复后又往前做了几步，这个数就会变大；用它判断是否要把等待时长重新从 3 秒算起。
+ */
+export function progressMark(session: PiSession): number {
+  const msgs = session.messages as unknown as Array<{ role?: string; stopReason?: string }>;
+  let n = 0;
+  for (const m of msgs) {
+    if (m.role === 'toolResult') n++;
+    else if (m.role === 'assistant' && m.stopReason !== 'error' && m.stopReason !== 'aborted') n++;
+  }
+  return n;
+}
+
+const PREVIEW_CHARS = 300;
+
+/** 把工具结果里的文字拼起来。结果不是 { content: [...] } 形状时返回空串。 */
+function toolResultText(result: unknown): string {
+  const content = (result as { content?: unknown })?.content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((c): c is { type: 'text'; text: string } => {
+      const x = c as { type?: unknown; text?: unknown };
+      return x?.type === 'text' && typeof x.text === 'string';
+    })
+    .map((c) => c.text)
+    .join('\n')
+    .trim();
+}
+
+/**
+ * 工具结果摘要，给界面显示一行用。bash 的结果通常「结论在最后」（报错、退出码），
+ * 所以取末尾；读文件、搜索结果取开头。没有文字（例如图片）就不带。
+ */
+export function toolPreview(toolName: string, result: unknown): string | undefined {
+  const text = toolResultText(result);
+  if (!text) return undefined;
+  if (text.length <= PREVIEW_CHARS) return text;
+  return toolName === 'bash' ? `…${text.slice(-PREVIEW_CHARS)}` : `${text.slice(0, PREVIEW_CHARS)}…`;
 }

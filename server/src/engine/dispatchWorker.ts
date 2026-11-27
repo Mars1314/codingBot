@@ -1,8 +1,10 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import type { UiEvent, WorkerRun } from '../types.js';
-import { assistantText, lastAssistantError } from './pi.js';
+import { assistantText, lastAssistantError, progressMark, toolPreview } from './pi.js';
 import type { PiSession } from './pi.js';
+import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
+import type { RecoveryPolicy } from './resilience.js';
 
 export interface DispatchCtx {
   /** 已派工次数（含已结束的） */
@@ -15,6 +17,8 @@ export interface DispatchCtx {
   addWorkerCost: (usd: number) => void;
   /** 打工会话创建后、结束后分别调用，用于让 TaskRunner 在中止时直接停掉它 */
   onWorkerSession?: (s: PiSession | null) => void;
+  /** 断线自愈参数。测试里设成很小的值，避免真等 */
+  recovery?: { policy?: Partial<RecoveryPolicy>; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number };
 }
 
 const MAX_SUMMARY = 4000;
@@ -72,6 +76,7 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
         ctx.onWorkerSession?.(worker);
 
         let thinkingStarted = 0;
+        const reporter = makeRetryReporter((e) => ctx.onEvent(e), 'worker', run.id, ctx.recovery?.now);
         unsubscribe = worker.subscribe((e) => {
           switch (e.type) {
             case 'message_update': {
@@ -101,25 +106,62 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
               ctx.onEvent({ t: 'tool_start', scope: 'worker', runId: run.id, name: e.toolName, args: e.args });
               break;
             case 'tool_execution_end':
-              ctx.onEvent({ t: 'tool_end', scope: 'worker', runId: run.id, name: e.toolName, isError: !!e.isError });
+              {
+                const preview = toolPreview(e.toolName, e.result);
+                ctx.onEvent({
+                  t: 'tool_end',
+                  scope: 'worker',
+                  runId: run.id,
+                  name: e.toolName,
+                  isError: !!e.isError,
+                  ...(preview ? { preview } : {}),
+                  ...(typeof e.durationMs === 'number' ? { durationMs: e.durationMs } : {}),
+                });
+                break;
+              }
+            case 'auto_retry_start':
+              // pi 自带的第一层重试：转发给界面，让用户看到倒计时
+              reporter.wait({ attempt: e.attempt, delayMs: e.delayMs, attemptMax: e.maxAttempts, errorMessage: e.errorMessage });
+              break;
+            case 'auto_retry_end':
+              // 失败时什么都不发，由 promptWithRecovery 决定后面还要不要再等
+              if (e.success) reporter.recovered({ attempts: e.attempt });
               break;
           }
         });
 
         signal?.addEventListener('abort', onAbort, { once: true });
         if (signal?.aborted) onAbort();
-        await worker.prompt(buildWorkOrder(params));
+        // 断线续做：pi 自带重试用完后，暂时性错误继续按退避等，恢复后在同一个会话里接着做，
+        // 不让主模型重新派一次工（那会白白消耗派工次数，也丢掉打工会话已经做好的上下文）。
+        const firstOrder = buildWorkOrder(params);
+        const outcome = await promptWithRecovery({
+          prompt: () => worker!.prompt(firstOrder),
+          resume: () => worker!.prompt(RESUME_NUDGE),
+          lastError: () => lastAssistantError(worker!),
+          progress: () => progressMark(worker!),
+          signal,
+          policy: ctx.recovery?.policy,
+          ...(ctx.recovery?.sleep ? { sleep: ctx.recovery.sleep } : {}),
+          ...(ctx.recovery?.now ? { now: ctx.recovery.now } : {}),
+          onWait: (i) => reporter.wait({ attempt: i.attempt, delayMs: i.delayMs, errorMessage: i.detail }),
+          onRecovered: (i) => reporter.recovered({ attempts: i.attempts }),
+          onGiveUp: (i) => reporter.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
+        });
 
         if (signal?.aborted) {
           run.status = 'aborted';
           run.summary = '已中止';
           return fail('工单被用户中止');
         }
-        const err = lastAssistantError(worker);
+        const err = outcome.error;
         if (err) {
           run.status = 'error';
           run.summary = err.slice(0, MAX_SUMMARY);
-          return fail(`打工模型调用失败：${err.slice(0, 500)}`);
+          const advice = outcome.cls === 'limited' ? `\n\n${limitedAdvice()}` : '';
+          return fail(
+            `打工模型调用失败（这是模型调用的问题，不是工单本身的问题，可以原样再派一次工单）：${err.slice(0, 500)}${advice}`,
+          );
         }
         const summary = (worker.getLastAssistantText() ?? '').trim().slice(0, MAX_SUMMARY);
         run.status = 'done';
