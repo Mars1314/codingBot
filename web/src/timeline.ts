@@ -1,7 +1,7 @@
-import type { ApprovalDecision, ApprovalInfo, StoredEvent, WorkerRun } from './types';
+import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, StoredEvent, WorkerRun } from './types';
 
 export type TimelineItem =
-  | { kind: 'user'; seq: number; text: string }
+  | { kind: 'user'; seq: number; text: string; attachments?: AttachmentMeta[] }
   | { kind: 'sup'; seq: number; text: string; done: boolean }
   | { kind: 'thinking'; seq: number; text: string; done: boolean; durationMs: number; scope: 'supervisor' }
   | { kind: 'tool'; seq: number; name: string; args: unknown; done: boolean; isError: boolean }
@@ -66,7 +66,7 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
       case 'user':
         openSup = null;
         openThink = null;
-        items.push({ kind: 'user', seq, text: e.text });
+        items.push({ kind: 'user', seq, text: e.text, ...(e.attachments && e.attachments.length > 0 ? { attachments: e.attachments } : {}) });
         break;
       case 'thinking_delta':
         if (e.scope === 'supervisor') {

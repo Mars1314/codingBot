@@ -1,10 +1,89 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../store';
 import { buildTimeline } from '../timeline';
-import type { TimelineItem } from '../timeline';
+import type { RunDetail, TimelineItem } from '../timeline';
+import type { AttachmentMeta } from '../types';
+import { ApprovalCard } from './ApprovalCard';
+import { ChangesPanel } from './ChangesPanel';
 import { Composer } from './Composer';
+import { CopyButton, Markdown } from './Markdown';
 import { STATUS_TEXT, StatusDot, money } from './Sidebar';
+import { ThinkingBlock, ThinkingIndicator } from './Thinking';
 import { WorkerRunCard } from './WorkerRunCard';
+
+/**
+ * 一条用户消息下面的附件。图片显示缩略图（点开大图，Esc 关闭），其它文件显示卡片（点击下载）。
+ * attachments 为空时这里什么都不渲染，和以前完全一样。
+ */
+function MessageAttachments({ attachments }: { attachments: AttachmentMeta[] }) {
+  const { state } = useApp();
+  const taskId = state.currentId;
+  const [zoom, setZoom] = useState<{ url: string; name: string } | null>(null);
+
+  useEffect(() => {
+    if (!zoom) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoom(null);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [zoom]);
+
+  if (attachments.length === 0) return null;
+  const url = (id: string) => `/api/tasks/${taskId}/attachments/${id}`;
+
+  return (
+    <>
+      <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
+        {attachments.map((a) =>
+          a.kind === 'image' ? (
+            <button
+              key={a.id}
+              type="button"
+              onClick={() => setZoom({ url: url(a.id), name: a.name })}
+              title={`${a.name}（点击放大）`}
+              className="h-[76px] w-[76px] overflow-hidden rounded-lg border border-line"
+            >
+              <img src={url(a.id)} alt={a.name} className="h-full w-full object-cover" />
+            </button>
+          ) : (
+            <a
+              key={a.id}
+              href={url(a.id)}
+              download={a.name}
+              title={`下载 ${a.name}`}
+              className="flex max-w-[200px] items-center gap-2 rounded-lg border border-line bg-surface px-2 py-1.5 text-[12px] hover:bg-hover"
+            >
+              <span className="text-[15px]">📄</span>
+              <span className="min-w-0">
+                <span className="block truncate">{a.name}</span>
+                <span className="block text-[10px] text-fg-faint">{Math.max(1, Math.round(a.size / 1024))} KB</span>
+              </span>
+            </a>
+          ),
+        )}
+      </div>
+      {zoom && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-8"
+          onClick={() => setZoom(null)}
+          role="dialog"
+          aria-label="图片预览"
+        >
+          <img src={zoom.url} alt={zoom.name} className="max-h-full max-w-full rounded-lg" />
+          <button
+            type="button"
+            aria-label="关闭预览"
+            onClick={() => setZoom(null)}
+            className="absolute right-6 top-5 rounded-lg bg-white/15 px-3 py-1.5 text-[12px] text-white hover:bg-white/25"
+          >
+            关闭（Esc）
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
 
 function CheckCard({ it }: { it: Extract<TimelineItem, { kind: 'check' }> }) {
   const [open, setOpen] = useState(false);
@@ -17,10 +96,16 @@ function CheckCard({ it }: { it: Extract<TimelineItem, { kind: 'check' }> }) {
         <span className="flex-1 text-[11px] text-fg-faint">{(it.durationMs / 1000).toFixed(1)}s</span>
         <span className="text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
       </button>
-      {open && <pre className="md-pre max-h-[260px] overflow-auto border-t border-line px-3 py-2 font-mono text-[12px]">{it.output || '（无输出）'}</pre>}
+      <div className={`collapse ${open ? 'open' : ''}`}>
+        <div className="collapse-inner">
+          <pre className="md-pre max-h-[260px] overflow-auto border-t border-line px-3 py-2 font-mono text-[12px]">{it.output || '（无输出）'}</pre>
+        </div>
+      </div>
     </div>
   );
 }
+
+const TOOL_LABEL: Record<string, string> = { read: '读取', grep: '搜索', find: '查找', ls: '列目录', edit: '修改', write: '写入', bash: '运行命令' };
 
 function briefArgs(args: unknown): string {
   if (!args || typeof args !== 'object') return '';
@@ -30,6 +115,73 @@ function briefArgs(args: unknown): string {
   return s.length > 90 ? `${s.slice(0, 90)}…` : s;
 }
 
+/** 工具调用默认收成一行摘要，可展开看每一步。 */
+function ToolSummary({ tools }: { tools: Array<{ name: string; args: unknown; done: boolean; isError: boolean }> }) {
+  const [open, setOpen] = useState(false);
+  const counts = new Map<string, number>();
+  for (const t of tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
+  const summary = [...counts.entries()].map(([n, c]) => `${TOOL_LABEL[n] ?? n} ${c} 个`).join('，');
+  return (
+    <div className="my-0.5 pl-9 font-mono text-[12px] text-fg-subtle">
+      <button onClick={() => setOpen((v) => !v)} className="flex items-center gap-1 rounded px-1 hover:bg-hover">
+        <span className="text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
+        <span>{summary || '工具调用'}</span>
+        {tools.some((t) => t.isError) && <span className="text-err">· 有失败</span>}
+      </button>
+      <div className={`collapse ${open ? 'open' : ''}`}>
+        <div className="collapse-inner">
+          {tools.map((t, i) => (
+            <div key={i} className="flex items-center gap-2 py-0.5">
+              <span className={t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}>{t.isError ? '✗' : t.done ? '✓' : '…'}</span>
+              <span className="text-fg">{TOOL_LABEL[t.name] ?? t.name}</span>
+              <span className="truncate">{briefArgs(t.args)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RunBlock({ d }: { d: RunDetail }) {
+  return (
+    <div className="anim-msg">
+      {!d.thinkingDone && d.thinking && <ThinkingIndicator label="打工模型正在思考" />}
+      {d.thinkingDone && d.thinking && <ThinkingBlock text={d.thinking} done durationMs={d.thinkingMs} />}
+      <WorkerRunCard d={d} />
+    </div>
+  );
+}
+
+function CompactionNote({ it }: { it: Extract<TimelineItem, { kind: 'compaction' }> }) {
+  if (!it.done) return <div className="anim-fade my-2 text-[12px] text-brand">正在压缩上下文…</div>;
+  if (it.ok === false) return <div className="my-2 text-[12px] text-err">压缩上下文失败：{it.error ?? '未知错误'}</div>;
+  const why = it.reason === 'manual' ? '手动' : it.reason === 'threshold' ? '接近上限自动' : '超出上限';
+  return <div className="anim-fade my-2 text-[12px] text-fg-faint">上下文已压缩（{why}）</div>;
+}
+
+function MemoryCard({ it }: { it: Extract<TimelineItem, { kind: 'memory' }> }) {
+  const { state, actions } = useApp();
+  return (
+    <div className="anim-pop my-2 rounded-xl border border-brand/40 bg-brand/5 px-3 py-2">
+      <div className="mb-1 text-[11px] text-brand">想记住这条</div>
+      <div className="md-pre text-[13px]">{it.text}</div>
+      {it.accepted === null ? (
+        <div className="mt-2 flex gap-2">
+          <button className="rounded-lg bg-fg px-3 py-1 text-[12px] font-medium text-app" onClick={() => void actions.resolveMemory(state.currentId, it.id, true)}>
+            记住
+          </button>
+          <button className="rounded-lg border border-line-strong px-3 py-1 text-[12px] hover:bg-hover" onClick={() => void actions.resolveMemory(state.currentId, it.id, false)}>
+            不用了
+          </button>
+        </div>
+      ) : (
+        <div className={`mt-1 text-[12px] ${it.accepted ? 'text-ok' : 'text-fg-faint'}`}>{it.accepted ? '已写入项目记忆' : '已忽略'}</div>
+      )}
+    </div>
+  );
+}
+
 export function TaskView() {
   const { state, actions } = useApp();
   const task = state.tasks.find((t) => t.id === state.currentId);
@@ -37,6 +189,8 @@ export function TaskView() {
   const { items, runs } = useMemo(() => buildTimeline(events ?? []), [events]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
+  const [showChanges, setShowChanges] = useState(false);
 
   useEffect(() => {
     const el = scroller.current;
@@ -44,11 +198,13 @@ export function TaskView() {
   }, [events]);
 
   if (!task) return <div className="flex flex-1 items-center justify-center text-fg-subtle">加载中…</div>;
-  const active = task.status === 'running' || task.status === 'queued';
+  const active = task.status === 'running' || task.status === 'queued' || task.status === 'waiting';
+  const ctx = state.context[task.id] ?? null;
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <header className="flex items-center gap-3 border-b border-line px-5 py-3">
+      <div className="drag titlebar-spacer" />
+      <header className="flex items-center gap-3 border-b border-line px-5 py-2.5">
         <StatusDot status={task.status} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-[14px] font-medium">{task.title}</div>
@@ -62,78 +218,129 @@ export function TaskView() {
           </div>
           <div className="text-[11px] text-fg-faint">合计 {money(task.cost.supervisor + task.cost.worker)}</div>
         </div>
+        <button onClick={() => setShowChanges(true)} className="rounded-lg border border-line-strong px-2.5 py-1.5 text-[12px] hover:bg-hover">
+          改动
+        </button>
+        {task.isolation === 'worktree' && !task.mergedAt && (
+          <button
+            onClick={() => {
+              if (confirm(`把任务分支合并到原项目的当前分支？\n要求原项目目录没有未提交改动；冲突会自动回滚。`)) void actions.merge();
+            }}
+            className="rounded-lg border border-line-strong px-2.5 py-1.5 text-[12px] hover:bg-hover"
+          >
+            合并
+          </button>
+        )}
+        {task.mergedAt && <span className="text-[11px] text-ok">已合并</span>}
+        <button onClick={() => void actions.openInExplorer(task.workDir)} className="rounded-lg px-2 py-1.5 text-[12px] text-fg-subtle hover:bg-hover" title="在资源管理器中打开任务目录">
+          打开目录
+        </button>
         {active && (
           <button onClick={() => void actions.abort()} className="rounded-lg border border-line-strong px-3 py-1.5 text-[12px] hover:bg-hover">
             中止
           </button>
         )}
-        {!active && (
-          <button
-            onClick={() => {
-              const wt = task.isolation === 'worktree' && confirm('同时删除这个任务的 worktree 目录吗？（分支会保留）');
-              if (confirm('确定删除这个任务的记录吗？')) void actions.removeTask(task.id, wt);
-            }}
-            className="rounded-lg px-2 py-1.5 text-[12px] text-fg-subtle hover:bg-hover"
-          >
-            删除
-          </button>
-        )}
       </header>
 
-      <div
-        ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
-        className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
-      >
-        <div className="mx-auto max-w-[760px]">
-          {items.map((it) => {
-            switch (it.kind) {
-              case 'user':
-                return (
-                  <div key={it.seq} className="my-3 flex justify-end">
-                    <div className="md-pre max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2">{it.text}</div>
-                  </div>
-                );
-              case 'sup':
-                return (
-                  <div key={it.seq} className="my-3 flex gap-2">
-                    <span className="mt-0.5 h-5 shrink-0 rounded bg-surface px-1.5 text-[11px] leading-5">主</span>
-                    <div className="md-pre min-w-0 flex-1 leading-relaxed">
-                      {it.text}
-                      {!it.done && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-subtle align-middle" />}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scroller}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            stick.current = near;
+            setAtBottom(near);
+          }}
+          className="h-full overflow-y-auto px-5 py-4"
+        >
+          <div className="mx-auto max-w-[760px]">
+            {items.map((it) => {
+              switch (it.kind) {
+                case 'user':
+                  return (
+                    <div key={it.seq} className="anim-msg my-3 flex flex-col items-end gap-1.5">
+                      <div className="md-pre max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2">{it.text}</div>
+                      {it.attachments && it.attachments.length > 0 && <MessageAttachments attachments={it.attachments} />}
                     </div>
-                  </div>
-                );
-              case 'tool':
-                return (
-                  <div key={it.seq} className="my-0.5 pl-9 font-mono text-[12px] text-fg-subtle">
-                    <span className={it.isError ? 'text-err' : it.done ? 'text-ok' : 'text-brand'}>{it.isError ? '✗' : it.done ? '✓' : '…'}</span> {it.name} {briefArgs(it.args)}
-                  </div>
-                );
-              case 'run':
-                return runs[it.runId] ? <WorkerRunCard key={it.seq} d={runs[it.runId]} /> : null;
-              case 'check':
-                return <CheckCard key={it.seq} it={it} />;
-              case 'error':
-                return (
-                  <div key={it.seq} className="my-3 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[13px] text-err">
-                    {it.message}
-                  </div>
-                );
-            }
-          })}
-          {task.status === 'queued' && <div className="my-3 text-[12px] text-warn">已达到并发上限，排队等待中…</div>}
+                  );
+                case 'sup':
+                  return (
+                    <div key={it.seq} className="anim-msg my-3 flex gap-2">
+                      <span className="mt-0.5 h-5 shrink-0 rounded bg-surface px-1.5 text-[11px] leading-5">主</span>
+                      <div className="min-w-0 flex-1">
+                        <Markdown text={it.text} />
+                        {!it.done && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-subtle align-middle" />}
+                        {it.done && it.text.trim() && (
+                          <div className="mt-0.5 opacity-0 transition-opacity hover:opacity-100">
+                            <CopyButton text={it.text} />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                case 'thinking':
+                  return <div key={it.seq} className="pl-9"><ThinkingBlock text={it.text} done={it.done} durationMs={it.durationMs} /></div>;
+                case 'tool':
+                  return (
+                    <div key={it.seq} className="my-0.5 pl-9 font-mono text-[12px] text-fg-subtle">
+                      <span className={it.isError ? 'text-err' : it.done ? 'text-ok' : 'text-brand'}>{it.isError ? '✗' : it.done ? '✓' : '…'}</span> {TOOL_LABEL[it.name] ?? it.name} {briefArgs(it.args)}
+                    </div>
+                  );
+                case 'run':
+                  return runs[it.runId] ? <RunBlock key={it.seq} d={runs[it.runId]} /> : null;
+                case 'approval':
+                  return (
+                    <ApprovalCard
+                      key={it.seq}
+                      approval={it.approval}
+                      decision={it.decision}
+                      feedback={it.feedback}
+                      onResolve={(decision, feedback) => void actions.resolveApproval(task.id, it.approval.id, decision, feedback)}
+                    />
+                  );
+                case 'compaction':
+                  return <CompactionNote key={it.seq} it={it} />;
+                case 'memory':
+                  return <MemoryCard key={it.seq} it={it} />;
+                case 'merged':
+                  return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">已合并到 {it.into}（{it.commit.slice(0, 7)}）</div>;
+                case 'check':
+                  return <CheckCard key={it.seq} it={it} />;
+                case 'error':
+                  return (
+                    <div key={it.seq} className="anim-pop my-3 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[13px] text-err">
+                      {it.message}
+                    </div>
+                  );
+              }
+            })}
+            {task.status === 'queued' && <div className="my-3 text-[12px] text-warn">已达到并发上限，排队等待中…</div>}
+            {task.status === 'waiting' && <div className="my-3 text-[12px] text-warn">等待你批准某个操作…</div>}
+            {task.status === 'running' && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label="主模型正在思考" /></div>}
+          </div>
         </div>
+        {!atBottom && (
+          <button
+            onClick={() => {
+              stick.current = true;
+              setAtBottom(true);
+              const el = scroller.current;
+              if (el) el.scrollTop = el.scrollHeight;
+            }}
+            className="anim-fade absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-line-strong bg-card px-3 py-1 text-[12px] shadow-lg hover:bg-hover"
+          >
+            ↓ 回到最新
+          </button>
+        )}
       </div>
 
-      <div className="px-5 pb-4">
+      <div className="px-5 pb-3">
         <div className="mx-auto max-w-[760px]">
           <Composer mode="task" />
         </div>
       </div>
+      {showChanges && <ChangesPanel taskId={task.id} onClose={() => setShowChanges(false)} />}
+      {ctx && <span className="hidden">{ctx.contextWindow}</span>}
     </div>
   );
 }
