@@ -252,6 +252,51 @@ const AUDIT_SCRIPT = String.raw`(() => {
     }
   }
   let occluded = 0;
+  // 3.8) 疑似悬空 / 陷进地面：画面里有一条横向的「地面线」，圆形部件的底边却没贴着它
+  //      只对「横线 + 空心圆」这种最常见的构图有效，所以文案写「疑似」，让模型对图核对
+  let floating = 0;
+  for (const svg of document.querySelectorAll('svg')) {
+    const grounds = [];
+    for (const l of svg.querySelectorAll('line')) {
+      if (l.getAttribute('transform')) continue;
+      const x1 = Number(l.getAttribute('x1'));
+      const y1 = Number(l.getAttribute('y1'));
+      const x2 = Number(l.getAttribute('x2'));
+      const y2 = Number(l.getAttribute('y2'));
+      if (![x1, y1, x2, y2].every((n) => Number.isFinite(n))) continue;
+      if (Math.abs(y1 - y2) > 1.5) continue; // 不是横线
+      const box = svg.getBBox ? svg.getBBox() : null;
+      const span = Math.abs(x2 - x1);
+      if (box && span < box.width * 0.5) continue; // 太短，不像地面线
+      grounds.push({ y: (y1 + y2) / 2, left: Math.min(x1, x2), right: Math.max(x1, x2) });
+    }
+    if (!grounds.length) continue;
+    for (const c of svg.querySelectorAll('circle')) {
+      if (c.getAttribute('transform')) continue;
+      const cs = getComputedStyle(c);
+      if (!(cs.fill === 'none' || Number(cs.fillOpacity) === 0)) continue;
+      const radius = Number(c.getAttribute('r'));
+      const cx = Number(c.getAttribute('cx'));
+      const cy = Number(c.getAttribute('cy'));
+      if (![radius, cx, cy].every((n) => Number.isFinite(n)) || radius < 5) continue;
+      for (const g of grounds) {
+        if (cx < g.left || cx > g.right) continue; // 这个圆不在这条线上
+        const gap = g.y - (cy + radius);
+        if (gap > 0.75 && gap <= 12) {
+          floating += 1;
+          if (floating <= 2) {
+            issues.push({ kind: 'floating', selector: sel(c), detail: '部件底部离下面那条横线还有 ' + Math.round(gap) + 'px（疑似悬空，不符合物理）' });
+          }
+        } else if (gap < -2 && gap > -radius) {
+          // 只算「陷进去一点」；线从圆心穿过属于穿模，交给 penetrates 报，不重复报
+          floating += 1;
+          if (floating <= 2) {
+            issues.push({ kind: 'sunken', selector: sel(c), detail: '部件底部穿过了下面那条横线 ' + Math.round(-gap) + 'px（疑似陷进地面）' });
+          }
+        }
+      }
+    }
+  }
   for (const el of clickables) {
     const r = el.getBoundingClientRect();
     if (r.width < 8 || r.height < 8) continue;
