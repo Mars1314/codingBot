@@ -81,7 +81,7 @@ export function createPageAuditTool(ctx: PageAuditCtx) {
     label: '质量审查',
     description:
       '打开一个网址做结构化的界面质量审查：量每个元素的真实位置和尺寸，检查横向溢出、超出视口、点击区过小、点击区重叠、空页面、图片加载失败、控制台报错。返回 PASS/FAIL 和问题清单。审查界面工单必须用它，不能只信打工的汇报。' +
-      '\n还会抓「细看才看得出来」的结构毛病：clipped（被父级裁掉一块，典型就是缺胳膊少腿）、degenerate-shape（图形尺寸为 0 或属性里带 NaN，等于没画出来 / 画畸形了）、occluded（可点元素被别的元素盖住）、text-clipped（文字被容器切掉）、penetrates（线条从别的图形内部穿过去，典型就是穿模）、floating / sunken（部件底部没贴住下面那条地面线，悬空或陷进去）。penetrates / floating / sunken 都只是疑似：轮辐、装饰线这类正常画法也会命中，要对着截图确认。图形、插画、动画类界面必须用它，并且换个更窄的宽度再跑一次。',
+      '\n还会抓「细看才看得出来」的结构毛病：clipped（被父级裁掉一块，典型就是缺胳膊少腿）、degenerate-shape（图形尺寸为 0 或属性里带 NaN，等于没画出来 / 画畸形了）、occluded（可点元素被别的元素盖住）、text-clipped（文字被容器切掉）、penetrates（线条从别的图形内部穿过去，典型就是穿模）、floating / sunken（部件底部没贴住下面那条地面线，悬空或陷进去）、asymmetric（并排的一对圆一大一小或一高一低）。penetrates / floating / sunken / asymmetric 都只是疑似：轮辐、装饰线这类正常画法也会命中，要对着截图确认。图形、插画、动画类界面必须用它，并且换个更窄的宽度再跑一次。',
     parameters: Type.Object({
       url: Type.String({ description: '要审查的网址，必须是 http:// 或 https://，例如 http://127.0.0.1:5173/' }),
       width: Type.Optional(Type.Number({ description: '视口宽度，默认 1280。窄屏适配要另跑一次 1280×720' })),

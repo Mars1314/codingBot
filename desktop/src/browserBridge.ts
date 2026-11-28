@@ -297,6 +297,39 @@ const AUDIT_SCRIPT = String.raw`(() => {
       }
     }
   }
+  // 3.9) 左右不对称：并排的一对圆（轮子、眼睛、耳朵）半径或高度对不上
+  let asymmetric = 0;
+  for (const svg of document.querySelectorAll('svg')) {
+    const circles = Array.from(svg.querySelectorAll('circle'))
+      .filter((c) => !c.getAttribute('transform'))
+      .map((c) => ({ el: c, r: Number(c.getAttribute('r')), cx: Number(c.getAttribute('cx')), cy: Number(c.getAttribute('cy')) }))
+      .filter((c) => [c.r, c.cx, c.cy].every((n) => Number.isFinite(n)) && c.r > 4);
+    for (let i = 0; i < circles.length; i += 1) {
+      for (let j = i + 1; j < circles.length; j += 1) {
+        const a = circles[i];
+        const b = circles[j];
+        const dx = Math.abs(a.cx - b.cx);
+        const dy = Math.abs(a.cy - b.cy);
+        const rMin = Math.min(a.r, b.r);
+        const rMax = Math.max(a.r, b.r);
+        // 只认「并排的一对」：水平分开 1.5 个半径以上，垂直基本同高
+        if (dx < rMin * 1.5) continue;
+        if (dy > Math.max(4, rMin * 0.35)) continue;
+        const radiusGap = rMax - rMin;
+        if (radiusGap > 1.5) {
+          asymmetric += 1;
+          if (asymmetric <= 2) {
+            issues.push({ kind: 'asymmetric', selector: sel(b.el), detail: '并排的两个圆半径不一致（' + Math.round(rMin) + ' vs ' + Math.round(rMax) + '），看着一大一小' });
+          }
+        } else if (dy > 2) {
+          asymmetric += 1;
+          if (asymmetric <= 2) {
+            issues.push({ kind: 'asymmetric', selector: sel(b.el), detail: '并排的两个圆没对齐（差 ' + Math.round(dy) + 'px），看着一高一低' });
+          }
+        }
+      }
+    }
+  }
   for (const el of clickables) {
     const r = el.getBoundingClientRect();
     if (r.width < 8 || r.height < 8) continue;
