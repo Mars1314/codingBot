@@ -32,7 +32,9 @@ describe('思考块跟随最新内容', () => {
     }
   });
 
-  it('用户自己往上翻的时候不抢滚动位置', () => {
+  // 这条是用户报过的真实问题：中途顺手滑一下滚轮，思考就永远停在上方不再跟。
+  // 现在的契约是「只要还在流，就一直跟到底」，滑上去也一样要回到最新内容。
+  it('流式中用户往上翻过，新内容照样跟到底', () => {
     const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
     const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 800 });
@@ -43,7 +45,26 @@ describe('思考块跟随最新内容', () => {
       box.scrollTop = 0;
       fireEvent.scroll(box);
       rerender(<ThinkingBlock text={'第一段\n第二段'} done={false} durationMs={0} />);
-      expect(box.scrollTop).toBe(0);
+      expect(box.scrollTop).toBe(800);
+    } finally {
+      if (scrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeight);
+      if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight);
+    }
+  });
+
+  it('思考结束后不再抢滚动，用户可以安心回看', () => {
+    const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 800 });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 200 });
+    try {
+      // 流式中先跟到底，然后上翻，再收到「思考结束」——结束后不许再把用户拽回去
+      const { container, rerender } = render(<ThinkingBlock text={'写到一半'} done={false} durationMs={0} />);
+      const box = container.querySelector('.overflow-auto') as HTMLDivElement;
+      expect(box.scrollTop).toBe(800);
+      box.scrollTop = 300;
+      rerender(<ThinkingBlock text={'写完了'} done durationMs={1200} />);
+      expect(box.scrollTop).toBe(300);
     } finally {
       if (scrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeight);
       if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight);

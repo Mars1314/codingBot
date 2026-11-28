@@ -93,7 +93,7 @@ async function assertImagesSupported(
   }
   if (!hasImage) return;
   if (!svc.models.modelAcceptsImages(supervisor)) {
-    throw bad('当前主模型没有勾选「支持看图」，不能发送图片。请换一个能看图的模型，或在设置里勾选。');
+    throw bad('当前班头没有勾选「支持看图」，不能发送图片。请换一个能看图的模型，或在设置里勾选。');
   }
 }
 
@@ -309,11 +309,11 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const body = asObject(req.body);
     const prompt = reqString(body.prompt, '需求', 20000);
     const projectPath = reqString(body.projectPath, '项目路径', 1000);
-    const supervisor = body.supervisor !== undefined && body.supervisor !== null ? validateModelRefStrict(body.supervisor, '主模型') : svc.settings.supervisor;
-    const worker = body.worker !== undefined && body.worker !== null ? validateModelRefStrict(body.worker, '打工模型') : svc.settings.worker;
+    const supervisor = body.supervisor !== undefined && body.supervisor !== null ? validateModelRefStrict(body.supervisor, '班头') : svc.settings.supervisor;
+    const worker = body.worker !== undefined && body.worker !== null ? validateModelRefStrict(body.worker, '工人') : svc.settings.worker;
     const permissionMode = body.permissionMode !== undefined ? validatePermissionMode(body.permissionMode) : svc.settings.permissionMode;
-    if (!supervisor) throw bad('请先选择主模型');
-    if (!worker) throw bad('请先选择打工模型');
+    if (!supervisor) throw bad('请先选择班头');
+    if (!worker) throw bad('请先选择工人');
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
     // 有图片但主模型看不了：必须在这里拒绝，不能悄悄丢掉图片，也不能先留下任务
     await assertImagesSupported(svc, supervisor, attachmentIds);
@@ -460,8 +460,8 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
     const patch: Parameters<typeof r.setModels>[0] = {};
-    if (body.supervisor !== undefined) patch.supervisor = validateModelRefStrict(body.supervisor, '主模型');
-    if (body.worker !== undefined) patch.worker = validateModelRefStrict(body.worker, '打工模型');
+    if (body.supervisor !== undefined) patch.supervisor = validateModelRefStrict(body.supervisor, '班头');
+    if (body.worker !== undefined) patch.worker = validateModelRefStrict(body.worker, '工人');
     try {
       await r.setModels(patch);
     } catch (e) {

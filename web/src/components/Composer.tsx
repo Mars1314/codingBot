@@ -28,7 +28,7 @@ function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCo
       <div className="w-full max-w-[440px] rounded-2xl border border-line-strong bg-card p-5 shadow-2xl" role="dialog" aria-label="完全访问确认">
         <div className="mb-2 text-[15px] font-medium">开启完全访问？</div>
         <div className="mb-3 space-y-1.5 text-[13px] leading-relaxed text-fg-subtle">
-          <p>打工模型将可以不经批准地修改文件、执行任意命令。</p>
+          <p>工人将可以不经批准地修改文件、执行任意命令。</p>
           <p>命令以你当前的 Windows 用户权限运行；git worktree 不是沙箱，不能阻止误删或对外发请求。</p>
           <p>建议只在隔离环境或你完全信任的任务里使用。</p>
         </div>
@@ -60,7 +60,7 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title="打工模型的权限模式"
+        title="工人的权限模式"
         className={`flex min-h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
       >
         {value === 'full' ? '⚠ ' : ''}
@@ -217,12 +217,12 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
     const prompt = text.trim();
     if (!prompt || busy) return;
     if (uploading) return actions.toast('还有附件在上传，稍等一下');
-    if (hasBlockedImage) return actions.toast('当前主模型没有勾选「支持看图」，不能发送图片。请换一个能看图的模型，或在设置里勾选。');
+    if (hasBlockedImage) return actions.toast('当前班头没有勾选「支持看图」，不能发送图片。请换一个能看图的模型，或在设置里勾选。');
     setBusy(true);
     try {
       if (mode === 'home') {
         if (!project.trim()) return actions.toast('请先选择或填写项目路径');
-        if (!sup || !wrk) return actions.toast('请先选择主模型和打工模型');
+        if (!sup || !wrk) return actions.toast('请先选择班头和工人');
         await actions.createTask({
           prompt,
           projectPath: project.trim(),
@@ -337,7 +337,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
             : waiting
               ? '任务在等你批准；也可以补充一句'
               : running
-                ? '插话：会在主模型完成当前步骤后送达'
+                ? '插话：会在班头完成当前步骤后送达'
                 : queued
                   ? '任务排队中，暂时不能发送'
                   : '继续对话，Enter 发送'
@@ -375,7 +375,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
             {/* 这行字太长会把右边的按钮挤掉：窄屏只留 ⚠，完整说明放 hover */}
             <span
               className="shrink-0 px-1 text-[11px] text-warn"
-              title="打工模型执行的命令以当前用户权限运行，git worktree 不是沙箱"
+              title="工人执行的命令以当前用户权限运行，git worktree 不是沙箱"
             >
               ⚠<span className="hidden xl:inline"> 以当前用户权限运行</span>
             </span>
@@ -386,8 +386,8 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
               <ContextRing usage={ctx} busy={running} onCompact={() => void actions.compact()} />
             </span>
           )}
-          <ModelPicker label="主" hint="主模型：拆解、派工、审查" value={supValue} models={state.models} onChange={onSup} onNeedKey={() => actions.openSettings(true)} />
-          <ModelPicker label="工" hint="打工模型：执行具体编码" value={wrkValue} models={state.models} onChange={onWrk} onNeedKey={() => actions.openSettings(true)} />
+          <ModelPicker label="班" hint="班头：拆解、派工、审查" value={supValue} models={state.models} onChange={onSup} onNeedKey={() => actions.openSettings(true)} />
+          <ModelPicker label="工" hint="工人：执行具体编码" value={wrkValue} models={state.models} onChange={onWrk} onNeedKey={() => actions.openSettings(true)} />
           {mode === 'task' && (running || waiting) && (
             <button
               type="button"

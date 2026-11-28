@@ -1,5 +1,6 @@
 appId: com.codingbot.desktop
-productName: codingBot
+productName: 码班
+executableName: maban
 electronVersion: 45.5.0
 electronDist: ../../node_modules/electron/dist
 npmRebuild: false
@@ -15,9 +16,9 @@ win:
   target:
     - target: nsis
       arch: x64
-  signAndEditExecutable: false
+  signAndEditExecutable: true
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   perMachine: false
-  artifactName: codingBot-Setup-${version}.exe
+  artifactName: Maban-Setup-${version}.exe

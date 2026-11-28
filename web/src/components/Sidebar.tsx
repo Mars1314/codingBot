@@ -228,8 +228,8 @@ export function Sidebar() {
       <div className="drag titlebar-spacer" />
       <div className="px-3 pb-2">
         <div className="mb-2 flex items-center gap-2 px-1.5 text-[15px] font-semibold">
-          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-fg text-[13px] text-app">C</span>
-          codingBot
+          <img src="/icon.png" alt="" className="h-6 w-6 shrink-0 rounded-[6px]" />
+          码班
         </div>
         <button onClick={() => void actions.select('new')} className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] hover:bg-hover ${state.currentId === 'new' ? 'bg-surface' : ''}`}>
           <span>＋</span>

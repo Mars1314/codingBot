@@ -301,7 +301,7 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     await registerFaux(env, 'faux-wrk2', 'w2');
     await expect(
       env.manager.create({ prompt: 'x', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('deepseek', 'deepseek-flash') }),
-    ).rejects.toThrow(/打工模型：deepseek 还没有配置密钥/);
+    ).rejects.toThrow(/工人：deepseek 还没有配置密钥/);
     expect(env.manager.list()).toHaveLength(0);
     expect(await env.store.list()).toHaveLength(0);
 

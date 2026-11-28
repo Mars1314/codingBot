@@ -125,8 +125,8 @@ const mount = () =>
     </AppProvider>,
   );
 const calledWith = (method: string, url: string) => calls.filter((c) => c.method === method && c.url.split('?')[0] === url);
-const supBtn = () => screen.getByTitle('主模型：拆解、派工、审查');
-const wrkBtn = () => screen.getByTitle('打工模型：执行具体编码');
+const supBtn = () => screen.getByTitle('班头：拆解、派工、审查');
+const wrkBtn = () => screen.getByTitle('工人：执行具体编码');
 
 describe('首页与输入框', () => {
   it('默认带出设置里的主、工模型，并有两个独立的选择器（R2.1、R2.2）', async () => {
@@ -134,7 +134,7 @@ describe('首页与输入框', () => {
     await screen.findByText(/今天辛苦啦|今天也加油|继续干活|注意休息/);
     await waitFor(() => expect(supBtn().textContent).toContain('Big'));
     expect(wrkBtn().textContent).toContain('Cheap');
-    expect(supBtn().textContent).toContain('主');
+    expect(supBtn().textContent).toContain('班');
     expect(wrkBtn().textContent).toContain('工');
   });
 

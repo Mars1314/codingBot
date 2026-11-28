@@ -153,7 +153,7 @@ function ToolSummary({ tools }: { tools: Array<{ name: string; args: unknown; do
 function RunBlock({ d }: { d: RunDetail }) {
   return (
     <div className="anim-msg">
-      {!d.thinkingDone && d.thinking && <ThinkingIndicator label="打工模型正在思考" />}
+      {!d.thinkingDone && d.thinking && <ThinkingIndicator label="工人正在思考" />}
       {d.thinkingDone && d.thinking && <ThinkingBlock text={d.thinking} done durationMs={d.thinkingMs} />}
       <WorkerRunCard d={d} />
     </div>
@@ -422,7 +422,7 @@ export function TaskView() {
             })}
             {task.status === 'queued' && <div className="my-3 text-[12px] text-warn">已达到并发上限，排队等待中…</div>}
             {task.status === 'waiting' && <div className="my-3 text-[12px] text-warn">等待你批准某个操作…</div>}
-            {task.status === 'running' && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label="主模型正在思考" /></div>}
+            {task.status === 'running' && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label="班头正在思考" /></div>}
           </div>
         </div>
         {!atBottom && (

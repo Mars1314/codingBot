@@ -130,7 +130,7 @@ export function AttachmentStrip({
                   <div className="h-full bg-brand transition-all" style={{ width: `${it.progress}%` }} />
                 </div>
               )}
-              {blocked && <div className="px-1.5 pb-1 text-[10px] text-err">当前主模型不支持看图</div>}
+              {blocked && <div className="px-1.5 pb-1 text-[10px] text-err">当前班头不支持看图</div>}
               <div className="absolute right-0.5 top-0.5 flex gap-0.5">
                 {it.status === 'error' && (
                   <button

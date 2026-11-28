@@ -19,7 +19,7 @@ export function pickLevel(m: ModelInfo, prev: string | undefined, role: 'supervi
 const MAX_RENDER = 80;
 
 export function ModelPicker(props: {
-  label: '主' | '工';
+  label: '班' | '工';
   hint: string;
   value: ModelRef | null;
   models: ModelInfo[];

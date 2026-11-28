@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { RunDetail, WorkerTool } from '../timeline';
 import { humanSecs, phaseText, runPhase, toolDuration, toolSummary } from '../runPhase';
+import { useFollowBottom } from '../useFollowBottom';
 import { ThinkingBlock } from './Thinking';
 import { money } from './Sidebar';
 
@@ -72,6 +73,8 @@ export function WorkerRunCard({ d }: { d: RunDetail }) {
   const total = Math.max(0, Math.round(((run.endedAt ?? now) - run.startedAt) / 1000));
   const report = d.reports.length ? d.reports[d.reports.length - 1] : run.summary;
   const steps = d.tools.length;
+  // 工具步骤会一直往上涨：跑到第 N 步时要看见第 N 步，所以跟着流到底。
+  const toolsRef = useFollowBottom<HTMLDivElement>(running && open, [steps]);
 
   return (
     <div className="my-2 rounded-xl border border-line bg-surface">
@@ -113,7 +116,7 @@ export function WorkerRunCard({ d }: { d: RunDetail }) {
             </div>
           )}
           {d.tools.length > 0 && (
-            <div className="mb-2 max-h-[220px] overflow-y-auto">
+          <div ref={toolsRef} className="mb-2 max-h-[220px] overflow-y-auto">
               {d.tools.map((t, i) => (
                 <ToolLine key={i} t={t} now={now} startedAt={d.lastEventAt || run.startedAt} />
               ))}
@@ -127,7 +130,7 @@ export function WorkerRunCard({ d }: { d: RunDetail }) {
             </div>
           )}
           {!report && !d.streaming && d.tools.length === 0 && !d.thinking && (
-            <div className="text-[12px] text-fg-faint">等待打工模型开始…</div>
+            <div className="text-[12px] text-fg-faint">等待工人开始…</div>
           )}
         </div>
       )}

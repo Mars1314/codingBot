@@ -11,8 +11,8 @@ function greeting(): string {
 
 const HINTS: Array<{ d: string; title: string; desc: string }> = [
   // 用内联 SVG：避免中文字体把特殊符号渲染成方块
-  { d: 'M2 4.5h3l1.2 1.5H13M2 11.5h3l1.2-1.5H13', title: '拆解与派工', desc: '主模型拆成工单' },
-  { d: 'M6.5 5 3 8l3.5 3M10 5l3.5 3-3.5 3', title: '自动改代码', desc: '打工模型落地' },
+  { d: 'M2 4.5h3l1.2 1.5H13M2 11.5h3l1.2-1.5H13', title: '拆解与派工', desc: '班头拆成工单' },
+  { d: 'M6.5 5 3 8l3.5 3M10 5l3.5 3-3.5 3', title: '自动改代码', desc: '工人落地' },
   { d: 'M3 8s2-4 5.5-4S14 8 14 8s-2 4-5.5 4S3 8 3 8Zm5.5 1.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z', title: '当场验收', desc: '内置浏览器看效果' },
 ];
 
@@ -25,19 +25,14 @@ export function Home() {
         <div className="relative mb-6">
           <div
             className="absolute inset-0 -z-10 blur-2xl"
-            style={{ background: 'radial-gradient(circle, rgba(14,165,233,0.45), transparent 70%)' }}
+            style={{ background: 'radial-gradient(circle, rgba(148,163,184,0.28), transparent 70%)' }}
             aria-hidden
           />
-          <div
-            className="flex h-16 w-16 items-center justify-center rounded-[20px] text-[26px] font-semibold text-white shadow-[0_10px_30px_-8px_rgba(14,165,233,0.6)]"
-            style={{ background: 'linear-gradient(145deg, #38bdf8 0%, #0ea5e9 45%, #6366f1 100%)' }}
-          >
-            C
-          </div>
+          <img src="/icon.png" alt="码班" className="h-16 w-16 rounded-[20px] shadow-[0_10px_30px_-8px_rgba(0,0,0,0.9)]" />
         </div>
         <h1 className="text-[26px] font-semibold leading-tight tracking-[-0.01em]">{greeting()}</h1>
         <p className="mt-2.5 max-w-[420px] text-[13px] leading-relaxed text-fg-subtle">
-          说清你要什么，主模型负责拆解、派工和审查，打工模型负责动手写代码
+          说清你要什么，班头负责拆解、派工和审查，工人负责动手写代码
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
           {HINTS.map((h) => (
@@ -61,7 +56,7 @@ export function Home() {
         <Composer mode="home" />
         {noModel && (
           <div className="mt-3 text-center text-[12px] text-fg-subtle">
-            还没有设置默认的主模型和打工模型。
+            还没有设置默认的班头和工人。
             <button className="ml-1 text-brand underline" onClick={() => actions.openSettings(true)}>
               去设置
             </button>

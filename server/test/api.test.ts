@@ -136,7 +136,7 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
 
     const noModel = await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: 'x', projectPath: newProject() } });
     expect(noModel.statusCode).toBe(400);
-    expect(json(noModel).error).toContain('主模型');
+    expect(json(noModel).error).toContain('班头');
 
     const badPath = await app.inject({
       method: 'POST',

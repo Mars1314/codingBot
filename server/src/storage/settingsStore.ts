@@ -174,8 +174,8 @@ export function validateSettings(input: unknown, opts: ValidateOptions = {}): Se
   });
 
   return {
-    supervisor: validateModelRef(merged.supervisor, '主模型'),
-    worker: validateModelRef(merged.worker, '打工模型'),
+    supervisor: validateModelRef(merged.supervisor, '班头'),
+    worker: validateModelRef(merged.worker, '工人'),
     maxConcurrentTasks: intInRange(merged.maxConcurrentTasks, 1, 10, 'maxConcurrentTasks'),
     maxWorkerRunsPerTask: intInRange(merged.maxWorkerRunsPerTask, 1, 100, 'maxWorkerRunsPerTask'),
     checkCommand,

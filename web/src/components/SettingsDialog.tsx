@@ -67,12 +67,12 @@ function ModelsTab() {
       <p className="mb-2 text-[12px] text-fg-subtle">这里设置的是新任务的默认模型。每个任务创建时会保存一份快照，之后改这里不会影响已有任务。</p>
       <div className="grid grid-cols-2 gap-4">
         <div className="rounded-xl border border-line p-3">
-          <div className="mb-1 text-[13px] font-medium">主模型</div>
+          <div className="mb-1 text-[13px] font-medium">班头</div>
           <div className="mb-2 text-[11px] text-fg-faint">拆解需求、派工、审查。建议选能力强的前沿模型。</div>
-          <div className="flex justify-start"><ModelPickerBox label="主" value={sup} onChange={setSup} /></div>
+          <div className="flex justify-start"><ModelPickerBox label="班" value={sup} onChange={setSup} /></div>
         </div>
         <div className="rounded-xl border border-line p-3">
-          <div className="mb-1 text-[13px] font-medium">打工模型</div>
+          <div className="mb-1 text-[13px] font-medium">工人</div>
           <div className="mb-2 text-[11px] text-fg-faint">执行具体编码。建议选便宜、工具调用稳定的模型。</div>
           <div className="flex justify-start"><ModelPickerBox label="工" value={wrk} onChange={setWrk} /></div>
         </div>
@@ -81,7 +81,7 @@ function ModelsTab() {
         <Field label="同时运行的任务数（1-10）"><input className={inputCls} value={conc} onChange={(e) => setConc(e.target.value)} inputMode="numeric" /></Field>
         <Field label="每个任务最多派工次数（1-100）"><input className={inputCls} value={runs} onChange={(e) => setRuns(e.target.value)} inputMode="numeric" /></Field>
       </div>
-      <Field label="检查命令（可空）" hint="主模型通过 run_check 工具让程序在任务目录里执行它，例如 npm test。以当前用户权限执行；主模型不能修改或传入命令。">
+      <Field label="检查命令（可空）" hint="班头通过 run_check 工具让程序在任务目录里执行它，例如 npm test。以当前用户权限执行；班头不能修改或传入命令。">
         <input className={`${inputCls} font-mono`} value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="npm test" />
       </Field>
       <Field label="检查命令超时（秒，5-1800）"><input className={inputCls} value={timeout} onChange={(e) => setTimeoutSec(e.target.value)} inputMode="numeric" /></Field>
@@ -101,7 +101,7 @@ function ModelsTab() {
 }
 
 /** 设置页里的模型选择器：下拉向下展开更合适，这里用一个包裹层翻转位置。 */
-function ModelPickerBox(props: { label: '主' | '工'; value: ModelRef | null; onChange: (v: ModelRef) => void }) {
+function ModelPickerBox(props: { label: '班' | '工'; value: ModelRef | null; onChange: (v: ModelRef) => void }) {
   const { state } = useApp();
   return (
     <div className="[&_.absolute]:!bottom-auto [&_.absolute]:!top-full [&_.absolute]:!left-0 [&_.absolute]:!right-auto [&_.absolute]:!mb-0 [&_.absolute]:!mt-2">
@@ -529,7 +529,7 @@ function MemoryTab() {
   return (
     <div>
       <p className="mb-2 text-[12px] text-fg-subtle">
-        每个项目一份记忆，新任务会自动带上。它存在本机 <span className="font-mono">~/.codingbot/memory</span>，不会写进你的仓库。你也可以在任务里让主模型提议“把这条记下来”，确认后才会写入。
+            每个项目一份记忆，新任务会自动带上。它存在本机 <span className="font-mono">~/.codingbot/memory</span>，不会写进你的仓库。你也可以在任务里让班头提议“把这条记下来”，确认后才会写入。
       </p>
       {err && <div className="mb-2 rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
       {loading ? (

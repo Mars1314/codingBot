@@ -136,8 +136,8 @@ export class TaskRunner {
     deps: RunnerDeps,
     input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef; permissionMode: PermissionMode },
   ): Promise<TaskRunner> {
-    deps.models.getUsableModel(input.supervisor, '主模型');
-    deps.models.getUsableModel(input.worker, '打工模型');
+    deps.models.getUsableModel(input.supervisor, '班头');
+    deps.models.getUsableModel(input.worker, '工人');
     const id = newTaskId();
     const ws = await createWorkspace(id, input.projectPath);
     const now = Date.now();
@@ -274,8 +274,8 @@ export class TaskRunner {
 
   /** 只更新任务的模型快照；主模型在下一轮开始时生效，打工模型在下一次派工时生效。 */
   async setModels(patch: { supervisor?: ModelRef; worker?: ModelRef }): Promise<void> {
-    if (patch.supervisor) this.deps.models.getUsableModel(patch.supervisor, '主模型');
-    if (patch.worker) this.deps.models.getUsableModel(patch.worker, '打工模型');
+    if (patch.supervisor) this.deps.models.getUsableModel(patch.supervisor, '班头');
+    if (patch.worker) this.deps.models.getUsableModel(patch.worker, '工人');
     if (patch.supervisor) this.task.models.supervisor = { ...patch.supervisor };
     if (patch.worker) this.task.models.worker = { ...patch.worker };
     await this.save();
@@ -559,7 +559,7 @@ export class TaskRunner {
     if (this.session) return this.session;
     const t = this.task;
     const ref = t.models.supervisor;
-    const model = this.deps.models.getUsableModel(ref, '主模型');
+    const model = this.deps.models.getUsableModel(ref, '班头');
     const file = t.supervisorSessionFile;
     const sessionManager =
       file && existsSync(file)
@@ -727,7 +727,7 @@ export class TaskRunner {
 
   private async applyModel(session: PiSession): Promise<void> {
     const ref = this.task.models.supervisor;
-    const model = this.deps.models.getUsableModel(ref, '主模型');
+    const model = this.deps.models.getUsableModel(ref, '班头');
     if (session.model?.provider !== model.provider || session.model?.id !== model.id) await session.setModel(model);
     if (session.thinkingLevel !== ref.thinkingLevel) session.setThinkingLevel(ref.thinkingLevel);
   }
@@ -852,7 +852,7 @@ export class TaskRunner {
   private async createWorkerSession(_title: string, runId: string): Promise<PiSession> {
     const t = this.task;
     const ref = t.models.worker;
-    const model = this.deps.models.getUsableModel(ref, '打工模型');
+    const model = this.deps.models.getUsableModel(ref, '工人');
     const { session } = await createAgentSession({
       cwd: t.workDir,
       agentDir: paths.piAgentDir(),

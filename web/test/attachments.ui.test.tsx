@@ -163,7 +163,7 @@ describe('W1 输入框附件', () => {
     await waitFor(() => expect(document.querySelector('textarea')).toBeTruthy());
     typeText('看图');
     paste([mkFile('pic.png', 1024, 'image/png')]);
-    await waitFor(() => expect(screen.getByText(/当前主模型不支持看图/)).toBeTruthy(), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByText(/当前班头不支持看图/)).toBeTruthy(), { timeout: 3000 });
 
     // 点发送：不应发出 createTask
     const sendBtn = document.querySelector('button[title="发送"]') as HTMLButtonElement;

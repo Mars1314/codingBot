@@ -2,7 +2,7 @@
   "name": "codingbot-desktop",
   "version": "0.2.0",
   "private": true,
-  "description": "codingBot 桌面版",
+  "description": "码班 桌面版",
   "type": "commonjs",
   "main": "dist/main.js",
   "scripts": {

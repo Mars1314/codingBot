@@ -62,7 +62,7 @@ export function PlanList({ items }: { items: PlanItem[] }) {
             })}
           </ol>
           {!current && !allDone && (
-            <div className="mt-1 text-[11px] text-fg-faint">等待主模型安排下一步</div>
+            <div className="mt-1 text-[11px] text-fg-faint">等待班头安排下一步</div>
           )}
         </div>
       )}

@@ -93,7 +93,7 @@ async function startServer() {
   }
   void win?.loadFile(path.join(STATIC_DIR, 'loading.html'));
   const child = utilityProcess.fork(SERVER_ENTRY, [], {
-    serviceName: 'codingBot 服务',
+  serviceName: '码班 服务',
     stdio: 'pipe',
     env: {
       ...process.env,
@@ -189,7 +189,7 @@ function registerIpc() {
     'notify',
     guard((_e, o: { title?: unknown; body?: unknown; taskId?: unknown }) => {
       if (!Notification.isSupported()) return;
-      const n = new Notification({ title: String(o?.title ?? 'codingBot').slice(0, 120), body: String(o?.body ?? '').slice(0, 300), silent: false });
+    const n = new Notification({ title: String(o?.title ?? '码班').slice(0, 120), body: String(o?.body ?? '').slice(0, 300), silent: false });
       n.on('click', () => {
         if (!win) return;
         if (win.isMinimized()) win.restore();
@@ -225,7 +225,8 @@ function createWindow() {
     minHeight: 600,
     show: false,
     backgroundColor: BG,
-    title: 'codingBot',
+    title: '码班',
+    icon: path.join(STATIC_DIR, 'icon.png'),
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: BG, symbolColor: '#d4d4d4', height: 36 },
     webPreferences: {
