@@ -7,6 +7,6 @@
   },
   "description": "打包工具（独立安装，避开 npm workspaces 在安装 electron-builder 时的报错）",
   "scripts": {
-    "dist": "node stage.mjs && electron-builder --config electron-builder.yml --win nsis --x64"
+    "dist": "node stage.mjs && node build-unpacked.mjs && node patch-exe.mjs && electron-builder --config electron-builder.yml --win nsis --prepackaged release/win-unpacked --x64"
   }
 }

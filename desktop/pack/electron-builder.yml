@@ -16,7 +16,9 @@ win:
   target:
     - target: nsis
       arch: x64
-  signAndEditExecutable: true
+# 自带 rcedit 改完 exe 后，紧接着的 asar integrity 写入会锁住 maban.exe（UNKNOWN 错误，复现 3 次）。
+# 所以这里关掉，改由 patch-exe.mjs 自己写图标和版本信息，再用 --prepackaged 出安装包。
+  signAndEditExecutable: false
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true

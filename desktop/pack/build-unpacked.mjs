@@ -1,0 +1,40 @@
+// 自己组装 release/win-unpacked，不经过 electron-builder 的 packing 阶段。
+// 原因：这台机器上 electron-builder 在 copy 完 electron 后立刻改 maban.exe，会报
+// `UNKNOWN: unknown error, open ...maban.exe`（asar integrity 写入），复现 4 次；
+// 同一个写入单独跑却能成功，说明是它自己留下的文件句柄。这里改成确定性流程：
+//   拷贝 electron → 改 exe 名 → 打 app.asar → 写图标/版本 → 交给 electron-builder 只出 NSIS。
+import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const asar = require('@electron/asar');
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..', '..');
+const stage = path.join(here, 'stage');
+const out = path.join(here, 'release', 'win-unpacked');
+const electronDist = path.join(root, 'node_modules', 'electron', 'dist');
+
+for (const p of [stage, electronDist]) {
+  if (!existsSync(p)) throw new Error(`缺少 ${p}`);
+}
+
+rmSync(out, { recursive: true, force: true });
+mkdirSync(out, { recursive: true });
+cpSync(electronDist, out, { recursive: true });
+
+const from = path.join(out, 'electron.exe');
+const to = path.join(out, 'maban.exe');
+if (!existsSync(from)) throw new Error(`electron.exe 不存在：${from}`);
+renameSync(from, to);
+
+// app.asar：整个 stage（dist / static / web / server / node_modules / package.json）
+const asarPath = path.join(out, 'resources', 'app.asar');
+rmSync(asarPath, { force: true });
+await asar.createPackageWithOptions(stage, asarPath, { unpack: '*.node' });
+
+console.log('win-unpacked 组装完成:', out);
+console.log('exe:', to);
+console.log('asar:', asarPath);
