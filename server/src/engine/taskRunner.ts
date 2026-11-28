@@ -24,6 +24,7 @@ import type {
 import { makeDispatchWorker } from './dispatchWorker.js';
 import { createBrowserTool } from './browserTool.js';
 import { closePlan } from './planClose.js';
+import { workerBudgetHint } from './promptsWorker.js';
 import { normalizeThinkingPayload } from './thinkingCompat.js';
 import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
@@ -565,6 +566,17 @@ export class TaskRunner {
     return `${base}\n${hint}${memorySection(memory)}`;
   }
 
+  /** 工人模型的上下文窗口：派工粒度、看门狗的压缩阈值都按它算 */
+  private workerContextWindow(): number | null {
+    try {
+      const m = this.deps.models.getUsableModel(this.task.models.worker, '工人') as { contextWindow?: number };
+      const w = m.contextWindow;
+      return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : null;
+    } catch {
+      return null;
+    }
+  }
+
   private readContext(): ContextUsageInfo | null {
     try {
       const u = this.session?.getContextUsage();
@@ -598,6 +610,8 @@ export class TaskRunner {
       runCount: () => t.workerRuns.length,
       maxRuns: () => this.deps.getSettings().maxWorkerRunsPerTask,
       createWorkerSession: (title, runId) => this.createWorkerSession(title, runId),
+      // 工人的上下文窗口决定两件事：派工粒度（写在主模型提示里）、压缩几次算「工单太大」
+      guard: { contextWindow: this.workerContextWindow() },
       onRunUpdate: (run) => void this.updateRun(run),
       onEvent: (e) => void this.emit(e),
       addWorkerCost: (usd) => void this.addCost('worker', usd),
@@ -679,7 +693,10 @@ export class TaskRunner {
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
-        await this.systemPrompt(`${SUPERVISOR_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}`, SUPERVISOR_MEMORY_HINT),
+        await this.systemPrompt(
+          `${SUPERVISOR_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}\n${workerBudgetHint(this.workerContextWindow())}`,
+          SUPERVISOR_MEMORY_HINT,
+        ),
         [this.thinkingCompat('supervisor')],
       ),
       settingsManager: this.piSettings,

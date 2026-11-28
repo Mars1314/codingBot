@@ -6,12 +6,20 @@ import type { PiSession } from './pi.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
 import type { RecoveryPolicy } from './resilience.js';
 import { QUALITY_BAR } from './prompts.js';
+import { guardAdvice } from './promptsWorker.js';
+import { WorkerGuard, guardPolicyFor } from './workerGuard.js';
+import type { GuardPolicy, GuardVerdict } from './workerGuard.js';
 
 export interface DispatchCtx {
   /** 已派工次数（含已结束的） */
   runCount: () => number;
   maxRuns: () => number;
   createWorkerSession: (title: string, runId: string) => Promise<PiSession>;
+  /**
+   * 工人上下文预算 + 看门狗策略。contextWindow 用来判断「这张工单是不是太大了」，
+   * 测试可以注入更激进的策略和假时钟。
+   */
+  guard?: { contextWindow?: number | null; policy?: GuardPolicy; tickMs?: number; now?: () => number };
   /** 每次状态变化都会调用，传入的是快照 */
   onRunUpdate: (run: WorkerRun) => void;
   onEvent: (e: UiEvent) => void;
@@ -40,7 +48,8 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
     name: 'dispatch_worker',
     label: '派工',
     description:
-      '把一个小工单派给打工模型执行，并返回它的汇报。打工模型看不到你和用户的对话，所以工单必须自包含。一个工单只做一件事。',
+      '把一个小工单派给打工模型执行，并返回它的汇报。打工模型看不到你和用户的对话，所以工单必须自包含。一个工单只做一件事。' +
+      '工人的上下文窗口可能很小：instructions 要具体到「改哪个文件、第一步做什么、验收命令是什么」，别让它在自己摸索中把上下文烧完；工作量明显超过一处改动时，拆成多张工单。',
     parameters: Type.Object({
       title: Type.String({ description: '工单标题' }),
       instructions: Type.String({ description: '具体要做什么' }),
@@ -77,6 +86,9 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
 
       let worker: PiSession | null = null;
       let unsubscribe: () => void = () => undefined;
+      let guardTimer: ReturnType<typeof setInterval> | null = null;
+      // 看门狗判定的结果：中断是异步发生的，成功/抛错两条路都得认它
+      const guardState: { verdict: GuardVerdict | null } = { verdict: null };
       const onAbort = () => {
         void worker?.abort();
       };
@@ -85,10 +97,44 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
         run.sessionFile = worker.sessionFile ?? null;
         publish();
         ctx.onWorkerSession?.(worker);
+        // 看门狗：卡死 / 死循环 / 工单太大（上下文被压缩）三种情况要主动掐断，
+        // 别让它一直烧钱或者带着已经失真的记忆继续干。
+        const guard = new WorkerGuard(
+          ctx.guard?.policy ?? guardPolicyFor(ctx.guard?.contextWindow),
+          ctx.guard?.now ?? Date.now,
+          ctx.guard?.contextWindow ?? null,
+        );
+        // 巡检间隔：默认 5 秒；测试用环境变量压到毫秒级，免得白等
+        const tickMs = ctx.guard?.tickMs ?? (Number(process.env.CODINGBOT_GUARD_TICK_MS) || 5000);
+        // 判定成立就立刻掐断：既在巡检里判，也在每个事件后立刻判，
+        // 免得工人在一个巡检间隔里把死循环刷完、跑完了才被看见。
+        const trip = (v: GuardVerdict) => {
+          if (guardState.verdict) return;
+          guardState.verdict = v;
+          ctx.onEvent({ t: 'assistant_delta', scope: 'worker', runId: run.id, delta: `\n\n⚠ ${v.text}，正在中断这个工单。\n` });
+          try {
+            void worker?.abort();
+          } catch {
+            /* ignore */
+          }
+        };
+        guardTimer = setInterval(() => {
+          const v = guard.check();
+          if (v) trip(v);
+        }, tickMs);
+        guardTimer.unref?.();
 
         let thinkingStarted = 0;
         const reporter = makeRetryReporter((e) => ctx.onEvent(e), 'worker', run.id, ctx.recovery?.now);
         unsubscribe = worker.subscribe((e) => {
+          // 任何动静都算「没卡死」；重复操作 / 反复撞同一个错 / 上下文被压缩交给 guard 判
+          if (e.type === 'message_update' || e.type === 'message_end') guard.touch();
+          else if (e.type === 'tool_execution_start') guard.call(e.toolName, e.args);
+          else if (e.type === 'tool_execution_end') guard.error(e.isError ? toolPreview(e.toolName, e.result) : undefined);
+          else if (e.type === 'compaction_end') guard.compact();
+          const early = guardState.verdict ? null : guard.check();
+          if (early) trip(early);
+
           switch (e.type) {
             case 'message_update': {
               const a = e.assistantMessageEvent;
@@ -165,6 +211,12 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
           run.summary = '已中止';
           return fail('工单被用户中止');
         }
+        if (guardState.verdict) {
+          const v = guardState.verdict;
+          run.status = 'aborted';
+          run.summary = v.text.slice(0, MAX_SUMMARY);
+          return fail(`${v.text}，系统已经中断这个工单。\n\n${guardAdvice(v.kind)}`);
+        }
         const err = outcome.error;
         if (err) {
           run.status = 'error';
@@ -185,10 +237,17 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
           run.summary = '已中止';
           return fail('工单被用户中止');
         }
+        if (guardState.verdict) {
+          const v = guardState.verdict;
+          run.status = 'aborted';
+          run.summary = v.text.slice(0, MAX_SUMMARY);
+          return fail(`${v.text}，系统已经中断这个工单。\n\n${guardAdvice(v.kind)}`);
+        }
         run.status = 'error';
         run.summary = message.slice(0, MAX_SUMMARY);
         return fail(`派工失败：${message.slice(0, 500)}`);
       } finally {
+        if (guardTimer) clearInterval(guardTimer);
         signal?.removeEventListener('abort', onAbort);
         unsubscribe();
         run.endedAt = Date.now();

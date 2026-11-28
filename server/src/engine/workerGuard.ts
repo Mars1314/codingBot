@@ -1,0 +1,129 @@
+/**
+ * 工人（打工模型）看门狗：防止三件事把一张工单拖死。
+ *
+ * 1. 卡死：很久没有任何新动作（模型挂了、网络卡了、工具永远不返回）
+ * 2. 死循环：同一个工具同样的参数反复做，或反复撞同一个错
+ * 3. 工单太大：上下文压缩了一次以上 —— 小窗口模型压一次就丢一大段早期信息，
+ *    继续跑下去它的「记忆」已经不可信了，不如早点中断让主模型拆小重派
+ *
+ * 这里只放纯逻辑，真正的中断动作在 dispatchWorker 里做。
+ */
+import type { GuardKind } from './workerGuardTypes.js';
+
+export type { GuardKind };
+
+export interface GuardPolicy {
+  /** 多久没有任何新动静算卡死 */
+  stallMs: number;
+  /** 同一工具+同样参数连续重复几次算死循环 */
+  repeatCalls: number;
+  /** 同一个报错连续重复几次算死循环 */
+  repeatErrors: number;
+  /** 上下文被压缩几次就说明工单太大 */
+  compactions: number;
+}
+
+export interface GuardVerdict {
+  kind: GuardKind;
+  /** 给用户/主模型看的一句话，说清楚发生了什么 */
+  text: string;
+}
+
+const MIN = 60_000;
+
+export const DEFAULT_GUARD: GuardPolicy = { stallMs: 8 * MIN, repeatCalls: 4, repeatErrors: 3, compactions: 2 };
+
+/** 窗口越小越不容忍压缩：小窗口一次压缩就能把一个文件的内容挤出去 */
+export function guardPolicyFor(contextWindow?: number | null): GuardPolicy {
+  if (!contextWindow || !Number.isFinite(contextWindow) || contextWindow <= 0) return DEFAULT_GUARD;
+  if (contextWindow <= 64_000) return { ...DEFAULT_GUARD, compactions: 1 };
+  if (contextWindow <= 200_000) return { ...DEFAULT_GUARD, compactions: 2 };
+  return { ...DEFAULT_GUARD, compactions: 3 };
+}
+
+const KEEP = 8;
+
+export class WorkerGuard {
+  private lastAt: number;
+  private calls: string[] = [];
+  private errors: string[] = [];
+  private compactions = 0;
+  private contextWindow: number | null;
+
+  constructor(
+    private policy: GuardPolicy = DEFAULT_GUARD,
+    private now: () => number = Date.now,
+    contextWindow?: number | null,
+  ) {
+    this.lastAt = this.now();
+    this.contextWindow = contextWindow && Number.isFinite(contextWindow) ? contextWindow : null;
+  }
+
+  /** 有任何动静都算「没卡死」 */
+  touch(): void {
+    this.lastAt = this.now();
+  }
+
+  /** 记一次工具调用；同工具同参数连续重复会被判死循环 */
+  call(name: string, args: unknown): void {
+    this.touch();
+    this.calls.push(`${name}\u0000${safeJson(args)}`);
+    if (this.calls.length > KEEP) this.calls.shift();
+  }
+
+  /** 记一次工具报错（同样的错反复撞也是死循环） */
+  error(preview: string | undefined): void {
+    this.touch();
+    if (!preview) return;
+    this.errors.push(preview.replace(/\s+/g, ' ').trim().slice(0, 120));
+    if (this.errors.length > KEEP) this.errors.shift();
+  }
+
+  /** 记一次上下文压缩 */
+  compact(): void {
+    this.touch();
+    this.compactions += 1;
+  }
+
+  get compactionCount(): number {
+    return this.compactions;
+  }
+
+  check(): GuardVerdict | null {
+    const idle = this.now() - this.lastAt;
+    if (idle >= this.policy.stallMs) {
+      return { kind: 'stall', text: `工人已经 ${Math.round(idle / 1000)} 秒没有任何新动作（疑似卡死）` };
+    }
+    const repeat = this.policy.repeatCalls;
+    if (this.calls.length >= repeat) {
+      const tail = this.calls.slice(-repeat);
+      if (tail.every((c) => c === tail[0])) {
+        const name = tail[0].split('\u0000')[0];
+        return { kind: 'loop', text: `工人连续 ${repeat} 次在重复同一个操作「${name}」（疑似死循环）` };
+      }
+    }
+    const repeats = this.policy.repeatErrors;
+    if (this.errors.length >= repeats) {
+      const tail = this.errors.slice(-repeats);
+      if (tail.every((e) => e === tail[0])) {
+        return { kind: 'loop', text: `工人连续 ${repeats} 次撞同一个错误「${tail[0]}」（疑似死循环）` };
+      }
+    }
+    if (this.compactions >= this.policy.compactions) {
+      const size = this.contextWindow ? `（窗口约 ${Math.round(this.contextWindow / 1000)}k tokens）` : '';
+      return {
+        kind: 'too-big',
+        text: `工人的上下文已经压缩了 ${this.compactions} 次${size}，早期信息很可能已经丢了`,
+      };
+    }
+    return null;
+  }
+}
+
+function safeJson(v: unknown): string {
+  try {
+    return JSON.stringify(v) ?? '';
+  } catch {
+    return String(v);
+  }
+}
