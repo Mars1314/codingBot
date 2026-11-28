@@ -315,7 +315,10 @@ const AUDIT_SCRIPT = String.raw`(() => {
     if (!(el.textContent || '').trim()) continue;
     const s = getComputedStyle(el);
     const clamp = s.webkitLineClamp && s.webkitLineClamp !== 'none';
-    const hidden = s.overflow === 'hidden' || s.overflowY === 'hidden' || s.overflowX === 'hidden' || clamp;
+    // 省略号、多行截断都是「设计如此」，不算被切；只有没做省略号却溢出的才是真被切
+    if (clamp) continue;
+    if (s.textOverflow === 'ellipsis') continue;
+    const hidden = s.overflow === 'hidden' || s.overflowY === 'hidden' || s.overflowX === 'hidden';
     if (!hidden) continue;
     const cut = Math.max(el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth);
     if (cut > 4) {
