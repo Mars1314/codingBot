@@ -142,6 +142,79 @@ const AUDIT_SCRIPT = String.raw`(() => {
   });
   const textLen = (document.body && document.body.innerText ? document.body.innerText : '').trim().length;
   if (textLen === 0 && clickables.length === 0) issues.push({ kind: 'blank', detail: '页面几乎是空白：没有文字也没有可点击元素' });
+  // ---- 「细看不对劲」的几何规则：不靠模型审美，靠渲染事实 ----
+  const clipAncestor = (el) => {
+    let p = el.parentElement;
+    while (p && p !== document.body && p !== document.documentElement) {
+      const s = getComputedStyle(p);
+      const clipX = s.overflowX !== 'visible';
+      const clipY = s.overflowY !== 'visible';
+      if (clipX || clipY) return { p: p, clipX: clipX, clipY: clipY };
+      p = p.parentElement;
+    }
+    return null;
+  };
+  // 1) 被祖先裁掉一块：这就是「缺胳膊少腿」
+  let clipped = 0;
+  for (const el of all) {
+    if (el.tagName === 'HTML' || el.tagName === 'BODY') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) continue;
+    const c = clipAncestor(el);
+    if (!c) continue;
+    const pr = c.p.getBoundingClientRect();
+    // 注意方向：是「元素超出父级裁剪框多少」，写反了就会把每个正常元素都当成被裁
+    const cutX = c.clipX ? Math.max(0, pr.left - r.left) + Math.max(0, r.right - pr.right) : 0;
+    const cutY = c.clipY ? Math.max(0, pr.top - r.top) + Math.max(0, r.bottom - pr.bottom) : 0;
+    const cut = Math.max(cutX, cutY);
+    if (cut > 4) {
+      clipped += 1;
+      if (clipped <= 4) issues.push({ kind: 'clipped', selector: sel(el), detail: '被父级 ' + sel(c.p) + ' 裁掉 ' + Math.round(cut) + 'px（看着像缺一块）' });
+    }
+  }
+  // 2) 空图形/畸形图形：尺寸接近 0，或属性里有 NaN/Infinity
+  //    注意：这类图形本来就「看不见」，不能从「可见元素」里找，得单独捞 SVG 图形
+  let degenerate = 0;
+  const svgShapes = document.querySelectorAll('svg path, svg rect, svg circle, svg ellipse, svg polygon, svg polyline, svg line, svg use');
+  for (const el of svgShapes) {
+    let bb = null;
+    try { bb = el.getBBox(); } catch (err) { bb = null; }
+    const attrs = ['d', 'points', 'transform', 'cx', 'cy', 'r', 'width', 'height'].map((a) => el.getAttribute(a) || '').join(' ');
+    const bad = /NaN|Infinity/.test(attrs);
+    const zero = !!bb && bb.width < 0.5 && bb.height < 0.5;
+    if (bad || zero) {
+      degenerate += 1;
+      if (degenerate <= 4) issues.push({ kind: 'degenerate-shape', selector: sel(el), detail: bad ? '图形属性里有 NaN/Infinity，画出来是畸形的' : '图形尺寸接近 0，等于没画出来' });
+    }
+  }
+  // 3) 被盖住：可点元素的中心点最上层不是它自己
+  let occluded = 0;
+  for (const el of clickables) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) continue;
+    const cx = Math.min(Math.max(r.left + r.width / 2, 0), vw - 1);
+    const cy = Math.min(Math.max(r.top + r.height / 2, 0), Math.max(de.clientHeight, 1) - 1);
+    let top = null;
+    try { top = document.elementFromPoint(cx, cy); } catch (err) { top = null; }
+    if (!top || top === el || el.contains(top)) continue;
+    occluded += 1;
+    if (occluded <= 4) issues.push({ kind: 'occluded', selector: sel(el), detail: '中心点最上层是 ' + sel(top) + '，这个可点元素被盖住了' });
+  }
+  // 4) 文字被切：容器比文字小，读起来少字
+  let textClip = 0;
+  for (const el of all) {
+    if (el.children.length > 0) continue;
+    if (!(el.textContent || '').trim()) continue;
+    const s = getComputedStyle(el);
+    const clamp = s.webkitLineClamp && s.webkitLineClamp !== 'none';
+    const hidden = s.overflow === 'hidden' || s.overflowY === 'hidden' || s.overflowX === 'hidden' || clamp;
+    if (!hidden) continue;
+    const cut = Math.max(el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth);
+    if (cut > 4) {
+      textClip += 1;
+      if (textClip <= 4) issues.push({ kind: 'text-clipped', selector: sel(el), detail: '文字被容器切掉 ' + Math.round(cut) + 'px' });
+    }
+  }
   return {
     url: location.href,
     title: document.title || '',
