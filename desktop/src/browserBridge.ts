@@ -188,6 +188,69 @@ const AUDIT_SCRIPT = String.raw`(() => {
     }
   }
   // 3) 被盖住：可点元素的中心点最上层不是它自己
+  // 3.5) 疑似穿模：一条直线画进了某个空心图形的内部（典型的「腿插进身体」「路穿过轮子」）
+  //      只做提示，不做判决 —— 轮辐这类正常画法也会命中，所以文案写「疑似」，让模型再核一眼
+  const segsOf = (el) => {
+    const out = [];
+    if (el.tagName === 'line') {
+      out.push([Number(el.getAttribute('x1')), Number(el.getAttribute('y1')), Number(el.getAttribute('x2')), Number(el.getAttribute('y2'))]);
+      return out;
+    }
+    const d = el.getAttribute('d') || '';
+    if (!/^[\\sMLml0-9.,+-]+$/.test(d)) return out;
+    const nums = d.match(/-?\\d*\\.?\\d+/g) || [];
+    for (let i = 0; i + 3 < nums.length; i += 2) {
+      out.push([Number(nums[i]), Number(nums[i + 1]), Number(nums[i + 2]), Number(nums[i + 3])]);
+    }
+    return out;
+  };
+  const distToSeg = (px, py, x1, y1, x2, y2) => {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len2 = dx * dx + dy * dy;
+    if (!len2) return Math.hypot(px - x1, py - y1);
+    let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  };
+  let penetrates = 0;
+  for (const svg of document.querySelectorAll('svg')) {
+    const hollow = [];
+    for (const c of svg.querySelectorAll('circle, ellipse')) {
+      const cs = getComputedStyle(c);
+      const isHollow = cs.fill === 'none' || Number(cs.fillOpacity) === 0;
+      if (!isHollow) continue;
+      const cx = Number(c.getAttribute('cx'));
+      const cy = Number(c.getAttribute('cy'));
+      const rx = Number(c.getAttribute('r') || c.getAttribute('rx'));
+      const ry = Number(c.getAttribute('r') || c.getAttribute('ry'));
+      if (![cx, cy, rx, ry].every((n) => Number.isFinite(n)) || rx <= 0) continue;
+      hollow.push({ c: c, cx: cx, cy: cy, r: Math.min(rx, ry) });
+    }
+    if (!hollow.length) continue;
+    for (const g of svg.querySelectorAll('line, path')) {
+      for (const s of segsOf(g)) {
+        if (!s.every((n) => Number.isFinite(n))) continue;
+        for (const h of hollow) {
+          if (h.c === g) continue;
+          const inner = Math.min(
+            distToSeg(h.cx, h.cy, s[0], s[1], s[0], s[1]),
+            distToSeg(h.cx, h.cy, s[2], s[3], s[2], s[3]),
+          );
+          const closest = distToSeg(h.cx, h.cy, s[0], s[1], s[2], s[3]);
+          const len = Math.hypot(s[2] - s[0], s[3] - s[1]);
+          // 端点画进空心图形内部，或一条长线从图形中间穿过去
+          const hit = inner < h.r - 1.5 || (closest < h.r - 1.5 && len > h.r);
+          if (hit) {
+            penetrates += 1;
+            if (penetrates <= 3) {
+              issues.push({ kind: 'penetrates', selector: sel(g), detail: '这条线穿进了 ' + sel(h.c) + ' 内部（疑似穿模，请对照截图核对）' });
+            }
+          }
+        }
+      }
+    }
+  }
   let occluded = 0;
   for (const el of clickables) {
     const r = el.getBoundingClientRect();
