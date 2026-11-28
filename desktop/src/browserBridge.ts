@@ -80,6 +80,133 @@ async function shoot(body: ShotBody): Promise<{ url: string; title: string; text
   }
 }
 
+/**
+ * 页面质量审计脚本：在页面里量真实几何，只报机器能判定的问题。
+ * 故意不做"好不好看"的主观判断——那要人看；这里保证的是"没溢出、点得到、不叠、不空白、图没坏"。
+ */
+const AUDIT_SCRIPT = String.raw`(() => {
+  const issues = [];
+  const de = document.documentElement;
+  const vw = de.clientWidth;
+  const vis = (el) => {
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0';
+  };
+  const sel = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const id = el.id ? '#' + el.id : '';
+    const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+    return tag + id + cls;
+  };
+  const all = Array.from(document.querySelectorAll('body *')).filter(vis);
+  const clickables = all.filter((el) => /^(BUTTON|A|SELECT|INPUT|TEXTAREA|LABEL)$/.test(el.tagName) || el.getAttribute('role') === 'button');
+  if (de.scrollWidth > vw + 1) {
+    issues.push({ kind: 'h-overflow', detail: '页面横向溢出 ' + (de.scrollWidth - vw) + 'px（视口 ' + vw + 'px）' });
+  }
+  let tiny = 0;
+  for (const el of clickables) {
+    const r = el.getBoundingClientRect();
+    if (r.height < 24 || r.width < 24) {
+      tiny += 1;
+      if (tiny <= 6) issues.push({ kind: 'tiny-target', selector: sel(el), detail: '点击区 ' + Math.round(r.width) + '×' + Math.round(r.height) + 'px，小于 24px' });
+    }
+  }
+  let out = 0;
+  for (const el of all) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0) continue;
+    if (r.right > vw + 1) {
+      out += 1;
+      if (out <= 6) issues.push({ kind: 'out-of-view', selector: sel(el), detail: '右边缘 ' + Math.round(r.right) + 'px 超出视口 ' + vw + 'px' });
+    }
+  }
+  const boxes = clickables.map((el) => ({ el, r: el.getBoundingClientRect() })).filter((b) => b.r.width > 0 && b.r.height > 0);
+  let overlap = 0;
+  for (let i = 0; i < boxes.length && overlap < 6; i += 1) {
+    for (let j = i + 1; j < boxes.length && overlap < 6; j += 1) {
+      const a = boxes[i];
+      const b = boxes[j];
+      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+      const ox = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+      const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+      if (ox > 2 && oy > 2) {
+        overlap += 1;
+        issues.push({ kind: 'overlap', selector: sel(a.el) + ' × ' + sel(b.el), detail: '点击区重叠 ' + Math.round(ox) + '×' + Math.round(oy) + 'px' });
+        break;
+      }
+    }
+  }
+  Array.from(document.images).filter((img) => img.complete && img.naturalWidth === 0 && vis(img)).slice(0, 3).forEach((img) => {
+    issues.push({ kind: 'image-broken', selector: sel(img), detail: '图片加载失败：' + String(img.getAttribute('src') || '').slice(0, 80) });
+  });
+  const textLen = (document.body && document.body.innerText ? document.body.innerText : '').trim().length;
+  if (textLen === 0 && clickables.length === 0) issues.push({ kind: 'blank', detail: '页面几乎是空白：没有文字也没有可点击元素' });
+  return {
+    url: location.href,
+    title: document.title || '',
+    ok: issues.length === 0,
+    issues: issues.slice(0, 40),
+    counts: { elements: all.length, clickable: clickables.length, textLen: textLen, viewport: vw },
+  };
+})()`;
+
+export interface AuditOutcome {
+  url: string;
+  title: string;
+  ok: boolean;
+  issues: Array<{ kind: string; detail: string; selector?: string }>;
+  counts: { elements: number; clickable: number; textLen: number; viewport: number };
+  consoleErrors: number;
+}
+
+/** 打开网址，量真实几何，返回结构化质量问题清单（不截图、不靠模型主观判断） */
+async function inspect(body: ShotBody): Promise<AuditOutcome> {
+  const url = String(body.url ?? '').trim();
+  if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error('网址必须是 http:// 或 https://'), { status: 400 });
+  const width = num(body.width, 1280, 320, 2400);
+  const height = num(body.height, 900, 240, 2400);
+  const waitMs = num(body.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
+
+  let consoleErrors = 0;
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
+  });
+  try {
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (e, target) => {
+      if (!/^https?:\/\//i.test(target)) e.preventDefault();
+    });
+    // 控制台错误也算质量问题：页面报错通常意味着功能已经坏了
+    win.webContents.on('console-message', (...args: unknown[]) => {
+      const second = args[1] as unknown;
+      const level = typeof second === 'object' && second !== null ? (second as { level?: unknown }).level : second;
+      const isError = level === 3 || level === 'error' || String(level).toLowerCase() === 'error';
+      if (isError) consoleErrors += 1;
+    });
+    win.webContents.on('render-process-gone', () => {
+      consoleErrors += 1;
+    });
+    await win.loadURL(url);
+    if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+    const raw = (await win.webContents.executeJavaScript(AUDIT_SCRIPT)) as Partial<AuditOutcome> | undefined;
+    const issues = Array.isArray(raw?.issues) ? raw!.issues! : [];
+    return {
+      url: win.webContents.getURL() || url,
+      title: String(raw?.title ?? ''),
+      ok: issues.length === 0,
+      issues,
+      counts: raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: width },
+      consoleErrors,
+    };
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
 export async function startBrowserBridge(): Promise<BridgeHandle> {
   const token = randomBytes(16).toString('hex');
 
@@ -90,7 +217,7 @@ export async function startBrowserBridge(): Promise<BridgeHandle> {
       res.end(text);
     };
 
-    if (req.method !== 'POST' || req.url !== '/shot') return send(404, { error: '没有这个接口' });
+    if (req.method !== 'POST' || (req.url !== '/shot' && req.url !== '/audit')) return send(404, { error: '没有这个接口' });
     if (req.headers['x-bridge-token'] !== token) return send(403, { error: '令牌不对' });
 
     void (async () => {
@@ -101,6 +228,10 @@ export async function startBrowserBridge(): Promise<BridgeHandle> {
           parsed = JSON.parse(raw) as ShotBody;
         } catch {
           return send(400, { error: '请求体不是合法 JSON' });
+        }
+        if (req.url === '/audit') {
+          const audit = await inspect(parsed);
+          return send(200, audit);
         }
         const out = await shoot(parsed);
         return send(200, { ok: true, url: out.url, title: out.title, text: out.text, png: out.png.toString('base64') });

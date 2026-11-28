@@ -253,7 +253,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
 
   return (
     <div
-      className="elev w-full rounded-[22px] border border-line bg-card transition-shadow duration-200 focus-within:border-line-strong focus-within:shadow-[0_10px_44px_-14px_rgba(14,165,233,0.28)]"
+        className="composer-card elev w-full min-w-0 overflow-hidden rounded-[22px] border border-line bg-card transition-shadow duration-200 focus-within:border-line-strong focus-within:shadow-[0_10px_44px_-14px_rgba(14,165,233,0.28)]"
       onDragOver={(e) => {
         // 只有真的拖了文件才接管，拖文字不影响
         if (Array.from(e.dataTransfer.types).includes('Files')) {
@@ -342,7 +342,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
                   ? '任务排队中，暂时不能发送'
                   : '继续对话，Enter 发送'
         }
-        className="block w-full resize-none bg-transparent px-4 pb-1 pt-3 placeholder:text-fg-faint"
+        className="composer-input block w-full min-w-0 resize-none bg-transparent px-4 pb-1 pt-3 outline-none placeholder:text-fg-faint focus:outline-none focus-visible:outline-none"
       />
       <AttachmentStrip
         items={attachments}
@@ -350,8 +350,8 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
         onRetry={retryAttachment}
         modelAcceptsImages={modelAcceptsImages}
       />
-      <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
-        <div className="flex min-w-0 items-center gap-1">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pb-2 pt-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <input
             ref={fileInput}
             type="file"

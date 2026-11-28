@@ -1,0 +1,156 @@
+// 页面质量审查：不是"模型看一眼觉得还行"，而是真的打开页面、量每个元素的几何位置，
+// 用可复现的规则判定质量（溢出/过小点击区/重叠/空页/图片失败/控制台报错）。
+// 主模型审查阶段和打工模型自检阶段都用它，这样"做得好不好"有统一标准。
+import { defineTool } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
+import type { AuditCounts, AuditIssue, Scope, UiEvent } from '../types.js';
+import { findBrowserBridge } from './browserTool.js';
+import type { BrowserBridge } from './browserTool.js';
+
+export interface PageAuditResult {
+  url: string;
+  title: string;
+  ok: boolean;
+  issues: AuditIssue[];
+  counts?: AuditCounts;
+  consoleErrors: number;
+}
+
+export interface PageAuditCtx {
+  onEvent: (e: UiEvent) => void;
+  scope: () => { scope: Scope; runId?: string };
+  /** 测试可注入；不传则走发现逻辑 */
+  bridge?: () => BrowserBridge | null;
+  timeoutMs?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 90_000;
+const MAX_ISSUES_SHOWN = 20;
+
+const NO_BRIDGE_HINT =
+  '这台机器上没有可用的内置浏览器（内置浏览器由桌面版提供，需要应用正在运行）。有界面的工单不能只靠"编译通过"验收：让用户打开桌面版后重试，或先用 run_check 做静态检查，并在总结里如实说明界面质量没有实测。';
+
+/** 调桌面版桥的 /audit，拿回结构化问题清单 */
+export async function auditPage(
+  body: { url: string; width?: number; height?: number; waitMs?: number },
+  bridge: BrowserBridge,
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<PageAuditResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  opts.signal?.addEventListener('abort', onAbort);
+  try {
+    const res = await fetch(`${bridge.baseUrl}/audit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-bridge-token': bridge.token },
+      body: JSON.stringify({
+        url: body.url,
+        width: body.width ?? 1280,
+        height: body.height ?? 900,
+        waitMs: body.waitMs ?? 800,
+      }),
+      signal: controller.signal,
+    });
+    const raw = await res.text();
+    if (!res.ok) throw new Error(`内置浏览器审计失败（HTTP ${res.status}）：${raw.slice(0, 300)}`);
+    let data: Partial<PageAuditResult> = {};
+    try {
+      data = JSON.parse(raw) as Partial<PageAuditResult>;
+    } catch {
+      throw new Error(`内置浏览器返回了无法解析的内容：${raw.slice(0, 200)}`);
+    }
+    const issues = Array.isArray(data.issues) ? data.issues : [];
+    return {
+      url: String(data.url ?? body.url),
+      title: String(data.title ?? ''),
+      ok: data.ok === true && issues.length === 0,
+      issues,
+      ...(data.counts ? { counts: data.counts } : {}),
+      consoleErrors: Number(data.consoleErrors ?? 0),
+    };
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+export function createPageAuditTool(ctx: PageAuditCtx) {
+  return defineTool({
+    name: 'inspect_page',
+    label: '质量审查',
+    description:
+      '打开一个网址做结构化的界面质量审查：量每个元素的真实位置和尺寸，检查横向溢出、超出视口、点击区过小、点击区重叠、空页面、图片加载失败、控制台报错。返回 PASS/FAIL 和问题清单。审查界面工单必须用它，不能只信打工的汇报。',
+    parameters: Type.Object({
+      url: Type.String({ description: '要审查的网址，必须是 http:// 或 https://，例如 http://127.0.0.1:5173/' }),
+      width: Type.Optional(Type.Number({ description: '视口宽度，默认 1280。窄屏适配要另跑一次 1280×720' })),
+      height: Type.Optional(Type.Number({ description: '视口高度，默认 900' })),
+      waitMs: Type.Optional(Type.Number({ description: '打开后等多久再审计（毫秒），默认 800' })),
+    }),
+    executionMode: 'sequential',
+    execute: async (_id, params, signal) => {
+      const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
+
+      const url = String(params.url ?? '').trim();
+      if (!/^https?:\/\//i.test(url)) return fail(`网址必须是 http:// 或 https:// 开头，收到的是：${url || '(空)'}`);
+
+      const bridge = ctx.bridge ? ctx.bridge() : findBrowserBridge();
+      if (!bridge) return fail(NO_BRIDGE_HINT);
+
+      try {
+        const out = await auditPage(
+          { url, ...(params.width ? { width: Number(params.width) } : {}), ...(params.height ? { height: Number(params.height) } : {}), ...(params.waitMs ? { waitMs: Number(params.waitMs) } : {}) },
+          bridge,
+          { timeoutMs: ctx.timeoutMs, ...(signal ? { signal } : {}) },
+        );
+        ctx.onEvent({
+          t: 'audit',
+          ...ctx.scope(),
+          url: out.url,
+          ...(out.title ? { title: out.title } : {}),
+          ok: out.ok,
+          issues: out.issues,
+          ...(out.counts ? { counts: out.counts } : {}),
+          ...(out.consoleErrors ? { consoleErrors: out.consoleErrors } : {}),
+        });
+
+        const counts = out.counts;
+        const head = counts
+          ? `视口 ${counts.viewport}px，检查了 ${counts.elements} 个元素（${counts.clickable} 个可点击），正文 ${counts.textLen} 字`
+          : '';
+        if (out.ok) {
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: [`质量审查通过：${out.url}`, head, out.consoleErrors ? `但有 ${out.consoleErrors} 条控制台错误，请确认是否影响使用。` : '']
+                  .filter(Boolean)
+                  .join('\n'),
+              },
+            ],
+            details: {},
+          };
+        }
+
+        const lines = out.issues.slice(0, MAX_ISSUES_SHOWN).map((i, n) => `${n + 1}. [${i.kind}] ${i.detail}${i.selector ? `（${i.selector}）` : ''}`);
+        const more = out.issues.length > MAX_ISSUES_SHOWN ? `\n…另有 ${out.issues.length - MAX_ISSUES_SHOWN} 条同类问题` : '';
+        return fail(
+          [
+            `质量审查未通过：${out.url} 发现 ${out.issues.length} 个问题${out.consoleErrors ? `，另有 ${out.consoleErrors} 条控制台错误` : ''}`,
+            head,
+            '',
+            ...lines,
+            more,
+            '',
+            '处理方式：把这些逐条写进下一次 dispatch_worker 的 quality / acceptance，改完再跑一次 inspect_page，直到 issues 清零。不要带着这些问题向用户交付。',
+          ]
+            .filter((s) => s !== undefined)
+            .join('\n'),
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        return fail(`质量审查没跑起来：${msg.slice(0, 300)}`);
+      }
+    },
+  });
+}

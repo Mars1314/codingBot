@@ -3,6 +3,8 @@ export type {
   ApprovalDecision,
   ApprovalInfo,
   AttachmentMeta,
+  AuditCounts,
+  AuditIssue,
   ChangedFile,
   ChangesResult,
   ContextUsageInfo,

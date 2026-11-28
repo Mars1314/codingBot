@@ -1,4 +1,4 @@
-import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, PlanItem, StoredEvent, WorkerRun } from './types';
+import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, AuditCounts, AuditIssue, PlanItem, StoredEvent, WorkerRun } from './types';
 
 export type TimelineItem =
   | { kind: 'user'; seq: number; text: string; attachments?: AttachmentMeta[] }
@@ -7,7 +7,8 @@ export type TimelineItem =
   | { kind: 'tool'; seq: number; name: string; args: unknown; done: boolean; isError: boolean }
   | { kind: 'run'; seq: number; runId: string }
   | { kind: 'check'; seq: number; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
-  | { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
+| { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
+  | { kind: 'audit'; seq: number; url: string; title?: string; ok: boolean; issues: AuditIssue[]; counts?: AuditCounts; consoleErrors?: number }
   | { kind: 'failover'; seq: number; from: string; to: string; reason: string; ok: boolean }
   | { kind: 'diagnosis'; seq: number; title: string; detail: string; actions: string[]; advice: string[] }
   | { kind: 'approval'; seq: number; approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }
@@ -147,7 +148,8 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
       case 'tool_start':
         if (e.scope === 'supervisor') {
           // 派工和检查有各自的卡片，不重复显示
-          if (e.name !== 'dispatch_worker' && e.name !== 'run_check' && e.name !== 'propose_memory') items.push({ kind: 'tool', seq, name: e.name, args: e.args, done: false, isError: false });
+      if (e.name !== 'dispatch_worker' && e.name !== 'run_check' && e.name !== 'inspect_page' && e.name !== 'propose_memory')
+        items.push({ kind: 'tool', seq, name: e.name, args: e.args, done: false, isError: false });
         } else if (e.runId) {
           detail(e.runId).tools.push({ name: e.name, args: e.args, done: false, isError: false, startedAt: ts });
         }
@@ -238,6 +240,9 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         break;
       case 'browser_shot':
         items.push({ kind: 'browser_shot', seq, url: e.url, title: e.title, attachment: e.attachment, text: e.text });
+        break;
+      case 'audit':
+        items.push({ kind: 'audit', seq, url: e.url, title: e.title, ok: e.ok, issues: e.issues ?? [], counts: e.counts, consoleErrors: e.consoleErrors });
         break;
       case 'failover': {
         // 同一次切换会发两条（开始 ok:false / 结果 ok:true|false），合成一条展示

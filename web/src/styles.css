@@ -258,6 +258,18 @@ body::before {
   border-radius: 8px;
 }
 
+/*
+ * 输入区例外：浏览器默认焦点环是一整块直角矩形，画在圆角卡片里会"戳出去"，
+ * 看起来就像输入框的框超出了卡片，非常掉价。焦点提示统一交给 .composer-card 的
+ * focus-within 边框 + 柔光，输入框自己不再画环。
+ */
+.composer-card :focus,
+.composer-card :focus-visible,
+.composer-input:focus,
+.composer-input:focus-visible {
+  outline: none;
+}
+
 /* 细滚动条：默认那条粗白条最掉价 */
 * {
   scrollbar-width: thin;
@@ -288,6 +300,18 @@ body::before {
     inset 0 1px 0 rgba(255, 255, 255, 0.05),
     0 1px 2px rgba(0, 0, 0, 0.35),
     0 14px 36px -18px rgba(0, 0, 0, 0.72);
+}
+
+/*
+ * 输入卡片的焦点提示：用跟随圆角的描边 + 柔光，而不是浏览器那个直角矩形环。
+ * 这里必须写在 .elev 之后的非 layer 规则里，否则优先级打不过 elev 的 box-shadow。
+ */
+.composer-card:focus-within {
+  border-color: var(--color-line-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 0 0 1px rgba(14, 165, 233, 0.45),
+    0 10px 44px -14px rgba(14, 165, 233, 0.3);
 }
 
 @keyframes rise {

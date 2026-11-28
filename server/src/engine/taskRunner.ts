@@ -31,10 +31,11 @@ import type { ModelService } from './modelService.js';
 import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
 import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview } from './pi.js';
 import type { InlineExtensions, PiSession } from './pi.js';
-import { SUPERVISOR_MEMORY_HINT, SUPERVISOR_PROMPT, WORKER_PERMISSION_HINT, WORKER_PROMPT } from './prompts.js';
+import { QUALITY_BAR, SUPERVISOR_MEMORY_HINT, SUPERVISOR_PROMPT, WORKER_PERMISSION_HINT, WORKER_PROMPT } from './prompts.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
 import type { RecoveryPolicy, RetryReporter } from './resilience.js';
 import { makeRunCheck } from './runCheck.js';
+import { createPageAuditTool } from './pageAudit.js';
 import { SchedulerCancelled } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
 import { createWorkspace } from './workspace.js';
@@ -77,7 +78,7 @@ export class TaskBusyError extends Error {
   }
 }
 
-const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'propose_memory', 'update_plan'];
+const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'inspect_page', 'propose_memory', 'update_plan'];
 /** 打工模型：文件工具 + 内置浏览器（browser 是自定义工具，单独挂） */
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
@@ -584,6 +585,11 @@ export class TaskRunner {
       },
       onEvent: (e) => void this.emit(e),
     });
+    // 审查闸门：打开页面量几何位置，用结构化问题清单判定质量，而不是靠"我觉得还行"
+    const pageAudit = createPageAuditTool({
+      onEvent: (e) => void this.emit(e),
+      scope: () => ({ scope: 'supervisor' as const }),
+    });
     const proposeMemory = defineTool({
       name: 'propose_memory',
       label: '提议记忆',
@@ -640,7 +646,7 @@ export class TaskRunner {
       model,
       thinkingLevel: ref.thinkingLevel,
       tools: SUPERVISOR_TOOLS,
-      customTools: [dispatch, runCheck, proposeMemory, updatePlan] as never,
+      customTools: [dispatch, runCheck, pageAudit, proposeMemory, updatePlan] as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
@@ -864,8 +870,13 @@ export class TaskRunner {
           onEvent: (e: UiEvent) => void this.emit(e),
           scope: () => ({ scope: 'worker' as const, runId }),
         }),
+        // 打工自己也要能测：改完先自检，别把毛坯交上去
+        createPageAuditTool({
+          onEvent: (e: UiEvent) => void this.emit(e),
+          scope: () => ({ scope: 'worker' as const, runId }),
+        }),
       ] as never,
-      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT), [
+      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(`${WORKER_PROMPT}\n\n${QUALITY_BAR}`, WORKER_PERMISSION_HINT), [
         this.permissionGate(runId),
         this.thinkingCompat('worker'),
       ]),

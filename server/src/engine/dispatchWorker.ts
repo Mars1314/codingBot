@@ -5,6 +5,7 @@ import { assistantText, lastAssistantError, progressMark, toolPreview } from './
 import type { PiSession } from './pi.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
 import type { RecoveryPolicy } from './resilience.js';
+import { QUALITY_BAR } from './prompts.js';
 
 export interface DispatchCtx {
   /** 已派工次数（含已结束的） */
@@ -23,9 +24,11 @@ export interface DispatchCtx {
 
 const MAX_SUMMARY = 4000;
 
-function buildWorkOrder(p: { title: string; instructions: string; files: string[]; acceptance: string }): string {
+export function buildWorkOrder(p: { title: string; instructions: string; files: string[]; acceptance: string; quality?: string }): string {
   const files = p.files.length > 0 ? p.files.map((f) => `- ${f}`).join('\n') : '（未限定，请只改与工单直接相关的文件）';
-  return `# 工单：${p.title}\n\n## 说明\n${p.instructions}\n\n## 允许修改的文件\n${files}\n\n## 验收标准\n${p.acceptance}`;
+  const quality = p.quality?.trim() ? `\n\n## 这张工单的质量要求\n${p.quality.trim()}` : '';
+  // 质量底线由程序强制附上：主模型经常只写"能跑就行"，不靠它自觉
+  return `# 工单：${p.title}\n\n## 说明\n${p.instructions}\n\n## 允许修改的文件\n${files}\n\n## 验收标准（必须可执行、可观察）\n${p.acceptance}${quality}\n\n${QUALITY_BAR}`;
 }
 
 function newRunId(): string {
@@ -42,7 +45,15 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
       title: Type.String({ description: '工单标题' }),
       instructions: Type.String({ description: '具体要做什么' }),
       files: Type.Array(Type.String(), { description: '允许修改的文件或目录' }),
-      acceptance: Type.String({ description: '验收标准，最好是可执行的检查' }),
+      acceptance: Type.String({
+        description: '验收标准：必须是可执行的命令或可观察的结果（例如"npm test 全绿"、"inspect_page issues=0"）。禁止写"功能正常"这类空话。',
+      }),
+      quality: Type.Optional(
+        Type.String({
+          description:
+            '这张工单的质量要求（有界面时必填）：具体到什么样算好，例如"卡片间距统一 12px、底部工具栏不换行、1280 窄屏无横向滚动"。程序还会自动附上通用质量底线。',
+        }),
+      ),
     }),
     executionMode: 'sequential',
     async execute(_toolCallId, params, signal) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 // 思考块：进行中就直接把正文流出来（用户要看过程），结束后折成一行但随时点得开。
 function useTicker(active: boolean, startedAt: number): number {
@@ -40,6 +40,16 @@ export function ThinkingBlock({ text, done, durationMs }: { text: string; done: 
   const body = text.trim();
   const secs = durationMs > 0 ? Math.max(1, Math.round(durationMs / 1000)) : 0;
 
+  // 思考是流式的：新内容要出现在看得见的地方，所以正文滚到底部跟随。
+  // 用户自己往上翻（不在底部）时暂停跟随，免得抢他的滚动位置。
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const stick = useRef(true);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el || !open || !stick.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [text, open]);
+
   return (
     <div className="anim-fade my-1.5">
       <button
@@ -78,7 +88,14 @@ export function ThinkingBlock({ text, done, durationMs }: { text: string; done: 
       {open && (
         <div className="mt-1 ml-1 border-l border-line pl-3 text-[12.5px] leading-[1.7] text-fg-subtle">
           {body ? (
-            <div className="max-h-72 overflow-auto whitespace-pre-wrap break-words pr-1">
+            <div
+              ref={bodyRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+              }}
+              className="max-h-72 overflow-auto whitespace-pre-wrap break-words pr-1"
+            >
               {text}
               {!done && <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-fg-faint align-middle" />}
             </div>

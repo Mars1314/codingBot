@@ -137,6 +137,23 @@ export interface ContextUsageInfo {
   percent: number | null;
 }
 
+/** 页面质量审计发现的一个问题（由内置浏览器的结构化检查产出，不是模型主观判断） */
+export interface AuditIssue {
+  /** 问题类型：h-overflow / out-of-view / tiny-target / overlap / image-broken / blank / console-error */
+  kind: string;
+  /** 人话描述，例如「点击区 18×18，小于 24px」 */
+  detail: string;
+  /** 出问题的元素选择器（尽力而为） */
+  selector?: string;
+}
+
+export interface AuditCounts {
+  elements: number;
+  clickable: number;
+  textLen: number;
+  viewport: number;
+}
+
 export type UiEvent =
   | { t: 'status'; status: TaskStatus }
   | { t: 'user'; text: string; attachments?: AttachmentMeta[] }
@@ -167,6 +184,18 @@ export type UiEvent =
   | { t: 'check'; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
   /** 内置浏览器截图：url/title 给人看，attachment 是存好的 png */
   | { t: 'browser_shot'; scope: Scope; runId?: string; url: string; title: string; attachment: AttachmentMeta; text?: string }
+  /** 页面质量审计：结构化问题清单，主模型据此判定能不能收工 */
+  | {
+      t: 'audit';
+      scope: Scope;
+      runId?: string;
+      url: string;
+      title?: string;
+      ok: boolean;
+      issues: AuditIssue[];
+      counts?: AuditCounts;
+      consoleErrors?: number;
+    }
   /** 主模型挂了，自动换成另一个模型顶上继续做 */
   | { t: 'failover'; from: string; to: string; reason: string; ok: boolean }
   /** 面向用户的人话诊断（含已自动尝试的动作和用户可做的事） */

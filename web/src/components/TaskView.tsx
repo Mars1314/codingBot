@@ -9,6 +9,7 @@ import { Composer } from './Composer';
 import { CopyButton, Markdown } from './Markdown';
 import { PlanList } from './PlanList';
 import { BrowserShot } from './BrowserShot';
+import { AuditCard } from './AuditCard';
 import { ContinueBar, RetryBanner } from './RetryBanner';
 import { STATUS_TEXT, StatusDot, money } from './Sidebar';
 import { ThinkingBlock, ThinkingIndicator } from './Thinking';
@@ -315,6 +316,19 @@ export function TaskView() {
                   return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">已合并到 {it.into}（{it.commit.slice(0, 7)}）</div>;
                 case 'check':
                   return <CheckCard key={it.seq} it={it} />;
+                case 'audit':
+                  return (
+                    <div key={it.seq} className="pl-9">
+                      <AuditCard
+                        url={it.url}
+                        {...(it.title ? { title: it.title } : {})}
+                        ok={it.ok}
+                        issues={it.issues}
+                        {...(it.counts ? { counts: it.counts } : {})}
+                        {...(it.consoleErrors ? { consoleErrors: it.consoleErrors } : {})}
+                      />
+                    </div>
+                  );
                 case 'browser_shot':
                   return (
                     <BrowserShot
