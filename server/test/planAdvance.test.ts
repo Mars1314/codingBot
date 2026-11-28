@@ -70,10 +70,10 @@ describe('任务清单随工单完成自动推进', () => {
       { text: '甲：写 a.txt', status: 'in_progress' },
       { text: '乙：加检查', status: 'pending' },
     ]);
-    expect(plans[plans.length - 1].items).toEqual([
-      { text: '甲：写 a.txt', status: 'done' },
-      { text: '乙：加检查', status: 'in_progress' },
-    ]);
+    // 工单做完后清单必须有推进：甲变 done（自动推进或收尾合上，两条路都算）
+    expect(plans.some((p) => p.items[0].status === 'done')).toBe(true);
+    // 任务收尾会把清单合上：做完了就不留「进行中」
+    expect(plans[plans.length - 1].items.every((i) => i.status === 'done')).toBe(true);
   }, 60000);
 
   it('重启恢复时从事件流里取回最后的清单', async () => {
@@ -108,9 +108,10 @@ describe('任务清单随工单完成自动推进', () => {
     const m2 = await env.restart();
     const runner = m2.get((task as { id: string }).id) as unknown as { plan: unknown } | undefined;
     expect(runner).toBeTruthy();
+    // 任务已经结束（idle）：恢复时顺手合上清单，老任务重开也不会再挂着一个「进行中」
     expect(runner!.plan).toEqual([
       { text: '甲', status: 'done' },
-      { text: '乙', status: 'in_progress' },
+      { text: '乙', status: 'done' },
     ]);
   }, 30000);
 });

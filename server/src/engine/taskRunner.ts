@@ -23,6 +23,7 @@ import type {
 } from '../types.js';
 import { makeDispatchWorker } from './dispatchWorker.js';
 import { createBrowserTool } from './browserTool.js';
+import { closePlan } from './planClose.js';
 import { normalizeThinkingPayload } from './thinkingCompat.js';
 import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
@@ -107,6 +108,8 @@ export class TaskRunner {
   private lastContext: ContextUsageInfo | null = null;
   /** 当前的计划快照。工单完成时据此自动推进状态，界面不必等模型再调 update_plan */
   private plan: PlanItem[] | null = null;
+  /** 本轮清单是否已经收尾合上（主模型重新写清单时复位） */
+  private planClosed = false;
   private readonly pending = new Map<string, PendingApproval>();
   /** "本任务内同类操作都允许"，任务对象存在期间有效 */
   private readonly allowedKinds = new Set<'edit' | 'bash'>();
@@ -183,6 +186,12 @@ export class TaskRunner {
       if (runner.lastContext && lastPlan) break;
     }
     runner.plan = lastPlan;
+    // 历史遗留：任务早就结束了，清单却还挂着一个「进行中」（老版本收尾不拉清单）。
+    // 恢复时补一条「合上」的清单，老任务重新打开也不会再显示「1/4 完成 + 转圈」。
+    if (lastPlan) {
+      const terminal = task.status === 'idle' || task.status === 'error' || task.status === 'aborted';
+      if (terminal) await runner.closePlanOnEnd(task.status === 'idle' ? 'done' : 'stopped');
+    }
     // 审批等待队列只存在内存里，重启后已无法被用户点了。若事件流里还有没回应的审批，
     // 补一条 deny，让它显示为"已失效"，避免出现"任务已完成 + 仍可点批准"的矛盾状态。
     const resolved = new Set(
@@ -269,6 +278,7 @@ export class TaskRunner {
       }
     }
     this.aborting = false;
+    await this.closePlanOnEnd('stopped');
     await this.setStatus('aborted');
   }
 
@@ -529,7 +539,25 @@ export class TaskRunner {
 
   private async finish(status: 'idle' | 'error'): Promise<void> {
     this.task.unread = true;
+    // 清单不能停在「进行中」：任务结束了就该合上（用户报过做完了清单还在转圈）
+    await this.closePlanOnEnd(status === 'idle' ? 'done' : 'stopped');
     await this.setStatus(status);
+  }
+
+  /**
+   * 任务收尾时把清单合上。清单全靠主模型自己 update_plan 维护，它忘了写，
+   * 界面就会永远停在最后那次写入——正常结束就收成完成，异常/中止就退回待办。
+   */
+  private async closePlanOnEnd(outcome: 'done' | 'stopped'): Promise<void> {
+    if (!this.plan) return;
+    const next = closePlan(this.plan, outcome);
+    if (next === this.plan) {
+      this.planClosed = true;
+      return;
+    }
+    this.plan = next;
+    this.planClosed = true;
+    await this.emit({ t: 'plan', items: next }).catch(() => undefined);
   }
 
   private async systemPrompt(base: string, hint: string): Promise<string> {
@@ -634,6 +662,7 @@ export class TaskRunner {
         const running = items.filter((i) => i.status === 'in_progress').length;
         if (running > 1) return reject('同时只能有一项是 in_progress，请把其它的改成 pending 或 done。');
         this.plan = items;
+        this.planClosed = false;
         await this.emit({ t: 'plan', items });
         return { content: [{ type: 'text' as const, text: '计划已更新' }], details: {} };
       },
@@ -914,7 +943,8 @@ export class TaskRunner {
     }
     // 工单做完就立刻把清单推进一格：把当前 in_progress 标成 done，下一项标成 in_progress。
     // 这样用户不用等主模型再调 update_plan 才看到进度变化；模型后续整体替换仍然有效。
-    if (run.status === 'done' && this.plan) {
+    // 清单已经收尾合上就别再推进：否则又冒出一个「进行中」，界面上永远转圈
+    if (run.status === 'done' && this.plan && !this.planClosed) {
       const cur = this.plan.findIndex((it) => it.status === 'in_progress');
       if (cur >= 0) {
         const next = this.plan.map((it) => ({ ...it }));

@@ -654,12 +654,14 @@ describe('update_plan（S2b）', () => {
     const r = await env.manager.create({ prompt: '做个页面', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
     await r.whenIdle();
     const plans = await planEvents(r.task.id);
-    expect(plans).toHaveLength(1);
     expect(plans[0].items).toEqual([
       { text: '读一下项目结构', status: 'done' },
       { text: '写页面', status: 'in_progress' },
       { text: '加测试', status: 'pending' },
     ]);
+    // 任务收尾会再发一条「合上」的清单：做完了就不留进行中（用户报过的转圈问题）
+    const closed = plans[plans.length - 1];
+    expect(closed.items.every((i) => i.status === 'done')).toBe(true);
   }, 60000);
 
   it('update_plan：空清单、超过 12 项、文字过长、两个进行中都会被拒绝并带原因', async () => {
@@ -713,8 +715,9 @@ describe('update_plan（S2b）', () => {
     const r = await env.manager.create({ prompt: '随便', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
     await r.whenIdle();
     const plans = await planEvents(r.task.id);
-    expect(plans).toHaveLength(1);
     expect(plans[0].items).toEqual([{ text: '第一步', status: 'in_progress' }]);
+    // 收尾时会再发一条合上的清单（不留下进行中）
+    expect(plans[plans.length - 1].items).toEqual([{ text: '第一步', status: 'done' }]);
     // 工具调用没被当成未知工具（未知工具会给出 isError 的 tool_end）
     const ends = (await env.store.readEvents(r.task.id))
       .map((e) => e.event)
