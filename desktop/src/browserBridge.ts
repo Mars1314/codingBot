@@ -371,16 +371,55 @@ async function inspect(body: ShotBody): Promise<AuditOutcome> {
     win.webContents.on('render-process-gone', () => {
       consoleErrors += 1;
     });
+    let loadError = '';
+    win.webContents.on('did-fail-load', (...args: unknown[]) => {
+      const code = args[1];
+      const desc = args[2];
+      loadError = `${String(code)} ${String(desc)}`;
+    });
     await win.loadURL(url);
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+    // 页面可能还在渲染。不等到真正画出来就量，会把「空白」当成「零问题」——假 PASS。
+    const drawable = async () => {
+      try {
+        return Boolean(
+          await win.webContents.executeJavaScript(
+            "document.readyState !== 'loading' && !!document.body && document.body.children.length > 0 && document.body.getBoundingClientRect().height > 0",
+          ),
+        );
+      } catch {
+        return false;
+      }
+    };
+    let isReady = await drawable();
+    for (let i = 0; i < 20 && !isReady; i += 1) {
+      await new Promise((r) => setTimeout(r, 250));
+      isReady = await drawable();
+    }
     const raw = (await win.webContents.executeJavaScript(AUDIT_SCRIPT)) as Partial<AuditOutcome> | undefined;
     const issues = Array.isArray(raw?.issues) ? raw!.issues! : [];
+    const counts = raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: width };
+    // 审查脚本没返回结果、或页面压根没东西，都不能算通过
+    if (!Array.isArray(raw?.issues)) {
+      issues.push({ kind: 'audit-failed', detail: '审查脚本没有返回结果（页面可能崩溃或还没渲染），这次审查不算通过' });
+    } else if (!isReady || (counts.elements ?? 0) === 0) {
+      issues.push({ kind: 'not-ready', detail: '等待期间页面没有渲染出可视内容（空白或还在加载），这次审查不算通过' });
+    }
+    // 打不开的页面（404/500/连不上）也是一张能渲染的页面，不拦下来就会被当成「零问题」通过
+    const pageTitle = String(raw?.title ?? '').trim();
+    if (loadError) {
+      issues.push({ kind: 'load-failed', detail: `页面没打开成功：${loadError}` });
+    } else if (/^(error response|error|not found|bad gateway|service unavailable)$/i.test(pageTitle) || /^(404|500|502|503)\b/.test(pageTitle)) {
+      issues.push({ kind: 'load-failed', detail: `打开的是一个报错页面（标题「${pageTitle}」），不是真正的界面` });
+    } else if ((counts.textLen ?? 0) === 0 && (counts.elements ?? 0) <= 5) {
+      issues.push({ kind: 'blank', detail: '页面上没有任何文字，元素也几乎为空——多半是白屏或加载失败' });
+    }
     return {
       url: win.webContents.getURL() || url,
       title: String(raw?.title ?? ''),
       ok: issues.length === 0,
       issues,
-      counts: raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: width },
+      counts,
       consoleErrors,
     };
   } finally {
