@@ -367,7 +367,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
             onClick={() => fileInput.current?.click()}
             title="添加附件（也可以粘贴或拖拽文件）"
             aria-label="添加附件"
-            className="flex h-7 w-7 items-center justify-center rounded-full text-[15px] text-fg-subtle hover:bg-hover"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[15px] text-fg-subtle hover:bg-hover"
           >
             ＋
           </button>
@@ -403,7 +403,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
               type="button"
               onClick={() => void submit()}
               disabled={!text.trim() || busy || queued}
-              className="ml-1 flex h-7 w-7 items-center justify-center rounded-full bg-fg text-[14px] font-bold text-app disabled:bg-surface disabled:text-fg-faint"
+              className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-fg text-[14px] font-bold text-app disabled:bg-surface disabled:text-fg-faint"
               title="发送"
             >
               ↑
