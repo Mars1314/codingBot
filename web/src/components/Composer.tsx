@@ -61,7 +61,7 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
         type="button"
         onClick={() => setOpen((v) => !v)}
         title="打工模型的权限模式"
-        className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
+        className={`flex min-h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
       >
         {value === 'full' ? '⚠ ' : ''}
         {MODE_LABEL[value]}
@@ -298,11 +298,11 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
               value={project}
               onChange={(e) => actions.setDraftProject(e.target.value)}
               placeholder="项目目录的完整路径，例如 D:\code\my-app"
-              className="min-w-0 flex-1 bg-transparent placeholder:text-fg-faint"
+              className="min-h-7 min-w-0 flex-1 bg-transparent placeholder:text-fg-faint"
             />
           )}
           {isDesktop() && (
-            <button type="button" onClick={() => void actions.pickFolder()} className="shrink-0 rounded px-1.5 py-0.5 text-fg-subtle hover:bg-hover" title="选择文件夹">
+            <button type="button" onClick={() => void actions.pickFolder()} className="flex min-h-7 shrink-0 items-center rounded px-2 text-fg-subtle hover:bg-hover" title="选择文件夹">
               浏览…
             </button>
           )}

@@ -14,7 +14,7 @@ export function ContextRing({ usage, busy, onCompact }: { usage: ContextUsageInf
         onClick={onCompact}
         disabled={busy}
         title={`上下文已用 ${pct === null ? '未知' : `${pct.toFixed(0)}%`}（点击压缩）`}
-        className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 py-1 text-[11px] text-fg-faint hover:bg-hover hover:text-fg-subtle disabled:opacity-50"
+      className="flex min-h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] text-fg-faint hover:bg-hover hover:text-fg-subtle disabled:opacity-50"
       >
         <span
           className="inline-block h-3.5 w-3.5 rounded-full"
