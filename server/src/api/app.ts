@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
@@ -24,6 +24,26 @@ class HttpError extends Error {
 }
 const bad = (m: string) => new HttpError(400, m);
 const notFound = (m: string) => new HttpError(404, m);
+
+/** 向上找 package.json 报版本号：装完新包先打 /api/health，能确认跑的是哪一版 */
+function appVersion(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 5; i += 1) {
+    const file = path.join(dir, 'package.json');
+    if (existsSync(file)) {
+      try {
+        const version = (JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }).version;
+        if (typeof version === 'string' && version) return version;
+      } catch {
+        // 读不动就继续往上找
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return 'unknown';
+}
 
 function asObject(v: unknown): Record<string, unknown> {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw bad('请求体必须是 JSON 对象');
@@ -278,6 +298,9 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
       throw toHttp(e);
     }
   });
+
+  // 版本探针：确认跑的是哪一版、活了多少秒（排查「装了新版没生效」用）
+  app.get('/api/health', async () => ({ ok: true, version: appVersion(), uptimeSec: Math.round(process.uptime()) }));
 
   // ------------------------------------------------------------ 任务
   app.get('/api/tasks', async () => svc.manager.list());
