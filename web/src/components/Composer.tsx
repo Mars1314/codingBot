@@ -4,6 +4,7 @@ import { isDesktop } from '../platform';
 import type { ModelRef, PermissionMode } from '../types';
 import { ContextRing } from './ContextRing';
 import { ModelPicker } from './ModelPicker';
+import { Popover } from './Popover';
 import {
   AttachmentStrip,
   MAX_ATTACHMENTS,
@@ -55,9 +56,11 @@ function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCo
 
 function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange: (m: PermissionMode) => void }) {
   const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
   return (
     <div className="relative">
       <button
+        ref={btn}
         type="button"
         onClick={() => setOpen((v) => !v)}
         title="工人的权限模式"
@@ -67,27 +70,30 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
         {MODE_LABEL[value]}
         <span className="text-[9px]">▴</span>
       </button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
-          <div className="absolute bottom-full left-0 z-30 mb-1 w-[220px] overflow-hidden rounded-lg border border-line-strong bg-card py-1 shadow-xl">
-            {(Object.keys(MODE_LABEL) as PermissionMode[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onChange(m);
-                }}
-                className={`flex w-full flex-col items-start px-3 py-1.5 text-left hover:bg-hover ${m === value ? 'bg-surface' : ''}`}
-              >
-                <span className="text-[12px]">{MODE_LABEL[m]}</span>
-                <span className="text-[11px] text-fg-faint">{MODE_HINT[m]}</span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+      {/* 同样走 portal：挂在 overflow-hidden 的卡片里会被裁掉 */}
+      <Popover
+        open={open}
+        anchorRef={btn}
+        onClose={() => setOpen(false)}
+        align="left"
+        maxWidth={220}
+        className="rounded-lg border border-line-strong bg-card py-1 shadow-xl"
+      >
+        {(Object.keys(MODE_LABEL) as PermissionMode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onChange(m);
+            }}
+            className={`flex w-full flex-col items-start px-3 py-1.5 text-left hover:bg-hover ${m === value ? 'bg-surface' : ''}`}
+          >
+            <span className="text-[12px]">{MODE_LABEL[m]}</span>
+            <span className="text-[11px] text-fg-faint">{MODE_HINT[m]}</span>
+          </button>
+        ))}
+      </Popover>
     </div>
   );
 }

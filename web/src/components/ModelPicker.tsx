@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { ModelInfo, ModelRef, ThinkingLevel } from '../types';
+import { Popover } from './Popover';
 
 export const LEVEL_LABEL: Record<string, string> = { off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
 
@@ -30,16 +31,7 @@ export function ModelPicker(props: {
   const { label, hint, value, models, onChange, onNeedKey, disabled } = props;
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
-  const box = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, [open]);
+  const btn = useRef<HTMLButtonElement>(null);
 
   const current = value ? models.find((m) => m.provider === value.provider && m.id === value.modelId) : undefined;
   const { groups, hidden, total } = useMemo(() => {
@@ -55,8 +47,9 @@ export function ModelPicker(props: {
   const levelText = current && current.thinkingLevels.length > 1 && value ? ` · ${LEVEL_LABEL[value.thinkingLevel] ?? value.thinkingLevel}` : '';
 
   return (
-    <div ref={box} className="relative">
+    <div className="relative">
       <button
+        ref={btn}
         type="button"
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
@@ -67,17 +60,25 @@ export function ModelPicker(props: {
         <span className="truncate">{value ? `${current?.name ?? value.modelId}${levelText}` : '选择模型'}</span>
         <span className="text-[10px]">▾</span>
       </button>
-      {open && (
-        <div className="absolute bottom-full right-0 z-30 mb-2 w-[340px] rounded-xl border border-line-strong bg-card p-2 shadow-xl">
+      {/* 浮层走 portal：输入卡片是 overflow-hidden，挂在卡片里的 absolute 会被裁掉 */}
+      <Popover
+        open={open}
+        anchorRef={btn}
+        onClose={() => setOpen(false)}
+        align="right"
+        maxWidth={340}
+        className="rounded-xl border border-line-strong bg-card p-2 shadow-xl"
+      >
+        <div className="flex min-h-0 flex-1 flex-col">
           <div className="px-2 pb-1 pt-0.5 text-[11px] text-fg-faint">{hint}</div>
           <input
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="搜索模型或 provider"
-            className="mb-2 w-full rounded-lg border border-line bg-app px-2 py-1.5 text-[12px] focus:border-brand"
+            className="mb-2 w-full shrink-0 rounded-lg border border-line bg-app px-2 py-1.5 text-[12px] focus:border-brand"
           />
-          <div className="max-h-[300px] overflow-y-auto">
+          <div className="min-h-0 max-h-[300px] flex-1 overflow-y-auto">
             {groups.length === 0 && (
               <div className="px-2 py-3 text-[12px] text-fg-subtle">
                 还没有可用的模型。
@@ -118,7 +119,7 @@ export function ModelPicker(props: {
             {hidden > 0 && <div className="px-2 py-1 text-[11px] text-fg-faint">另有 {hidden} 个模型未配置密钥，搜索可以看到</div>}
           </div>
           {current && current.thinkingLevels.length > 1 && value && (
-            <div className="mt-2 flex items-center justify-between border-t border-line px-2 pt-2 text-[12px]">
+            <div className="mt-2 flex shrink-0 items-center justify-between border-t border-line px-2 pt-2 text-[12px]">
               <span className="text-fg-subtle">思考强度</span>
               <select
                 value={value.thinkingLevel}
@@ -134,7 +135,7 @@ export function ModelPicker(props: {
             </div>
           )}
         </div>
-      )}
+      </Popover>
     </div>
   );
 }
