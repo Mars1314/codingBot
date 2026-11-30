@@ -35,6 +35,7 @@ import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSe
 import type { InlineExtensions, PiSession } from './pi.js';
 import { QUALITY_BAR, SUPERVISOR_MEMORY_HINT, SUPERVISOR_PROMPT, WORKER_PERMISSION_HINT, WORKER_PROMPT } from './prompts.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
+import { REVIEW_NUDGE, createReviewTool } from './reviewGate.js';
 import type { RecoveryPolicy, RetryReporter } from './resilience.js';
 import { makeRunCheck } from './runCheck.js';
 import { createPageAuditTool } from './pageAudit.js';
@@ -80,7 +81,7 @@ export class TaskBusyError extends Error {
   }
 }
 
-const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'inspect_page', 'propose_memory', 'update_plan'];
+const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'inspect_page', 'review_delivery', 'propose_memory', 'update_plan'];
 /** 打工模型：文件工具 + 内置浏览器（browser 是自定义工具，单独挂） */
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
@@ -111,6 +112,11 @@ export class TaskRunner {
   private plan: PlanItem[] | null = null;
   /** 本轮清单是否已经收尾合上（主模型重新写清单时复位） */
   private planClosed = false;
+  /**
+   * 最近一次交付审查。gen = 审查当时的派工次数：
+   * 之后又派了工（gen < workerRuns.length）就说明审的不是最新一版交付，要重审。
+   */
+  private review: { gen: number; verdict: 'pass' | 'rework' } | null = null;
   private readonly pending = new Map<string, PendingApproval>();
   /** "本任务内同类操作都允许"，任务对象存在期间有效 */
   private readonly allowedKinds = new Set<'edit' | 'bash'>();
@@ -472,6 +478,8 @@ export class TaskRunner {
     this.aborting = false;
     const ctl = new AbortController();
     this.abortCtl = ctl;
+    // 本轮开跑前的派工次数：只有本轮真的派了工，才要求做交付审查（纯追问 / 重启续聊不要求）
+    const runsAtStart = this.task.workerRuns.length;
     try {
       await this.emit({ t: 'user', text, ...(attachments.length > 0 ? { attachments } : {}) });
       await this.deps.scheduler.acquire(id, () => void this.setStatus('queued'));
@@ -511,6 +519,7 @@ export class TaskRunner {
         const rescued = await this.failover(text, err, ctl.signal);
         if (this.aborting) return;
         if (rescued.ok) {
+          await this.enforceReview(ctl.signal, runsAtStart);
           await this.finish('idle');
           return;
         }
@@ -523,6 +532,8 @@ export class TaskRunner {
         await this.emit({ t: 'diagnosis', ...diag });
         await this.finish('error');
       } else {
+        // 收工前必须过交付审查：派过工就得审最新这一版，审不了就如实标注，不假装审过
+        await this.enforceReview(ctl.signal, runsAtStart);
         await this.finish('idle');
       }
     } catch (e) {
@@ -535,6 +546,47 @@ export class TaskRunner {
       this.abortCtl = null;
       this.deps.scheduler.release(id);
       this.deps.dirLocks.release(this.task.workDir, id);
+    }
+  }
+
+  /**
+   * 收工前的交付审查闸门。
+   *
+   * 主模型天然容易把「工人说做完了 + 测试过了」当成交付完成——那只是「有没有做这个活」，
+   * 不回答「该不该这么做」「做出来的东西在不在正确的位置上」。所以这里由程序强制：
+   * 派过工就必须调 review_delivery 审最新一版；没审就把它拉回来补一次；
+   * 补了还不审，就在时间线上如实标一条「本轮没做交付审查」，绝不假装审过。
+   */
+  private async enforceReview(signal: AbortSignal | undefined, runsAtStart: number): Promise<void> {
+    const runs = this.task.workerRuns.length;
+    if (runs <= runsAtStart) return; // 本轮没派工（只是问答 / 重启后追问），不要求审查
+    const stale = () => this.review === null || this.review.gen < runs;
+    if (stale()) {
+      try {
+        const session = await this.ensureSession();
+        if (signal?.aborted) return;
+        await session.prompt(REVIEW_NUDGE);
+      } catch {
+        // 补审这轮失败不该拖垮收工：下面如实标注没审
+      }
+      if (signal?.aborted) return;
+    }
+    if (stale()) {
+      await this.emit({
+        t: 'review',
+        scope: 'supervisor',
+        verdict: 'skipped',
+        message: '这一轮派了工，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
+      });
+      return;
+    }
+    if (this.review?.verdict === 'rework' && this.review.gen === runs) {
+      await this.emit({
+        t: 'review',
+        scope: 'supervisor',
+        verdict: 'skipped',
+        message: '审查结论是「要返工」，但之后没有派新的工单：问题还挂在交付物上。',
+      });
     }
   }
 
@@ -682,6 +734,15 @@ export class TaskRunner {
       },
     });
 
+    // 交付审查：不只看「工人做没做」，还要判「该不该这么做、放的位置对不对」
+    const reviewTool = createReviewTool({
+      onEvent: (e) => void this.emit(e),
+      scope: () => 'supervisor' as const,
+      onRecord: (r) => {
+        this.review = { gen: this.task.workerRuns.length, verdict: r.verdict };
+      },
+    });
+
     const { session } = await createAgentSession({
       cwd: t.workDir,
       agentDir: paths.piAgentDir(),
@@ -689,7 +750,7 @@ export class TaskRunner {
       model,
       thinkingLevel: ref.thinkingLevel,
       tools: SUPERVISOR_TOOLS,
-      customTools: [dispatch, runCheck, pageAudit, proposeMemory, updatePlan] as never,
+      customTools: [dispatch, runCheck, pageAudit, reviewTool, proposeMemory, updatePlan] as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,

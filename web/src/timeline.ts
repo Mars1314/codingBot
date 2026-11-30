@@ -9,6 +9,19 @@ export type TimelineItem =
   | { kind: 'check'; seq: number; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
 | { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
   | { kind: 'audit'; seq: number; url: string; title?: string; ok: boolean; issues: AuditIssue[]; counts?: AuditCounts; consoleErrors?: number }
+  /** 交付审查：不只看做没做，还判该不该这么做、位置对不对 */
+  | {
+      kind: 'review';
+      seq: number;
+      verdict: 'pass' | 'rework' | 'skipped';
+      demand?: string;
+      items?: { name: string; where: string; ok: boolean; note?: string }[];
+      placement?: string;
+      rationale?: string;
+      extras?: string;
+      rework?: string;
+      message?: string;
+    }
   | { kind: 'failover'; seq: number; from: string; to: string; reason: string; ok: boolean }
   | { kind: 'diagnosis'; seq: number; title: string; detail: string; actions: string[]; advice: string[] }
   | { kind: 'approval'; seq: number; approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }
@@ -237,6 +250,20 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         break;
       case 'check':
         items.push({ kind: 'check', seq, exitCode: e.exitCode, timedOut: e.timedOut, durationMs: e.durationMs, output: e.output });
+        break;
+      case 'review':
+        items.push({
+          kind: 'review',
+          seq,
+          verdict: e.verdict,
+          ...(e.demand ? { demand: e.demand } : {}),
+          ...(e.items ? { items: e.items } : {}),
+          ...(e.placement ? { placement: e.placement } : {}),
+          ...(e.rationale ? { rationale: e.rationale } : {}),
+          ...(e.extras ? { extras: e.extras } : {}),
+          ...(e.rework ? { rework: e.rework } : {}),
+          ...(e.message ? { message: e.message } : {}),
+        });
         break;
       case 'browser_shot':
         items.push({ kind: 'browser_shot', seq, url: e.url, title: e.title, attachment: e.attachment, text: e.text });

@@ -198,6 +198,23 @@ export type UiEvent =
     }
   /** 主模型挂了，自动换成另一个模型顶上继续做 */
   | { t: 'failover'; from: string; to: string; reason: string; ok: boolean }
+  /**
+   * 主模型的交付审查结论（review_delivery）。
+   * 不只判「做没做」，还判「该不该这么做」：每项交付物的位置/比例/顺序对不对、方案本身合不合理。
+   * verdict=skipped 表示派过工但程序没等到审查就收工了——如实告诉用户，不假装审过。
+   */
+  | {
+      t: 'review';
+      scope: Scope;
+      verdict: 'pass' | 'rework' | 'skipped';
+      demand?: string;
+      items?: { name: string; where: string; ok: boolean; note?: string }[];
+      placement?: string;
+      rationale?: string;
+      extras?: string;
+      rework?: string;
+      message?: string;
+    }
   /** 面向用户的人话诊断（含已自动尝试的动作和用户可做的事） */
   | { t: 'diagnosis'; title: string; detail: string; actions: string[]; advice: string[] }
   | { t: 'approval_request'; approval: ApprovalInfo }

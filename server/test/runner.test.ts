@@ -19,6 +19,15 @@ type Faux = Awaited<ReturnType<typeof registerFaux>>;
 const ref = (provider: string, modelId: string): ModelRef => ({ provider, modelId, thinkingLevel: 'off' });
 const dispatchCall = (title: string, file: string) =>
   fauxToolCall('dispatch_worker', { title, instructions: `创建 ${file}`, files: [file], acceptance: '文件存在' });
+/** 收工前的交付审查（主模型必须回答「该不该这么做、位置对不对」） */
+const reviewCall = (verdict: 'pass' | 'rework' = 'pass') =>
+  fauxToolCall('review_delivery', {
+    demand: '在项目里创建指定文件并跑通检查',
+    items: [{ name: '目标文件', where: '项目根目录下，路径与工单要求一致，内容正是要写的那段', ok: true }],
+    placement: '文件落在项目根目录，没有写到子目录或多建文件，内容和工单要求一致',
+    rationale: '需求就是新建这个文件，做法符合项目已有布局约定，检查也已经跑通，没有多余改动',
+    ...(verdict === 'rework' ? { verdict, rework: '内容不对，按工单要求重写这个文件' } : { verdict }),
+  });
 
 /** 主模型：派工 → run_check → 收尾；打工：写文件 → 汇报 */
 function scriptHappyPath(sup: Faux, wrk: Faux, file: string, content: string, final: string) {
@@ -29,6 +38,7 @@ function scriptHappyPath(sup: Faux, wrk: Faux, file: string, content: string, fi
   sup.setResponses([
     fauxAssistantMessage([dispatchCall(`写 ${file}`, file)], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('run_check', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([reviewCall()], { stopReason: 'toolUse' }),
     fauxAssistantMessage(final),
   ]);
 }
@@ -71,7 +81,11 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
 
     const evs = await events(runner);
     expect(evs.map((e) => e.seq)).toEqual(evs.map((_, i) => i + 1)); // 从 1 开始连续递增
-    expect(new Set(types(evs))).toEqual(new Set(['user', 'status', 'tool_start', 'tool_end', 'worker_run', 'assistant_delta', 'assistant_end', 'check', 'context']));
+    expect(new Set(types(evs))).toEqual(new Set(['user', 'status', 'tool_start', 'tool_end', 'worker_run', 'assistant_delta', 'assistant_end', 'check', 'review', 'context']));
+    // 交付审查要落在时间线上，且是「审查通过」而不是被程序判定漏审
+    const review = evs.find((e) => e.event.t === 'review')!.event as { verdict: string; demand?: string };
+    expect(review.verdict).toBe('pass');
+    expect(review.demand).toContain('创建');
     const ctx = evs.filter((e) => e.event.t === 'context').map((e) => (e.event as { usage: { contextWindow: number } }).usage);
     expect(ctx.length).toBeGreaterThan(0);
     expect(ctx.every((u) => u.contextWindow > 0)).toBe(true);
@@ -108,6 +122,38 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
 
   // S1c 改了行为：重启后不再改记 idle，而是记为 error 并留一条说明，让用户点「继续」。
   // 已核对 HANDOFF-resilience-attachments.md S1「这条取代 HANDOFF-round2.md 里改记为 idle 的说法」。
+  it('派了工却不做交付审查：收工时如实标一条「未做审查」，不假装审过', async () => {
+    const sup = await registerFaux(env, 'faux-sup-nr', 'snr');
+    const wrk = await registerFaux(env, 'faux-wrk-nr', 'wnr');
+    wrk.setResponses([
+      fauxAssistantMessage([fauxToolCall('write', { path: 'a.txt', content: 'x\\n' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('写好了'),
+    ]);
+    sup.setResponses([
+      fauxAssistantMessage([dispatchCall('写 a.txt', 'a.txt')], { stopReason: 'toolUse' }),
+      // 第一次收工：没审
+      fauxAssistantMessage('都完成了'),
+      // 被程序拉回来补审之后，仍然不调 review_delivery
+      fauxAssistantMessage('还是完成了'),
+    ]);
+    const project = newProject();
+    const runner = await env.manager.create({
+      prompt: '创建 a.txt',
+      projectPath: project,
+      supervisor: ref('faux-sup-nr', 'snr'),
+      worker: ref('faux-wrk-nr', 'wnr'),
+    });
+    await runner.whenIdle();
+
+    expect(runner.task.status).toBe('idle');
+    const evs = await events(runner);
+    const reviews = evs.filter((e) => e.event.t === 'review');
+    expect(reviews).toHaveLength(1);
+    const rv = reviews[0].event as { verdict: string; message?: string };
+    expect(rv.verdict).toBe('skipped');
+    expect(rv.message).toContain('没有做交付审查');
+  });
+
   it('重启时上次没跑完的任务（running）被改记为 error，并留一条说明', async () => {
     await registerFaux(env, 'faux-sup', 's1');
     await registerFaux(env, 'faux-wrk', 'w1');

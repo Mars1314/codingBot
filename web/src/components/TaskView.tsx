@@ -160,6 +160,79 @@ function RunBlock({ d }: { d: RunDetail }) {
   );
 }
 
+/**
+ * 交付审查卡片：主模型收工时必须回答「该不该这么做、位置对不对」，
+ * 结论摆在时间线上给用户看，而不是埋在模型的一段话里。
+ */
+export function ReviewCard({ it }: { it: Extract<TimelineItem, { kind: 'review' }> }) {
+  const [open, setOpen] = useState(false);
+  const items = it.items ?? [];
+  const bad = items.filter((x) => !x.ok);
+  const tone = it.verdict === 'pass' ? 'border-ok/40' : it.verdict === 'rework' ? 'border-warn/50' : 'border-line';
+  const badge = it.verdict === 'pass' ? '审查通过' : it.verdict === 'rework' ? '要返工' : '未做审查';
+  const badgeTone = it.verdict === 'pass' ? 'text-ok' : it.verdict === 'rework' ? 'text-warn' : 'text-fg-faint';
+  return (
+    <div className={`my-2 rounded-xl border ${tone} bg-surface`}>
+      <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px]">
+        <span className="rounded bg-card px-1.5 text-[11px]">交付审查</span>
+        <span className={badgeTone}>{badge}</span>
+        {items.length > 0 && (
+          <span className="text-[11px] text-fg-faint">
+            {items.length} 项位置/关系 · {bad.length === 0 ? '全部对上' : `${bad.length} 项不对`}
+          </span>
+        )}
+        <span className="ml-auto text-[11px] text-fg-faint">{open ? '收起' : '展开'}</span>
+      </button>
+      {!open && it.demand && <div className="px-3 pb-2 text-[12px] text-fg-subtle">要的是：{it.demand}</div>}
+      {open && (
+        <div className="space-y-2 border-t border-line px-3 py-2 text-[12px]">
+          {it.demand && (
+            <div>
+              <span className="text-fg-faint">要的是什么：</span>
+              {it.demand}
+            </div>
+          )}
+          {items.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-fg-faint">逐项核对（位置 / 比例 / 关系）：</div>
+              {items.map((x, i) => (
+                <div key={`${x.name}-${i}`} className="flex gap-1.5">
+                  <span className={x.ok ? 'text-ok' : 'text-err'}>{x.ok ? '✓' : '✗'}</span>
+                  <span className="flex-1">
+                    <span className="text-fg">{x.name}</span>
+                    <span className="text-fg-faint"> — {x.where}</span>
+                    {x.note && <span className="text-err">（差在：{x.note}）</span>}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {it.placement && (
+            <div>
+              <span className="text-fg-faint">位置与关系：</span>
+              {it.placement}
+            </div>
+          )}
+          {it.rationale && (
+            <div>
+              <span className="text-fg-faint">该不该这么做：</span>
+              {it.rationale}
+            </div>
+          )}
+          {it.extras && (
+            <div>
+              <span className="text-fg-faint">多做 / 漏做：</span>
+              {it.extras}
+            </div>
+          )}
+          {it.rework && <div className="text-warn">返工要求：{it.rework}</div>}
+          {it.message && <div className="text-fg-subtle">{it.message}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CompactionNote({ it }: { it: Extract<TimelineItem, { kind: 'compaction' }> }) {
   if (!it.done) return <div className="anim-fade my-2 text-[12px] text-brand">正在压缩上下文…</div>;
   if (it.ok === false) return <div className="my-2 text-[12px] text-err">压缩上下文失败：{it.error ?? '未知错误'}</div>;
@@ -310,6 +383,8 @@ export function TaskView() {
                   );
                 case 'compaction':
                   return <CompactionNote key={it.seq} it={it} />;
+                case 'review':
+                  return <ReviewCard key={it.seq} it={it} />;
                 case 'memory':
                   return <MemoryCard key={it.seq} it={it} />;
                 case 'merged':
