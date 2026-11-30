@@ -129,6 +129,8 @@ export interface Actions {
   }) => Promise<void>;
   send: (text: string, attachmentIds?: string[]) => Promise<void>;
   abort: () => Promise<void>;
+  /** 点「继续」：服务端会带上上次的进度快照，模型接着做而不是重来 */
+  resume: () => Promise<void>;
   updateTask: (id: string, patch: { title?: string; pinned?: boolean; archived?: boolean; unread?: boolean; permissionMode?: PermissionMode; mode?: TaskMode }) => Promise<void>;
   patchModels: (patch: { supervisor?: ModelRef; worker?: ModelRef }) => Promise<void>;
   removeTask: (id: string, removeWorktree: boolean) => Promise<void>;
@@ -281,6 +283,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const id = stateRef.current.currentId;
         try {
           const task = await api<TaskRecord>('POST', `/api/tasks/${id}/abort`);
+          dispatch({ type: 'taskPatch', task });
+        } catch (e) {
+          fail(e);
+        }
+      },
+      resume: async () => {
+        const id = stateRef.current.currentId;
+        try {
+          const task = await api<TaskRecord>('POST', `/api/tasks/${id}/resume`);
           dispatch({ type: 'taskPatch', task });
         } catch (e) {
           fail(e);

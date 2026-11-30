@@ -18,11 +18,13 @@ import type {
   StoredEvent,
   TaskMode,
   TaskRecord,
+  TaskProgress,
   TaskStatus,
   UiEvent,
   WorkerRun,
 } from '../types.js';
 import { makeDispatchWorker } from './dispatchWorker.js';
+import { describeActualChanges } from './dispatchWorker.js';
 import { createBrowserTool } from './browserTool.js';
 import { closePlan } from './planClose.js';
 import { workerBudgetHint } from './promptsWorker.js';
@@ -30,6 +32,7 @@ import { adaptiveThinking, isAdaptiveThinkingError, modelKeyOf, normalizeThinkin
 import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
 import { mergeTask, taskChanges } from './gitOps.js';
+import { appendNote, ensureProjectNotes, notesSection, readProjectNotes, sessionNote } from '../storage/projectNotes.js';
 import type { ModelService } from './modelService.js';
 import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
 import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview } from './pi.js';
@@ -119,6 +122,42 @@ const SUPERVISOR_SOLO_TOOLS = [
 export function supervisorToolsFor(mode: 'crew' | 'solo' | undefined): string[] {
   return mode === 'solo' ? SUPERVISOR_SOLO_TOOLS : SUPERVISOR_TOOLS;
 }
+
+/** 把工具参数压成一行，用来记「上次到底在干什么」。续跑时这条信息最值钱。 */
+function briefArgs(args: unknown): string {
+  if (!args || typeof args !== 'object') return '';
+  const a = args as Record<string, unknown>;
+  const pick = a.path ?? a.file ?? a.url ?? a.command ?? a.title ?? a.query;
+  const s = typeof pick === 'string' ? pick.trim() : '';
+  return s ? ` ${s.slice(0, 120)}` : '';
+}
+
+/**
+ * 接力简报（纯函数，便于单测）。
+ * 用户的原话：「中断了点继续，主模型就不知道上次到哪了，这个也是个问题。」
+ * 所以这里把「做到哪、最后一步跑成什么、还差什么、不许重做」写死给模型看。
+ */
+export function composeResumeBrief(input: { title: string; progress: TaskProgress; openSteps: string[] }): string {
+  const p = input.progress;
+  const open = input.openSteps;
+  const lines = [
+    '【接力：下面是程序自动带上的上次进度，不是用户新提的需求】',
+    `- 这次任务：${input.title}`,
+    `- 上次停在哪：${p.orderTitle ? `工单「${p.orderTitle}」` : '还没开工单'}`,
+    p.lastTool ? `- 最后一步动作：${p.lastTool}` : '',
+    p.lastToolSummary ? `- 它返回了：${p.lastToolSummary.slice(0, 400)}` : '',
+    p.interruptedReason ? `- 中断原因：${p.interruptedReason}` : '',
+    open.length > 0 ? `- 还没做完：${open.slice(0, 8).join('；')}` : '',
+    '',
+    '要求：',
+    '1. 先用只读工具核对现状（文件到底改成什么样了），不要凭记忆下结论。',
+    '2. 上面这些里已经完成的部分，一律不许重做；尤其是已经通过检查的改动。',
+    '3. 从未完成的那一步接着做，直到整件事做完、验收通过。',
+    '4. 如果发现上次的做法本身有问题，先说明问题再改，不要闷头继续。',
+  ];
+  return lines.filter(Boolean).join('\n');
+}
+
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
 /**
@@ -169,6 +208,47 @@ export class TaskRunner {
   private workGen(): number {
     return this.task.workerRuns.length + this.ownEdits;
   }
+
+  /** 进度快照的当前值（老任务没有这个字段也能用） */
+  private progressSnapshot(): TaskProgress {
+    const p = this.task.progress;
+    return {
+      orderTitle: p?.orderTitle ?? null,
+      runId: p?.runId ?? null,
+      lastTool: p?.lastTool ?? null,
+      lastToolSummary: p?.lastToolSummary ?? null,
+      lastToolAt: p?.lastToolAt ?? null,
+      interruptedAt: p?.interruptedAt ?? null,
+      interruptedReason: p?.interruptedReason ?? null,
+      openSteps: p?.openSteps ?? [],
+      updatedAt: p?.updatedAt ?? 0,
+    };
+  }
+
+  /**
+   * 落盘进度。为什么每次工具结束都写：进程被杀、断电、用户直接关窗口，
+   * 内存里的东西全没了，而「刚才在改哪个文件、它返回了什么」正是续跑最需要的。
+   * 任务 json 只有几 KB，这点写盘代价可以忽略。
+   */
+  private async touchProgress(patch: Partial<TaskProgress>): Promise<void> {
+    this.task.progress = { ...this.progressSnapshot(), ...patch, updatedAt: Date.now() };
+    await this.save().catch(() => undefined);
+  }
+
+  /** 计划里还没做完的步骤（续跑简报用） */
+  private openSteps(): string[] {
+    return (this.plan ?? []).filter((i) => i.status !== 'done').map((i) => i.text);
+  }
+
+  /**
+   * 接力简报：点「继续」时发给模型的，不是两个字「继续」，
+   * 而是「上次做到哪、最后一步工具跑成什么、还差什么」——它才有条件真的接着干。
+   */
+  private buildResumeBrief(): string {
+    const p = this.progressSnapshot();
+    const open = p.openSteps.length > 0 ? p.openSteps : this.openSteps();
+    return composeResumeBrief({ title: this.task.title, progress: p, openSteps: open });
+  }
   private readonly pending = new Map<string, PendingApproval>();
   /** "本任务内同类操作都允许"，任务对象存在期间有效 */
   private readonly allowedKinds = new Set<'edit' | 'bash'>();
@@ -210,6 +290,8 @@ export class TaskRunner {
     deps.models.getUsableModel(input.worker, '工人');
     const id = newTaskId();
     const ws = await createWorkspace(id, input.projectPath);
+    // 工作区建好之后再去备笔记：路径非法在这里已经拦下了，不会替用户凭空建目录
+    await ensureProjectNotes(input.projectPath).catch(() => undefined);
     const now = Date.now();
     const task: TaskRecord = {
       id,
@@ -277,6 +359,17 @@ export class TaskRunner {
     }
     const interrupted = task.status === 'queued' || task.status === 'running' || task.status === 'waiting';
     if (interrupted) {
+      // 进程被杀 / 断电 / 直接关窗口：这一轮没有正常收尾，把「是怎么断的」补进进度快照，
+      // 否则点「继续」时模型会以为上一轮是正常结束的。
+      await runner
+        .touchProgress({
+          interruptedAt: Date.now(),
+          interruptedReason: '应用重启，上一轮没跑到收尾',
+          openSteps: runner.openSteps(),
+        })
+        .catch(() => undefined);
+    }
+    if (interrupted) {
       // 工单显示「运行中」但进程已经没了：改成 aborted，界面才不会留一个永远转圈的卡片
       for (const r of runner.task.workerRuns) {
         if (r.status !== 'running') continue;
@@ -307,6 +400,19 @@ export class TaskRunner {
    * 空闲时开始新一轮；运行中则作为插话送给主模型。
    * 附件先由调用方校验并把 id 传进来，这里负责从暂存移到任务目录、发事件、给模型组装内容。
    */
+  /**
+   * 点「继续」。跟普通发消息的区别：发出去的是接力简报（上次做到哪、最后一步跑成什么、
+   * 还差什么），界面上只显示一行短提示。这样模型才有条件真的接着干，而不是重来一遍。
+   */
+  async resume(): Promise<void> {
+    const status = this.task.status;
+    if (status === 'running' || status === 'queued' || status === 'waiting') {
+      throw new Error('这一轮还在跑，等它结束再点继续');
+    }
+    const where = this.progressSnapshot().orderTitle ?? this.openSteps()[0] ?? '上次的位置';
+    await this.run(this.buildResumeBrief(), [], { displayText: `继续（接着做：${where}）` });
+  }
+
   async send(text: string, attachmentIds: string[] = []): Promise<void> {
     const t = this.task;
     const attached = attachmentIds.length > 0 ? await this.takeAttachments(attachmentIds) : [];
@@ -326,6 +432,12 @@ export class TaskRunner {
   }
 
   async abort(): Promise<void> {
+    // 中止也留痕：下次点继续时，模型要知道上次是被用户按停的，而不是跑完了
+    await this.touchProgress({
+      interruptedAt: Date.now(),
+      interruptedReason: '用户中止了这一轮',
+      openSteps: this.openSteps(),
+    }).catch(() => undefined);
     // 先抓住当前这一轮：下面的 await 期间它可能已经跑完并把 this.current 置空
     const cur = this.current;
     if (!cur) return;
@@ -543,7 +655,7 @@ export class TaskRunner {
     return { text: userText ? `${userText}\n\n${block}` : block, images: images.length > 0 ? images : undefined };
   }
 
-  private async run(text: string, attachments: AttachmentMeta[] = []): Promise<void> {
+  private async run(text: string, attachments: AttachmentMeta[] = [], opts: { displayText?: string } = {}): Promise<void> {
     const id = this.task.id;
     this.aborting = false;
     const ctl = new AbortController();
@@ -551,7 +663,8 @@ export class TaskRunner {
     // 本输开跑前的「工作量」：只有这一轮真的动了东西（派了工 / 单干改过文件），才要求做交付审查
     const genAtStart = this.workGen();
     try {
-      await this.emit({ t: 'user', text, ...(attachments.length > 0 ? { attachments } : {}) });
+      // displayText：续跑时「真正发给模型的是简报」，但时间线上只显示一行短提示
+      await this.emit({ t: 'user', text: opts.displayText ?? text, ...(attachments.length > 0 ? { attachments } : {}) });
       await this.deps.scheduler.acquire(id, () => void this.setStatus('queued'));
       if (this.aborting) throw new SchedulerCancelled();
       await this.setStatus('running');
@@ -623,6 +736,12 @@ export class TaskRunner {
       const raw = e instanceof Error ? e.message : String(e);
       // 内部异常也走同一套人话诊断，别把裸报错丢给用户
       await this.emit({ t: 'diagnosis', ...diagnoseError(raw) });
+      // 记下「是怎么断的」：点继续时要原样告诉模型，别让它以为一切正常
+      await this.touchProgress({
+        interruptedAt: Date.now(),
+        interruptedReason: `出错了：${raw.slice(0, 200)}`,
+        openSteps: this.openSteps(),
+      });
       await this.finish('error').catch(() => undefined);
     } finally {
       this.abortCtl = null;
@@ -677,7 +796,38 @@ export class TaskRunner {
     this.task.unread = true;
     // 清单不能停在「进行中」：任务结束了就该合上（用户报过做完了清单还在转圈）
     await this.closePlanOnEnd(status === 'idle' ? 'done' : 'stopped');
+    // 收工把这一轮写进项目笔记：下一个会话打开项目就知道「之前干了啥」，
+    // 不用再从头遍历。这一步由程序做，不指望模型自觉。
+    await this.writeSessionNote(status).catch(() => undefined);
+    // 这一轮结束了，中断标记要清掉，否则下次「继续」会带着过期的事故记录
+    await this.touchProgress({ interruptedAt: null, interruptedReason: null, openSteps: this.openSteps() }).catch(
+      () => undefined,
+    );
     await this.setStatus(status);
+  }
+
+  /** 收工纪要：时间、需求、结果、真实改动、验收结论、没做完的步骤 */
+  private async writeSessionNote(status: 'idle' | 'error'): Promise<void> {
+    let changes = '';
+    try {
+      const ch = await taskChanges(this.task);
+      if (ch.available && ch.files.length > 0) {
+        const files = ch.files.slice(0, 8).map((f) => `${f.status} ${f.path} (+${f.additions}/-${f.deletions})`);
+        changes = `${ch.files.length} 个文件：${files.join('，')}${ch.files.length > 8 ? ' 等' : ''}`;
+      }
+    } catch {
+      // 拿不到改动就不写这一项，别为了记账把收工搞挂
+    }
+    const note = sessionNote({
+      at: new Date(),
+      title: this.task.title,
+      demand: this.task.title,
+      status: status === 'idle' ? '完成' : '出错中断',
+      changes,
+      verdict: this.review ? (this.review.verdict === 'pass' ? '交付审查通过' : '审查要求返工') : null,
+      openSteps: this.openSteps(),
+    });
+    await appendNote(this.task.projectPath, 'session', note);
   }
 
   /**
@@ -698,7 +848,9 @@ export class TaskRunner {
 
   private async systemPrompt(base: string, hint: string): Promise<string> {
     const memory = await this.deps.memory.get(this.task.projectPath).catch(() => '');
-    return `${base}\n${hint}${memorySection(memory)}`;
+    // 项目笔记：以前会话留下的「这项目什么样、干过什么、踩过什么坑」，让新会话不用从零摸索
+    const notes = await readProjectNotes(this.task.projectPath).catch(() => '');
+    return `${base}\n${hint}${memorySection(memory)}${notesSection(notes)}`;
   }
 
   /** 工人模型的上下文窗口：派工粒度、看门狗的压缩阈值都按它算 */
@@ -749,6 +901,8 @@ export class TaskRunner {
       guard: { contextWindow: this.workerContextWindow() },
       // 工单跑完拿真实 diff 回来：班头验收看事实，不看工人的自我汇报
       workDir: () => t.workDir,
+      // 派工时把手头的改动状态交底：上次中断留下的半成品不会被重做一遍
+      existingChanges: () => describeActualChanges(t.workDir, 1500),
       onRunUpdate: (run) => void this.updateRun(run),
       onEvent: (e) => void this.emit(e),
       addWorkerCost: (usd) => void this.addCost('worker', usd),
@@ -784,6 +938,47 @@ export class TaskRunner {
     });
 
     // 任务清单：每次整体替换，模型不用记 id。界面取任务里最后一个 plan 事件。
+    /**
+     * 项目笔记：把「这个项目是什么样 / 踩过什么坑 / 定了什么做法」写进
+     * <项目>/.maban/NOTES.md。下一个会话开工就能看到，不用重新遍历项目。
+     * 只写本地（.maban/ 已进 .gitignore），所以直接写、不用审批。
+     */
+    const noteProject = defineTool({
+      name: 'note_project',
+      label: '记进项目笔记',
+      description:
+        '把一条值得留给以后会话的信息写进项目笔记：项目概况（技术栈/启动命令/目录约定）、关键决策（为什么这么做）、踩过的坑（问题+解法）。收工纪要由程序自动写，你不用重复。一次写一条，具体、可复现。',
+      parameters: Type.Object({
+        section: Type.Union([Type.Literal('profile'), Type.Literal('decision'), Type.Literal('pitfall')], {
+          description: 'profile=项目概况，decision=关键决策，pitfall=踩过的坑',
+        }),
+        text: Type.String({ description: '具体内容，一到三句。写事实和做法，不要写感想。' }),
+      }),
+      executionMode: 'sequential',
+      execute: async (_id, params) => {
+        const text = String(params.text ?? '').trim().slice(0, 1200);
+        if (text.length < 5) {
+          return { content: [{ type: 'text' as const, text: '内容太短，没记。' }], details: {}, isError: true };
+        }
+        const section = params.section === 'profile' ? 'profile' : params.section === 'decision' ? 'decision' : 'pitfall';
+        try {
+          if (section === 'profile') {
+            // 概况是单独一节，直接追加在「项目概况」下面
+            await appendNote(this.task.projectPath, 'decision', `（概况）${text}`);
+          } else {
+            await appendNote(this.task.projectPath, section, text);
+          }
+          return { content: [{ type: 'text' as const, text: '已记进项目笔记，下次会话能看到。' }], details: {} };
+        } catch (e) {
+          return {
+            content: [{ type: 'text' as const, text: `没写进去：${e instanceof Error ? e.message : String(e)}` }],
+            details: {},
+            isError: true,
+          };
+        }
+      },
+    });
+
     const updatePlan = defineTool({
       name: 'update_plan',
       label: '更新计划',
@@ -838,8 +1033,8 @@ export class TaskRunner {
       thinkingLevel: ref.thinkingLevel,
       tools: supervisorToolsFor(this.task.mode),
       customTools: (solo
-        ? [runCheck, pageAudit, reviewTool, proposeMemory, updatePlan]
-        : [dispatch, runCheck, pageAudit, reviewTool, proposeMemory, updatePlan]) as never,
+        ? [runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]
+        : [dispatch, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
@@ -877,11 +1072,25 @@ export class TaskRunner {
         case 'tool_execution_start':
           // 单干模式下班头自己改文件，也算「动手了」：收工时必须留交付审查
           if (e.toolName === 'edit' || e.toolName === 'write') this.ownEdits += 1;
+          // 进度快照：让「继续」知道它刚才在干什么（这里只更内存，tool_end 时统一落盘）
+          this.task.progress = {
+            ...this.progressSnapshot(),
+            lastTool: `${e.toolName}${briefArgs(e.args)}`,
+            lastToolAt: Date.now(),
+            updatedAt: Date.now(),
+          };
           void this.emit({ t: 'tool_start', scope: 'supervisor', name: e.toolName, args: e.args });
           break;
         case 'tool_execution_end':
           {
             const preview = toolPreview(e.toolName, e.result);
+            // 工具结果最有用的就是「中断前它到底跑成了什么」，逐条落盘
+            void this.touchProgress({
+              // 参数在 tool_start 时已经记下，这里保留它，只补结果
+              lastTool: this.progressSnapshot().lastTool ?? e.toolName,
+              lastToolSummary: `${e.isError ? '（失败）' : ''}${preview ?? ''}`.trim().slice(0, 800) || null,
+              lastToolAt: Date.now(),
+            });
             void this.emit({
               t: 'tool_end',
               scope: 'supervisor',
@@ -1122,6 +1331,13 @@ export class TaskRunner {
     const i = list.findIndex((r) => r.id === run.id);
     if (i >= 0) list[i] = run;
     else list.push(run);
+    // 进度快照跟着工单走：中断时「停在哪张工单」全靠这条
+    this.task.progress = {
+      ...this.progressSnapshot(),
+      orderTitle: run.title,
+      runId: run.id,
+      updatedAt: Date.now(),
+    };
     await this.save();
     await this.emit({ t: 'worker_run', run });
     // 变更记录：这个工单做完，把它这次改动的摘要记一条（只有隔离 worktree 才算得出来）

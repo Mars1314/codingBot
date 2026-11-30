@@ -31,6 +31,8 @@ export interface DispatchCtx {
   recovery?: { policy?: Partial<RecoveryPolicy>; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number };
   /** 工人的工作目录：用来在派工结束后取真实 diff，供班头按事实验收 */
   workDir?: () => string;
+  /** 工作区现状（上次中断留下的改动）：派工时带给工人，避免它把已做的重做一遍 */
+  existingChanges?: () => Promise<string>;
 }
 
 const MAX_SUMMARY = 4000;
@@ -211,7 +213,12 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
             `这张工单不合格，程序直接打回（带病派工只会返工，比你自己干还贵）：\n- ${bad.join('\n- ')}\n\n补齐之后重新派工。`,
           );
         }
-        const firstOrder = buildWorkOrderStructured(params as unknown as WorkOrderInput);
+        // 上次中断可能已经改了一部分：把现状交给工人，让它接着做而不是重做
+        const existing = await ctx.existingChanges?.().catch(() => '');
+        const firstOrder = buildWorkOrderStructured({
+          ...(params as unknown as WorkOrderInput),
+          ...(existing ? { existingChanges: existing } : {}),
+        });
         const outcome = await promptWithRecovery({
           prompt: () => worker!.prompt(firstOrder),
           resume: () => worker!.prompt(RESUME_NUDGE),
@@ -303,6 +310,8 @@ export interface WorkOrderInput {
   plan?: string[];
   /** 现场情报：班头已经查到的现状（文件 + 行号 + 关键代码、用户原话要点） */
   evidence?: string;
+  /** 工作区里已有的改动（上次中断留下的）：告诉工人先核对、别重做 */
+  existingChanges?: string;
 }
 
 /** 空话清单：这些写法一律打回，让班头改成可执行/可观察的验收 */
@@ -343,13 +352,23 @@ export function buildWorkOrderStructured(p: WorkOrderInput): string {
   const files =
     p.files.length > 0 ? p.files.map((f) => `- ${f}`).join('\n') : '（未限定，只改与工单直接相关的文件）';
   const evidence = (p.evidence ?? '').trim();
+  const existingChanges = (p.existingChanges ?? '').trim();
+  // 上次中断留下的改动并进「现场情报」：工人一眼看到工作区现在什么样，已完成的部分不许重做
+  const evidenceWithState = [
+    evidence,
+    existingChanges
+      ? `工作区里已经有这些改动（可能是上次中断留下的，先核对；已完成的部分不要重做）：\n${existingChanges}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const plan = (p.plan ?? []).filter((s) => String(s ?? '').trim().length > 0);
   const quality = (p.quality ?? '').trim();
 
   const parts = [
     `# 工单：${p.title}`,
     `## 要做什么\n${p.instructions.trim()}`,
-    evidence ? `## 现场情报（班头已经查过，不必重新摸索）\n${evidence}` : '',
+    evidenceWithState ? `## 现场情报（班头已经查过，不必重新摸索）\n${evidenceWithState}` : '',
     plan.length > 0 ? `## 施工方案（按顺序做，不要跳步）\n${plan.map((s, i) => `${i + 1}. ${s}`).join('\n')}` : '',
     `## 允许修改的文件\n${files}`,
     `## 验收标准（必须自己先验证过）\n${p.acceptance.trim()}`,

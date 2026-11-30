@@ -81,13 +81,26 @@ export function RetryBanner({ retry, onContinue }: { retry: SupervisorRetry; onC
   );
 }
 
-/** 任务中断（出错/中止）后贴在输入框上方的「继续」条 */
-export function ContinueBar({ onContinue, reason }: { onContinue: () => void; reason: 'error' | 'aborted' }) {
+/**
+ * 任务中断（出错/中止）后贴在输入框上方的「继续」条。
+ * where：上次停在哪（哪张工单），让用户一眼知道点下去会接什么活。
+ * 点它走的是 resume：服务端会把进度快照拼成接力简报，模型接着做，不重来。
+ */
+export function ContinueBar({
+  onContinue,
+  reason,
+  where,
+}: {
+  onContinue: () => void;
+  reason: 'error' | 'aborted';
+  where?: string | null;
+}) {
   return (
     <div className="mb-2 flex items-center gap-2 rounded-xl border border-line-strong bg-surface px-3 py-1.5 text-[12px]">
       <span className="min-w-0 flex-1 text-fg-subtle">
         {reason === 'error' ? '上一次执行中断了' : '已中止'}
-        <span className="ml-1 text-fg-faint">，处理好之后可以从这里接着做</span>
+        {where ? <span className="ml-1 text-fg-faint">，停在「{where}」</span> : null}
+        <span className="ml-1 text-fg-faint">，点继续会带着上次的进度接着做</span>
       </span>
       <button
         type="button"

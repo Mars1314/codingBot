@@ -485,6 +485,16 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     return r.task;
   });
 
+  /**
+   * 点「继续」：不是发一条字面「继续」，而是让程序把上次的进度快照拼成接力简报交给模型。
+   * 这样它知道上次停在哪、最后一步工具跑成什么、还差什么，能真的接着做。
+   */
+  app.post('/api/tasks/:id/resume', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    await r.resume();
+    return r.task;
+  });
+
   app.delete('/api/tasks/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
     runnerOf(id);

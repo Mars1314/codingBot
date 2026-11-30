@@ -517,9 +517,13 @@ export function TaskView() {
 
       <div className="px-5 pb-3">
         <div className="mx-auto max-w-[760px]">
-          {retry && <RetryBanner retry={retry} onContinue={() => void actions.send('继续')} />}
+          {retry && <RetryBanner retry={retry} onContinue={() => void actions.resume()} />}
           {!retry && (task.status === 'error' || task.status === 'aborted') && (
-            <ContinueBar reason={task.status} onContinue={() => void actions.send('继续')} />
+            <ContinueBar
+              reason={task.status}
+              where={task.progress?.orderTitle ?? null}
+              onContinue={() => void actions.resume()}
+            />
           )}
           {plan && plan.length > 0 && <PlanList items={plan} />}
           <Composer mode="task" />

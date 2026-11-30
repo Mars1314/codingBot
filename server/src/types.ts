@@ -104,8 +104,31 @@ export interface TaskRecord {
   baseCommit: string | null;
   /** 干活模式：带队（班头派工）或单干（班头自己做）。老任务没有，缺省按带队。 */
   mode?: TaskMode;
+  /** 实时进度快照：让「继续」真的接着干，而不是让模型自己回忆 */
+  progress?: TaskProgress;
   mergedAt: number | null;
   mergeCommit: string | null;
+}
+
+/**
+ * 实时进度快照。每次工具调用 / 工单状态变化就落盘一次，进程被杀也丢不掉。
+ * 点「继续」时程序把这份快照拼成接力简报喂给模型——不是把「继续」两个字丢给它自己猜。
+ */
+export interface TaskProgress {
+  /** 现在卡在哪张工单上（没有工单时为 null） */
+  orderTitle: string | null;
+  runId: string | null;
+  /** 最近一次工具调用，例如 "edit web/src/a.tsx" */
+  lastTool: string | null;
+  /** 它返回了什么（截断）：中断时这是最有用的线索 */
+  lastToolSummary: string | null;
+  lastToolAt: number | null;
+  /** 上次中断的时间与原因（用户中止 / 进程被杀 / 上游断开） */
+  interruptedAt: number | null;
+  interruptedReason: string | null;
+  /** 计划里还没做完的步骤 */
+  openSteps: string[];
+  updatedAt: number;
 }
 
 export type Scope = 'supervisor' | 'worker';
