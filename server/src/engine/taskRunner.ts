@@ -25,7 +25,7 @@ import { makeDispatchWorker } from './dispatchWorker.js';
 import { createBrowserTool } from './browserTool.js';
 import { closePlan } from './planClose.js';
 import { workerBudgetHint } from './promptsWorker.js';
-import { normalizeThinkingPayload } from './thinkingCompat.js';
+import { adaptiveThinking, isAdaptiveThinkingError, modelKeyOf, normalizeThinkingPayload } from './thinkingCompat.js';
 import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
 import { mergeTask, taskChanges } from './gitOps.js';
@@ -85,6 +85,12 @@ const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_
 /** 打工模型：文件工具 + 内置浏览器（browser 是自定义工具，单独挂） */
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
+/**
+ * 上游因为「思考参数格式」拒绝后的补做提示。
+ * 这时用户的原始需求已经在会话里了，只补一句「接着做」，不要把需求再发一遍（会重复一轮）。
+ */
+const THINKING_RETRY_NUDGE =
+  '上游刚以「思考参数格式不被该模型接受」拒绝了上一次请求。已经自动改成该模型认的自适应思考格式，这次会正常发出。请直接接着完成用户的需求，不要复述这句说明，也不要向用户解释上面这段。';
 const MAX_TITLE = 80;
 const MAX_PLAN_ITEMS = 12;
 const MAX_PLAN_TEXT = 120;
@@ -515,6 +521,18 @@ export class TaskRunner {
       if (this.aborting) return;
       const err = outcome.error;
       if (err) {
+        // 只是「思考参数格式」被上游拒绝的话，先就地把参数改成该模型认的自适应格式、用同一个
+        // 模型重试一次——不急着换模型（换模型等于把用户挑的主模型降级成备用，还白重建上下文）。
+        // 学到的东西会落盘，之后同一模型不会再撞第二次。
+        if (isAdaptiveThinkingError(err)) {
+          const fixed = await this.retryWithAdaptiveThinking(ctl.signal);
+          if (this.aborting) return;
+          if (fixed) {
+            await this.enforceReview(ctl.signal, runsAtStart);
+            await this.finish('idle');
+            return;
+          }
+        }
         // 主模型挂了先自救：临时换「另一半」模型顶上重跑一次，别把红字直接甩给用户
         const rescued = await this.failover(text, err, ctl.signal);
         if (this.aborting) return;
@@ -938,10 +956,43 @@ export class TaskRunner {
         pi.on('before_provider_request', (event) => {
           const models = this.task.models;
           const ref = scope === 'worker' ? models.worker : models.supervisor;
-          return normalizeThinkingPayload(event.payload, ref.modelId, ref.thinkingLevel);
+          // 只在这两种情况下才动请求体：模型自己声明了要自适应，或者上次被上游以
+          // 「requires adaptive thinking」拒绝过（已记在 AdaptiveThinkingStore 里）。
+          // 不按型号名猜——型号是别人的，随时会凭空多出一个我们没见过的写法。
+          const force = this.modelForcesAdaptiveThinking(ref) || adaptiveThinking().has(modelKeyOf(ref));
+          return normalizeThinkingPayload(event.payload, ref.modelId, ref.thinkingLevel, force);
         });
       },
     };
+  }
+
+  /** 模型配置里写了 compat.forceAdaptiveThinking 就算声明过（pi 原生也认这个字段） */
+  private modelForcesAdaptiveThinking(ref: ModelRef): boolean {
+    try {
+      const m = this.deps.models.getUsableModel(ref, '模型') as { compat?: { forceAdaptiveThinking?: boolean } };
+      return m?.compat?.forceAdaptiveThinking === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 上游以「思考格式不对」拒绝时：记住这个模型要自适应思考，然后用同一个模型重试。
+   *
+   * 为什么不直接走换模型：换模型等于降级（用户挑的主模型变备用模型）+ 上下文重建，
+   * 而这只是参数格式问题，改完就通了。记住之后写进数据目录，重启也不用再撞一次。
+   */
+  private async retryWithAdaptiveThinking(signal?: AbortSignal): Promise<boolean> {
+    const ref = this.task.models.supervisor;
+    adaptiveThinking().add(modelKeyOf(ref));
+    if (signal?.aborted || this.aborting) return false;
+    try {
+      const session = await this.ensureSession();
+      await session.prompt(THINKING_RETRY_NUDGE);
+      return !lastAssistantError(session);
+    } catch {
+      return false;
+    }
   }
 
   private async requestApproval(runId: string, tool: string, kind: ApprovalInfo['kind'], input: unknown): Promise<{ decision: ApprovalDecision; feedback?: string }> {

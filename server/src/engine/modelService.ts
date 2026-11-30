@@ -101,12 +101,27 @@ export class ModelService {
   }
 
   listModels(providerFilter?: string): ModelInfo[] {
-    const out: ModelInfo[] = [];
+    /**
+     * 只列「用户自己配的」：用户在本应用里填了密钥的供应商 + 用户自己加的自定义供应商。
+     *
+     * 为什么不用 runtime.hasConfiguredAuth：它把环境变量、订阅登录这些也算「配好了」，
+     * 于是 Anthropic 那种内置大目录（一家十几条型号）会整本铺在下拉里——用户根本用不到，
+     * 只让人觉得眼花。用户原话：「只展示用户自己配的吧，不然太多了」。
+     *
+     * 兜底：如果按这个口径一条都不剩（比如用户是靠环境变量在用），那就退回「能用的都列」，
+     * 免得把下拉搞成空的、反而选不了模型。
+     */
+    const usable: ModelInfo[] = [];
+    const mine: ModelInfo[] = [];
     for (const p of this.runtime.getProviders()) {
       if (providerFilter && p.id !== providerFilter) continue;
       const hasAuth = this.runtime.hasConfiguredAuth(p.id);
+      const userConfigured = this.custom.has(p.id) || this.keyed.has(p.id);
+      // 自己加的供应商即使还没填密钥也照列（那是用户主动建的，得能看见、能去配）；
+      // 内置供应商只有「用户在本应用里配过密钥」才算自己的。
+      if (!userConfigured && !hasAuth) continue;
       for (const m of this.runtime.getModels(p.id)) {
-        out.push({
+        const row: ModelInfo = {
           provider: p.id,
           providerName: p.name ?? p.id,
           id: m.id,
@@ -116,10 +131,12 @@ export class ModelService {
           cost: { input: m.cost.input, output: m.cost.output, cacheRead: m.cost.cacheRead, cacheWrite: m.cost.cacheWrite },
           hasAuth,
           input: modelInputOf(m),
-        });
+        };
+        usable.push(row);
+        if (userConfigured) mine.push(row);
       }
     }
-    return out;
+    return mine.length > 0 ? mine : usable;
   }
 
   getModel(ref: Pick<ModelRef, 'provider' | 'modelId'>): PiModel | undefined {

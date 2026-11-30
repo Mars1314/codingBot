@@ -53,7 +53,8 @@ describe('ModelService（2.1）', () => {
   });
 
   it('内置 provider 设置密钥后模型可用，思考强度来自 SDK', async () => {
-    expect(env.models.listModels('deepseek').every((m) => !m.hasAuth)).toBe(true);
+    // 没配密钥的内置供应商不再出现在下拉里（用户要「只展示自己配的」）
+    expect(env.models.listModels('deepseek')).toHaveLength(0);
     await env.models.apply(DEFAULT_SETTINGS, { deepseek: 'sk-deepseek-abcdef' });
     const ds = env.models.listModels('deepseek');
     expect(ds.length).toBeGreaterThan(0);
@@ -62,6 +63,19 @@ describe('ModelService（2.1）', () => {
     expect(() => env.models.getUsableModel({ provider: 'deepseek', modelId: 'nope', thinkingLevel: 'off' }, '打工模型')).toThrow(/找不到模型/);
     await env.models.apply(DEFAULT_SETTINGS, {});
     expect(() => env.models.getUsableModel({ provider: 'deepseek', modelId: ds[0].id, thinkingLevel: 'off' }, '打工模型')).toThrow(/没有配置密钥|还没有配置密钥/);
+  });
+
+  // 用户原话：「只展示用户自己配的吧，不然太多了，眼花缭乱」。
+  // 内置供应商的整本目录（Anthropic 一家十几条）没配密钥时压根用不了，列出来只是干扰。
+  it('模型下拉只列用户自己配的：没配密钥的内置目录不出现，配了才出现', async () => {
+    await env.models.apply(DEFAULT_SETTINGS, {});
+    const empty = env.models.listModels();
+    expect(empty.some((m) => m.provider === 'deepseek')).toBe(false);
+    expect(empty.every((m) => m.hasAuth)).toBe(true);
+
+    await env.models.apply(DEFAULT_SETTINGS, { deepseek: 'sk-deepseek-abcdef' });
+    expect(env.models.listModels().some((m) => m.provider === 'deepseek')).toBe(true);
+    await env.models.apply(DEFAULT_SETTINGS, {});
   });
 
   it('自定义模型：input 缺省按只能输入文字，写 image 后列表里能看到', async () => {
