@@ -17,8 +17,16 @@ import { sleep } from './helpers.js';
 
 type Faux = Awaited<ReturnType<typeof registerFaux>>;
 const ref = (provider: string, modelId: string): ModelRef => ({ provider, modelId, thinkingLevel: 'off' });
+// 合格工单：现场情报 + 施工方案 + 可执行验收。含糊的工单会被程序打回（validateWorkOrder）
 const dispatchCall = (title: string, file: string) =>
-  fauxToolCall('dispatch_worker', { title, instructions: `创建 ${file}`, files: [file], acceptance: '文件存在' });
+  fauxToolCall('dispatch_worker', {
+    title,
+    instructions: `在项目根目录创建 ${file}，内容按工单要求写清楚；只改这一个文件，别动别的。`,
+    files: [file],
+    acceptance: `${file} 在项目根目录存在，且内容与工单要求一致（cat ${file} 核对）`,
+    plan: [`在项目根目录新建 ${file}`, `把要求的内容写进 ${file} 并保存`],
+    evidence: `已用 ls 确认项目根目录当前没有 ${file}；这是本轮唯一要新增的文件。`,
+  });
 /** 收工前的交付审查（主模型必须回答「该不该这么做、位置对不对」） */
 const reviewCall = (verdict: 'pass' | 'rework' = 'pass') =>
   fauxToolCall('review_delivery', {

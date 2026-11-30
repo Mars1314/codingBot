@@ -52,9 +52,11 @@ describe('工人卡死/死循环时自动中断', () => {
         [
           fauxToolCall('dispatch_worker', {
             title: '读文件',
-            instructions: '读一遍 a.txt 告诉我内容',
+            instructions: '读一遍项目根目录下的 a.txt，把里面的内容原样汇报给我。',
             files: ['a.txt'],
-            acceptance: '汇报里出现 hello',
+            acceptance: '汇报里出现 hello（用 cat a.txt 能对得上）',
+            plan: ['打开项目根目录的 a.txt', '读完把内容原样写进汇报'],
+            evidence: '项目根目录有 a.txt（已用 ls 确认），里面有一行 hello，工人只需读出来。',
           }),
         ],
         { stopReason: 'toolUse' },

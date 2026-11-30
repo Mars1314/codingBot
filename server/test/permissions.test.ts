@@ -67,7 +67,20 @@ describe('权限审批（真实走 pi 的 tool_call 钩子，模型用假的）'
     const wrk = await registerFaux(env, 'faux-wrk', 'w');
     wrk.setResponses([...calls.map(([tool, args]) => fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: 'toolUse' })), fauxAssistantMessage('## 汇报\n- 状态：完成')]);
     sup.setResponses([
-      fauxAssistantMessage([fauxToolCall('dispatch_worker', { title: '工单', instructions: '做事', files: [], acceptance: '完成' })], { stopReason: 'toolUse' }),
+      // 合格工单（现场情报 + 施工方案 + 可执行验收）：含糊工单会被程序打回，测不到权限流程
+      fauxAssistantMessage(
+        [
+          fauxToolCall('dispatch_worker', {
+            title: '工单',
+            instructions: '在项目根目录创建 out.txt，写入一行 done，然后停手不要动别的文件。',
+            files: ['out.txt'],
+            acceptance: 'out.txt 存在且内容为 done（cat out.txt 核对）',
+            plan: ['在项目根目录新建 out.txt', '写入一行 done 并保存'],
+            evidence: '已用 ls 确认项目根目录没有 out.txt；本轮只需新增这一个文件。',
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
       fauxAssistantMessage('收尾'),
     ]);
     const project = newProject();

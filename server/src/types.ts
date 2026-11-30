@@ -7,6 +7,15 @@ export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export const PERMISSION_MODES = ['ask', 'auto-edit', 'full'] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
+/**
+ * 干活模式：
+ * - crew（带队）：班头出方案、写工单、派工，工人动手，班头按 diff 验收。适合大活、可并行的活。
+ * - solo（单干）：班头自己带全工具一口气做完，不再派工。适合小活、一处改动。
+ * 两种模式都保留验收闸门——那是检查质量，跟分工无关。
+ */
+export const TASK_MODES = ['crew', 'solo'] as const;
+export type TaskMode = (typeof TASK_MODES)[number];
+
 export interface ModelRef {
   provider: string;
   modelId: string;
@@ -51,6 +60,8 @@ export interface Settings {
   customProviders: CustomProvider[];
   /** 新任务默认使用的权限模式（记住上一次的选择） */
   permissionMode: PermissionMode;
+  /** 新任务默认使用的干活模式（记住上一次的选择）：带队 / 单干。老设置里没有，缺省按带队。 */
+  mode?: TaskMode;
 }
 
 /** waiting：打工模型在等用户审批 */
@@ -91,6 +102,8 @@ export interface TaskRecord {
   permissionMode: PermissionMode;
   /** worktree 创建时的提交，用来计算任务带来的改动 */
   baseCommit: string | null;
+  /** 干活模式：带队（班头派工）或单干（班头自己做）。老任务没有，缺省按带队。 */
+  mode?: TaskMode;
   mergedAt: number | null;
   mergeCommit: string | null;
 }

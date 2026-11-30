@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../store';
 import { isDesktop } from '../platform';
-import type { ModelRef, PermissionMode } from '../types';
+import type { ModelRef, PermissionMode, TaskMode } from '../types';
 import { ContextRing } from './ContextRing';
 import { ModelPicker } from './ModelPicker';
 import { Popover } from './Popover';
@@ -50,6 +50,52 @@ function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCo
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+const TASK_MODE_LABEL: Record<TaskMode, string> = { crew: '带队', solo: '单干' };
+const TASK_MODE_HINT: Record<TaskMode, string> = {
+  crew: '班头出方案、写工单、派工，工人动手，班头按 diff 验收（大活、可并行的活）',
+  solo: '班头自己带全工具一口气做完，不派工（小活、一处改动）',
+};
+
+/**
+ * 干活模式切换。
+ * 用户的原话：两种都得有——带队是为了性价比（贵的主模型不该只干苦力），
+ * 单干是为了小活不被派工流程拖慢。放在输入框上，一眼看得见、随手能切。
+ */
+function ModeSelect({ value, onChange }: { value: TaskMode; onChange: (m: TaskMode) => void }) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  return (
+    <div className="relative">
+      <button
+        ref={btn}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title="干活模式：带队（班头派工、工人动手）/ 单干（班头自己动手）"
+        className="flex min-h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-fg-subtle hover:bg-hover"
+      >
+        {TASK_MODE_LABEL[value]}
+        <span className="text-[9px]">▴</span>
+      </button>
+      <Popover open={open} anchorRef={btn} onClose={() => setOpen(false)} align="left" maxWidth={300} className="rounded-lg border border-line-strong bg-card py-1 shadow-xl">
+        {(Object.keys(TASK_MODE_LABEL) as TaskMode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onChange(m);
+            }}
+            className={`flex w-full flex-col items-start px-3 py-1.5 text-left hover:bg-hover ${m === value ? 'bg-surface' : ''}`}
+          >
+            <span className="text-[12px]">{TASK_MODE_LABEL[m]}</span>
+            <span className="text-[11px] text-fg-faint">{TASK_MODE_HINT[m]}</span>
+          </button>
+        ))}
+      </Popover>
     </div>
   );
 }
@@ -105,6 +151,8 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const [sup, setSup] = useState<ModelRef | null>(null);
   const [wrk, setWrk] = useState<ModelRef | null>(null);
   const [perm, setPerm] = useState<PermissionMode | null>(null);
+  /** 新建任务时选的干活模式；不改就一直用设置里的默认值 */
+  const [taskMode, setTaskMode] = useState<TaskMode | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [manual, setManual] = useState(false);
@@ -123,6 +171,8 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const supValue = mode === 'task' ? (task?.models.supervisor ?? null) : sup;
   const wrkValue = mode === 'task' ? (task?.models.worker ?? null) : wrk;
   const permValue: PermissionMode = mode === 'task' ? (task?.permissionMode ?? 'auto-edit') : (perm ?? state.settings?.permissionMode ?? 'auto-edit');
+  // 干活模式：带队（班头派工、工人动手）还是单干（班头自己带全工具做完）
+  const modeValue: TaskMode = mode === 'task' ? (task?.mode ?? 'crew') : (taskMode ?? state.settings?.mode ?? 'crew');
   const project = state.draftProject;
   const running = task?.status === 'running';
   const waiting = task?.status === 'waiting';
@@ -218,6 +268,10 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
     if (mode === 'task' && task) void actions.updateTask(task.id, { permissionMode: m });
     else setPerm(m);
   };
+  const applyTaskMode = (m: TaskMode) => {
+    if (mode === 'task' && task) void actions.updateTask(task.id, { mode: m });
+    else setTaskMode(m);
+  };
 
   const submit = async () => {
     const prompt = text.trim();
@@ -235,6 +289,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
           supervisor: sup,
           worker: wrk,
           permissionMode: permValue,
+          mode: modeValue,
           ...(readyIds.length > 0 ? { attachmentIds: readyIds } : {}),
         });
       } else {
@@ -378,6 +433,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
             ＋
           </button>
           <PermissionSelect value={permValue} onChange={changePerm} />
+          <ModeSelect value={modeValue} onChange={applyTaskMode} />
             {/* 这行字太长会把右边的按钮挤掉：窄屏只留 ⚠，完整说明放 hover */}
             <span
               className="shrink-0 px-1 text-[11px] text-warn"

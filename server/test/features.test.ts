@@ -129,7 +129,20 @@ describe('改动列表与合并（真实 git）', () => {
     const wrk = await registerFaux(env, 'faux-wrk', 'w');
     wrk.setResponses([...writes.map(([p, c]) => fauxAssistantMessage([fauxToolCall('write', { path: p, content: c })], { stopReason: 'toolUse' })), fauxAssistantMessage('## 汇报\n完成')]);
     sup.setResponses([
-      fauxAssistantMessage([fauxToolCall('dispatch_worker', { title: '改文件', instructions: 'x', files: [], acceptance: 'y' })], { stopReason: 'toolUse' }),
+      // 合格工单：含糊工单会被程序打回（validateWorkOrder），这里要测的是改动列表，不是打回
+      fauxAssistantMessage(
+        [
+          fauxToolCall('dispatch_worker', {
+            title: '改文件',
+            instructions: '在 worktree 里把 a.txt 的内容改成指定那三行，并新增一个 new.txt（内容 hello），其它文件不要动。',
+            files: ['a.txt', 'new.txt'],
+            acceptance: 'git status 里 a.txt 显示 M、new.txt 显示新增，git diff 能看到 +CHANGED 和 +hello',
+            plan: ['打开 a.txt，把内容改成 line1 / CHANGED / line3', '新建 new.txt，写入一行 hello'],
+            evidence: '仓库根目录已有 a.txt（内容为 line1、line2），b.txt 不需要改；本轮只动 a.txt 并新增 new.txt。',
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
       fauxAssistantMessage('收尾'),
     ]);
     const r = await env.manager.create({ prompt: '改点东西', projectPath: repo, supervisor: ref('faux-sup', 's'), worker: ref('faux-wrk', 'w'), permissionMode: 'full' });
@@ -329,7 +342,23 @@ describe('上下文压缩', () => {
     const sup = await registerFaux(env, 'faux-sup', 's');
     const wrk = await registerFaux(env, 'faux-wrk', 'w', { tokensPerSecond: 3 });
     wrk.setResponses([fauxAssistantMessage('慢慢地输出一段很长的内容。'.repeat(30))]);
-    sup.setResponses([fauxAssistantMessage([fauxToolCall('dispatch_worker', { title: 't', instructions: 'x', files: [], acceptance: 'y' })], { stopReason: 'toolUse' }), fauxAssistantMessage('完')]);
+    sup.setResponses([
+      // 合格工单（含糊的会被程序打回），这里要测的是「运行中不能压缩」
+      fauxAssistantMessage(
+        [
+          fauxToolCall('dispatch_worker', {
+            title: '长输出',
+            instructions: '在项目根目录新建 slow.txt，把工单里那段长文本原样写进去，然后汇报写完了。',
+            files: ['slow.txt'],
+            acceptance: 'slow.txt 存在，且内容与工单给的长文本一致（wc -c 对得上）',
+            plan: ['在项目根目录新建 slow.txt', '把长文本写进去并保存'],
+            evidence: '项目根目录当前没有 slow.txt（已用 ls 确认）；本轮只新增这一个文件。',
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage('完'),
+    ]);
     const r = await env.manager.create({ prompt: '做', projectPath: root, supervisor: ref('faux-sup', 's'), worker: ref('faux-wrk', 'w') });
     await waitFor(() => r.isBusy() && r.task.workerRuns.length > 0, 20000, '任务运行中');
     await expect(r.compact()).rejects.toThrow('任务正在运行');

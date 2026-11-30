@@ -14,6 +14,8 @@ export function normalizeTask(raw: TaskRecord): TaskRecord {
     unread: t.unread ?? false,
     permissionMode: t.permissionMode ?? 'full', // 第一轮的任务实际就是"完全访问"
     baseCommit: t.baseCommit ?? null,
+    // 老任务没有这个字段：默认按带队处理（当时只有这一种模式）
+    mode: t.mode === 'solo' ? 'solo' : 'crew',
     mergedAt: t.mergedAt ?? null,
     mergeCommit: t.mergeCommit ?? null,
     // 不在这里改写 status：转成 idle 由 TaskRunner.restore 统一处理，它还要负责把悬空审批收尾

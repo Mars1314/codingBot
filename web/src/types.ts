@@ -23,6 +23,7 @@ export type {
   Settings,
   StoredEvent,
   TaskRecord,
+  TaskMode,
   TaskStatus,
   ThinkingLevel,
   UiEvent,

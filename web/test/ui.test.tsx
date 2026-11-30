@@ -156,6 +156,8 @@ describe('首页与输入框', () => {
       supervisor: { provider: 'p-sup', modelId: 'big', thinkingLevel: 'off' },
       worker: { provider: 'p-wrk', modelId: 'cheap2', thinkingLevel: 'off' },
       permissionMode: 'auto-edit',
+      // 新任务默认带队（设置里没存 mode 时也按 crew 发）
+      mode: 'crew',
     });
   });
 

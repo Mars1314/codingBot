@@ -1,4 +1,5 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
+import { execFile } from 'node:child_process';
 import { Type } from 'typebox';
 import type { UiEvent, WorkerRun } from '../types.js';
 import { assistantText, lastAssistantError, progressMark, toolPreview } from './pi.js';
@@ -28,6 +29,8 @@ export interface DispatchCtx {
   onWorkerSession?: (s: PiSession | null) => void;
   /** 断线自愈参数。测试里设成很小的值，避免真等 */
   recovery?: { policy?: Partial<RecoveryPolicy>; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number };
+  /** 工人的工作目录：用来在派工结束后取真实 diff，供班头按事实验收 */
+  workDir?: () => string;
 }
 
 const MAX_SUMMARY = 4000;
@@ -56,6 +59,14 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
       files: Type.Array(Type.String(), { description: '允许修改的文件或目录' }),
       acceptance: Type.String({
         description: '验收标准：必须是可执行的命令或可观察的结果（例如"npm test 全绿"、"inspect_page issues=0"）。禁止写"功能正常"这类空话。',
+      }),
+      plan: Type.Array(Type.String(), {
+        description:
+          '施工方案：按顺序的步骤，每步写清「动哪个文件、把什么改成什么」。至少 2 步，每步至少 10 字；程序会校验，太含糊直接打回。',
+      }),
+      evidence: Type.String({
+        description:
+          '现场情报：你已读到的现状（文件路径 + 行号 + 关键代码片段、用户原话要点）。工人看不到你和用户的对话，不写就只能猜，猜完必返工。',
       }),
       quality: Type.Optional(
         Type.String({
@@ -191,7 +202,16 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
         if (signal?.aborted) onAbort();
         // 断线续做：pi 自带重试用完后，暂时性错误继续按退避等，恢复后在同一个会话里接着做，
         // 不让主模型重新派一次工（那会白白消耗派工次数，也丢掉打工会话已经做好的上下文）。
-        const firstOrder = buildWorkOrder(params);
+        // 含糊的工单不带病派工：程序硬拦，比让工人猜着做完再返工便宜得多
+        const bad = validateWorkOrder(params as unknown as WorkOrderInput);
+        if (bad.length > 0) {
+          run.status = 'aborted';
+          run.summary = `工单不合格被打回：${bad.join('；')}`.slice(0, MAX_SUMMARY);
+          return fail(
+            `这张工单不合格，程序直接打回（带病派工只会返工，比你自己干还贵）：\n- ${bad.join('\n- ')}\n\n补齐之后重新派工。`,
+          );
+        }
+        const firstOrder = buildWorkOrderStructured(params as unknown as WorkOrderInput);
         const outcome = await promptWithRecovery({
           prompt: () => worker!.prompt(firstOrder),
           resume: () => worker!.prompt(RESUME_NUDGE),
@@ -229,7 +249,13 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
         const summary = (worker.getLastAssistantText() ?? '').trim().slice(0, MAX_SUMMARY);
         run.status = 'done';
         run.summary = summary || null;
-        return { content: [{ type: 'text' as const, text: summary || '（打工模型没有给出汇报）' }], details: {} };
+        // 先把事实取出来：班头验收要看它到底改了什么，而不是听它说自己做了什么
+        const changes = await describeActualChanges(ctx.workDir?.() ?? '', 6000);
+        const head = summary || '（打工模型没有给出汇报）';
+        const text = changes
+          ? `${head}\n\n## 实际改动（程序从 git 取的，以此为准，别只看汇报）\n${changes}`
+          : `${head}\n\n（工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准）`;
+        return { content: [{ type: 'text' as const, text }], details: {} };
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         if (signal?.aborted) {
@@ -261,4 +287,105 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
       }
     },
   });
+}
+
+/**
+ * 工单要写到的程度：一个没参与过这个项目的人，只看这张工单也能一次做对。
+ * 结构固定成「说明 + 现场情报 + 施工方案 + 允许改的文件 + 验收 + 质量」，缺项由 validateWorkOrder 打回。
+ */
+export interface WorkOrderInput {
+  title: string;
+  instructions: string;
+  files: string[];
+  acceptance: string;
+  quality?: string;
+  /** 施工方案：按顺序的步骤 */
+  plan?: string[];
+  /** 现场情报：班头已经查到的现状（文件 + 行号 + 关键代码、用户原话要点） */
+  evidence?: string;
+}
+
+/** 空话清单：这些写法一律打回，让班头改成可执行/可观察的验收 */
+const EMPTY_ACCEPTANCE = /功能正常|没问题|可以了|能用就行|看着没问题|应该没问题/;
+
+export function validateWorkOrder(p: WorkOrderInput): string[] {
+  const bad: string[] = [];
+  const instructions = (p.instructions ?? '').trim();
+  const evidence = (p.evidence ?? '').trim();
+  const acceptance = (p.acceptance ?? '').trim();
+  const plan = Array.isArray(p.plan) ? p.plan.filter((s) => String(s ?? '').trim().length > 0) : [];
+
+  if (!Array.isArray(p.files) || p.files.length === 0) {
+    bad.push('files：必须列出允许修改的文件或目录，空着工人只能乱改');
+  }
+  if (instructions.length < 30) {
+    bad.push('instructions：太短，要写清现状 + 改哪个文件 + 改成什么样（至少 30 字）');
+  }
+  if (plan.length < 2) {
+    bad.push('plan：至少 2 步，按顺序写清先做什么、再做什么（工人照着做，不许让它自己摸索）');
+  }
+  plan.forEach((step, i) => {
+    if (String(step).trim().length < 10) bad.push(`plan[${i}]：太含糊，写清「哪个文件、把什么改成什么」`);
+  });
+  if (evidence.length < 30) {
+    bad.push('evidence：把已查到的现场写进来（文件 + 行号 + 关键代码 / 用户原话），不能让工人猜（至少 30 字）');
+  }
+  if (acceptance.length < 8) {
+    bad.push('acceptance：必须写可执行的命令或可观察的结果');
+  } else if (EMPTY_ACCEPTANCE.test(acceptance)) {
+    bad.push('acceptance：这是空话，写可执行命令或可观察结果（「npm test 全绿」「inspect_page issues=0」）');
+  }
+  return bad;
+}
+
+/** 拼给工人看的第一条消息。顺序很重要：先讲清现状，再给方案，最后给范围和验收。 */
+export function buildWorkOrderStructured(p: WorkOrderInput): string {
+  const files =
+    p.files.length > 0 ? p.files.map((f) => `- ${f}`).join('\n') : '（未限定，只改与工单直接相关的文件）';
+  const evidence = (p.evidence ?? '').trim();
+  const plan = (p.plan ?? []).filter((s) => String(s ?? '').trim().length > 0);
+  const quality = (p.quality ?? '').trim();
+
+  const parts = [
+    `# 工单：${p.title}`,
+    `## 要做什么\n${p.instructions.trim()}`,
+    evidence ? `## 现场情报（班头已经查过，不必重新摸索）\n${evidence}` : '',
+    plan.length > 0 ? `## 施工方案（按顺序做，不要跳步）\n${plan.map((s, i) => `${i + 1}. ${s}`).join('\n')}` : '',
+    `## 允许修改的文件\n${files}`,
+    `## 验收标准（必须自己先验证过）\n${p.acceptance.trim()}`,
+    quality ? `## 这张工单的质量要求\n${quality}` : '',
+    QUALITY_BAR,
+  ];
+  return parts.filter(Boolean).join('\n\n');
+}
+
+/**
+ * 从工作目录取「实际改了什么」。班头验收看事实，不看工人的自我汇报。
+ * 不是 git 仓库时返回空串——不算错，验收改看 run_check / inspect_page 的结果。
+ */
+export async function describeActualChanges(dir: string, maxChars = 6000): Promise<string> {
+  if (!dir) return '';
+  const git = (args: string[]) =>
+    new Promise<string>((resolve) => {
+      execFile(
+        'git',
+        ['-C', dir, ...args],
+        { windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+        (err, stdout) => resolve(err ? '' : String(stdout)),
+      );
+    });
+  const [status, stat, diff] = await Promise.all([
+    git(['status', '--porcelain']),
+    git(['diff', '--stat']),
+    git(['diff', '--unified=2']),
+  ]);
+  if (!status.trim() && !diff.trim()) return '';
+  const parts: string[] = [];
+  if (status.trim()) parts.push(`改动文件清单（git status）：\n${status.trim()}`);
+  if (stat.trim()) parts.push(`改动量（git diff --stat）：\n${stat.trim()}`);
+  if (diff.trim()) {
+    const body = diff.length > maxChars ? `${diff.slice(0, maxChars)}\n…（diff 太长已截断）` : diff;
+    parts.push(`实际 diff：\n${body}`);
+  }
+  return parts.join('\n\n');
 }

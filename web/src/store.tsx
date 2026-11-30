@@ -3,7 +3,19 @@ import type { ReactNode } from 'react';
 import { api, getModels, getProjects, getProviders, getSettings, getTask, getTasks } from './api';
 import { desktop } from './platform';
 import { TaskSocket } from './socket';
-import type { ApprovalDecision, ContextUsageInfo, ModelInfo, ModelRef, PermissionMode, ProjectInfo, ProviderInfo, Settings, StoredEvent, TaskRecord } from './types';
+import type {
+  ApprovalDecision,
+  ContextUsageInfo,
+  ModelInfo,
+  ModelRef,
+  PermissionMode,
+  ProjectInfo,
+  ProviderInfo,
+  Settings,
+  StoredEvent,
+  TaskMode,
+  TaskRecord,
+} from './types';
 
 interface State {
   settings: Settings | null;
@@ -110,13 +122,15 @@ export interface Actions {
     supervisor: ModelRef;
     worker: ModelRef;
     permissionMode: PermissionMode;
+    /** 干活模式：带队（班头派工）或单干（班头自己动手） */
+    mode?: TaskMode;
     /** 已上传附件的 id（服务端会把它们从暂存移进任务目录） */
     attachmentIds?: string[];
   }) => Promise<void>;
   send: (text: string, attachmentIds?: string[]) => Promise<void>;
   abort: () => Promise<void>;
+  updateTask: (id: string, patch: { title?: string; pinned?: boolean; archived?: boolean; unread?: boolean; permissionMode?: PermissionMode; mode?: TaskMode }) => Promise<void>;
   patchModels: (patch: { supervisor?: ModelRef; worker?: ModelRef }) => Promise<void>;
-  updateTask: (id: string, patch: { title?: string; pinned?: boolean; archived?: boolean; unread?: boolean; permissionMode?: PermissionMode }) => Promise<void>;
   removeTask: (id: string, removeWorktree: boolean) => Promise<void>;
   resolveApproval: (taskId: string, approvalId: string, decision: ApprovalDecision, feedback?: string) => Promise<void>;
   resolveMemory: (taskId: string, proposalId: string, accept: boolean) => Promise<void>;

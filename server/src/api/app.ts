@@ -8,7 +8,13 @@ import websocket from '@fastify/websocket';
 import { SecretsError } from '../storage/secretsStore.js';
 import { GitError, taskChanges } from '../engine/gitOps.js';
 import { TaskBusyError } from '../engine/taskRunner.js';
-import { SettingsError, validateCustomProvider, validateModelRefStrict, validatePermissionMode } from '../storage/settingsStore.js';
+import {
+  SettingsError,
+  validateCustomProvider,
+  validateModelRefStrict,
+  validatePermissionMode,
+  validateTaskMode,
+} from '../storage/settingsStore.js';
 import { AttachmentError, MAX_ATTACHMENTS_PER_MESSAGE, MAX_OTHER_BYTES } from '../storage/attachmentStore.js';
 import { isValidAttachmentId } from '../paths.js';
 import type { Services } from '../services.js';
@@ -312,15 +318,17 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const supervisor = body.supervisor !== undefined && body.supervisor !== null ? validateModelRefStrict(body.supervisor, '班头') : svc.settings.supervisor;
     const worker = body.worker !== undefined && body.worker !== null ? validateModelRefStrict(body.worker, '工人') : svc.settings.worker;
     const permissionMode = body.permissionMode !== undefined ? validatePermissionMode(body.permissionMode) : svc.settings.permissionMode;
+    const mode = body.mode !== undefined ? validateTaskMode(body.mode) : (svc.settings.mode ?? 'crew');
     if (!supervisor) throw bad('请先选择班头');
     if (!worker) throw bad('请先选择工人');
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
     // 有图片但主模型看不了：必须在这里拒绝，不能悄悄丢掉图片，也不能先留下任务
     await assertImagesSupported(svc, supervisor, attachmentIds);
     try {
-      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker, permissionMode, attachmentIds });
+      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker, permissionMode, mode, attachmentIds });
       await svc.projects.touch(projectPath).catch(() => undefined);
       await svc.rememberPermissionMode(permissionMode);
+      await svc.rememberMode(mode);
       return reply.code(201).send(runner.task);
     } catch (e) {
       throw toHttp(e);
@@ -351,6 +359,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
       }
     }
     if (body.permissionMode !== undefined) patch.permissionMode = validatePermissionMode(body.permissionMode);
+    if (body.mode !== undefined) patch.mode = validateTaskMode(body.mode);
     try {
       await r.update(patch);
     } catch (e) {

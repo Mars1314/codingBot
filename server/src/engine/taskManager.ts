@@ -1,6 +1,6 @@
 import { isValidTaskId } from '../paths.js';
 import { projectKey } from '../storage/projectStore.js';
-import type { ModelRef, PermissionMode, TaskRecord } from '../types.js';
+import type { ModelRef, PermissionMode, TaskMode, TaskRecord } from '../types.js';
 import { DirLocks, TaskRunner } from './taskRunner.js';
 import type { RunnerDeps } from './taskRunner.js';
 import { removeWorkspace } from './workspace.js';
@@ -37,6 +37,7 @@ export class TaskManager {
     worker: ModelRef;
     permissionMode?: PermissionMode;
     attachmentIds?: string[];
+    mode?: TaskMode;
   }): Promise<TaskRunner> {
     const runner = await TaskRunner.create(this.deps, { ...input, permissionMode: input.permissionMode ?? 'auto-edit' });
     this.runners.set(runner.task.id, runner);

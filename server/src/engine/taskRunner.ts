@@ -16,6 +16,7 @@ import type {
   PlanItem,
   Settings,
   StoredEvent,
+  TaskMode,
   TaskRecord,
   TaskStatus,
   UiEvent,
@@ -33,7 +34,15 @@ import type { ModelService } from './modelService.js';
 import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
 import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview } from './pi.js';
 import type { InlineExtensions, PiSession } from './pi.js';
-import { QUALITY_BAR, SUPERVISOR_MEMORY_HINT, SUPERVISOR_PROMPT, WORKER_PERMISSION_HINT, WORKER_PROMPT } from './prompts.js';
+import {
+  CREW_RULES,
+  QUALITY_BAR,
+  SUPERVISOR_MEMORY_HINT,
+  SUPERVISOR_PROMPT,
+  SUPERVISOR_SOLO_PROMPT,
+  WORKER_PERMISSION_HINT,
+  WORKER_PROMPT,
+} from './prompts.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
 import { REVIEW_NUDGE, createReviewTool } from './reviewGate.js';
 import type { RecoveryPolicy, RetryReporter } from './resilience.js';
@@ -82,7 +91,34 @@ export class TaskBusyError extends Error {
 }
 
 const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'inspect_page', 'review_delivery', 'propose_memory', 'update_plan'];
+/**
+ * 单干模式：班头自己带全套手脚（能改文件、能跑命令），不再派工。
+ * 验收三件套（run_check / inspect_page / review_delivery）照样保留——那是查质量，跟分工无关。
+ */
+const SUPERVISOR_SOLO_TOOLS = [
+  'read',
+  'bash',
+  'edit',
+  'write',
+  'grep',
+  'find',
+  'ls',
+  'run_check',
+  'inspect_page',
+  'review_delivery',
+  'propose_memory',
+  'update_plan',
+];
 /** 打工模型：文件工具 + 内置浏览器（browser 是自定义工具，单独挂） */
+
+/**
+ * 按干活模式给班头分配工具。
+ * 带队：只读 + 派工 + 验收（改文件交给工人，这是性价比的来源）；
+ * 单干：全套手脚 + 验收（自己动手，不再派工）。
+ */
+export function supervisorToolsFor(mode: 'crew' | 'solo' | undefined): string[] {
+  return mode === 'solo' ? SUPERVISOR_SOLO_TOOLS : SUPERVISOR_TOOLS;
+}
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
 /**
@@ -123,6 +159,16 @@ export class TaskRunner {
    * 之后又派了工（gen < workerRuns.length）就说明审的不是最新一版交付，要重审。
    */
   private review: { gen: number; verdict: 'pass' | 'rework' } | null = null;
+  /** 班头自己动手改文件的次数（单干模式）：和工作量一起构成「工序凭据」 */
+  private ownEdits = 0;
+
+  /**
+   * 「这一轮动了多少东西」的证据序号。
+   * 带队模式看派工次数，单干模式看自己改了几次文件——用它判断交付审查是不是审的最新一版。
+   */
+  private workGen(): number {
+    return this.task.workerRuns.length + this.ownEdits;
+  }
   private readonly pending = new Map<string, PendingApproval>();
   /** "本任务内同类操作都允许"，任务对象存在期间有效 */
   private readonly allowedKinds = new Set<'edit' | 'bash'>();
@@ -150,7 +196,15 @@ export class TaskRunner {
   /** 创建任务目录和记录，但不开始运行。调用方随后调用 send(prompt)。 */
   static async create(
     deps: RunnerDeps,
-    input: { prompt: string; projectPath: string; supervisor: ModelRef; worker: ModelRef; permissionMode: PermissionMode },
+    input: {
+      prompt: string;
+      projectPath: string;
+      supervisor: ModelRef;
+      worker: ModelRef;
+      permissionMode: PermissionMode;
+      /** 干活模式：带队（默认）或单干 */
+      mode?: TaskMode;
+    },
   ): Promise<TaskRunner> {
     deps.models.getUsableModel(input.supervisor, '班头');
     deps.models.getUsableModel(input.worker, '工人');
@@ -177,6 +231,7 @@ export class TaskRunner {
       unread: false,
       permissionMode: input.permissionMode,
       baseCommit: ws.baseCommit,
+      mode: input.mode ?? 'crew',
       mergedAt: null,
       mergeCommit: null,
     };
@@ -305,7 +360,15 @@ export class TaskRunner {
   }
 
   /** 重命名、置顶、归档、已读、权限模式。权限模式立即对之后的工具调用生效。 */
-  async update(patch: { title?: string; pinned?: boolean; archived?: boolean; unread?: boolean; permissionMode?: PermissionMode }): Promise<void> {
+  async update(patch: {
+    title?: string;
+    pinned?: boolean;
+    archived?: boolean;
+    unread?: boolean;
+    permissionMode?: PermissionMode;
+    /** 换干活模式：带队 ↔ 单干。下次建会话时生效，已在跑的这轮不打断。 */
+    mode?: TaskMode;
+  }): Promise<void> {
     if (patch.title !== undefined) {
       const title = patch.title.replace(/\s+/g, ' ').trim();
       if (!title) throw new Error('标题不能为空');
@@ -322,6 +385,7 @@ export class TaskRunner {
     if (patch.archived !== undefined) this.task.archived = patch.archived;
     if (patch.unread !== undefined) this.task.unread = patch.unread;
     if (patch.permissionMode !== undefined) this.task.permissionMode = patch.permissionMode;
+    if (patch.mode !== undefined) this.task.mode = patch.mode;
     await this.save();
   }
 
@@ -484,8 +548,8 @@ export class TaskRunner {
     this.aborting = false;
     const ctl = new AbortController();
     this.abortCtl = ctl;
-    // 本轮开跑前的派工次数：只有本轮真的派了工，才要求做交付审查（纯追问 / 重启续聊不要求）
-    const runsAtStart = this.task.workerRuns.length;
+    // 本输开跑前的「工作量」：只有这一轮真的动了东西（派了工 / 单干改过文件），才要求做交付审查
+    const genAtStart = this.workGen();
     try {
       await this.emit({ t: 'user', text, ...(attachments.length > 0 ? { attachments } : {}) });
       await this.deps.scheduler.acquire(id, () => void this.setStatus('queued'));
@@ -528,7 +592,7 @@ export class TaskRunner {
           const fixed = await this.retryWithAdaptiveThinking(ctl.signal);
           if (this.aborting) return;
           if (fixed) {
-            await this.enforceReview(ctl.signal, runsAtStart);
+            await this.enforceReview(ctl.signal, genAtStart);
             await this.finish('idle');
             return;
           }
@@ -537,7 +601,7 @@ export class TaskRunner {
         const rescued = await this.failover(text, err, ctl.signal);
         if (this.aborting) return;
         if (rescued.ok) {
-          await this.enforceReview(ctl.signal, runsAtStart);
+          await this.enforceReview(ctl.signal, genAtStart);
           await this.finish('idle');
           return;
         }
@@ -551,7 +615,7 @@ export class TaskRunner {
         await this.finish('error');
       } else {
         // 收工前必须过交付审查：派过工就得审最新这一版，审不了就如实标注，不假装审过
-        await this.enforceReview(ctl.signal, runsAtStart);
+        await this.enforceReview(ctl.signal, genAtStart);
         await this.finish('idle');
       }
     } catch (e) {
@@ -576,9 +640,10 @@ export class TaskRunner {
    * 补了还不审，就在时间线上如实标一条「本轮没做交付审查」，绝不假装审过。
    */
   private async enforceReview(signal: AbortSignal | undefined, runsAtStart: number): Promise<void> {
-    const runs = this.task.workerRuns.length;
-    if (runs <= runsAtStart) return; // 本轮没派工（只是问答 / 重启后追问），不要求审查
-    const stale = () => this.review === null || this.review.gen < runs;
+    const gen = this.workGen();
+    // 这一轮没动手（只是问答 / 重启后追问），不要求审查
+    if (gen <= runsAtStart) return;
+    const stale = () => this.review === null || this.review.gen < gen;
     if (stale()) {
       try {
         const session = await this.ensureSession();
@@ -594,16 +659,16 @@ export class TaskRunner {
         t: 'review',
         scope: 'supervisor',
         verdict: 'skipped',
-        message: '这一轮派了工，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
+        message: '这一轮确实动了东西，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
       });
       return;
     }
-    if (this.review?.verdict === 'rework' && this.review.gen === runs) {
+    if (this.review?.verdict === 'rework' && this.review.gen >= gen) {
       await this.emit({
         t: 'review',
         scope: 'supervisor',
         verdict: 'skipped',
-        message: '审查结论是「要返工」，但之后没有派新的工单：问题还挂在交付物上。',
+        message: '审查结论是「要返工」，但之后没有重做或派新工单：问题还挂在交付物上。',
       });
     }
   }
@@ -682,6 +747,8 @@ export class TaskRunner {
       createWorkerSession: (title, runId) => this.createWorkerSession(title, runId),
       // 工人的上下文窗口决定两件事：派工粒度（写在主模型提示里）、压缩几次算「工单太大」
       guard: { contextWindow: this.workerContextWindow() },
+      // 工单跑完拿真实 diff 回来：班头验收看事实，不看工人的自我汇报
+      workDir: () => t.workDir,
       onRunUpdate: (run) => void this.updateRun(run),
       onEvent: (e) => void this.emit(e),
       addWorkerCost: (usd) => void this.addCost('worker', usd),
@@ -757,18 +824,22 @@ export class TaskRunner {
       onEvent: (e) => void this.emit(e),
       scope: () => 'supervisor' as const,
       onRecord: (r) => {
-        this.review = { gen: this.task.workerRuns.length, verdict: r.verdict };
+        this.review = { gen: this.workGen(), verdict: r.verdict };
       },
     });
 
+    // 干活模式：带队（班头派工）还是单干（班头自己带全工具动手）
+    const solo = this.task.mode === 'solo';
     const { session } = await createAgentSession({
       cwd: t.workDir,
       agentDir: paths.piAgentDir(),
       modelRuntime: this.deps.models.runtime,
       model,
       thinkingLevel: ref.thinkingLevel,
-      tools: SUPERVISOR_TOOLS,
-      customTools: [dispatch, runCheck, pageAudit, reviewTool, proposeMemory, updatePlan] as never,
+      tools: supervisorToolsFor(this.task.mode),
+      customTools: (solo
+        ? [runCheck, pageAudit, reviewTool, proposeMemory, updatePlan]
+        : [dispatch, runCheck, pageAudit, reviewTool, proposeMemory, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
@@ -804,6 +875,8 @@ export class TaskRunner {
           }
           break;
         case 'tool_execution_start':
+          // 单干模式下班头自己改文件，也算「动手了」：收工时必须留交付审查
+          if (e.toolName === 'edit' || e.toolName === 'write') this.ownEdits += 1;
           void this.emit({ t: 'tool_start', scope: 'supervisor', name: e.toolName, args: e.args });
           break;
         case 'tool_execution_end':

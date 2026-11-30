@@ -1,5 +1,5 @@
-import { CUSTOM_API_TYPES, PERMISSION_MODES, THINKING_LEVELS } from '../types.js';
-import type { CustomModel, CustomProvider, ModelRef, PermissionMode, Settings, ThinkingLevel } from '../types.js';
+import { CUSTOM_API_TYPES, PERMISSION_MODES, TASK_MODES, THINKING_LEVELS } from '../types.js';
+import type { CustomModel, CustomProvider, ModelRef, PermissionMode, Settings, TaskMode, ThinkingLevel } from '../types.js';
 import { paths } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
@@ -19,6 +19,8 @@ export const DEFAULT_SETTINGS: Settings = {
   checkTimeoutSec: 300,
   customProviders: [],
   permissionMode: 'auto-edit',
+  // 默认带队：班头出方案、写工单、派工，按 diff 验收。小活可在新建任务时切成单干。
+  mode: 'crew',
 };
 
 export function validatePermissionMode(v: unknown): PermissionMode {
@@ -26,6 +28,13 @@ export function validatePermissionMode(v: unknown): PermissionMode {
     throw new SettingsError(`权限模式必须是 ${PERMISSION_MODES.join('、')} 之一`);
   }
   return v as PermissionMode;
+}
+
+export function validateTaskMode(v: unknown): TaskMode {
+  if (typeof v !== 'string' || !(TASK_MODES as readonly string[]).includes(v)) {
+    throw new SettingsError(`干活模式必须是 ${TASK_MODES.join('、')} 之一（crew=带队，solo=单干）`);
+  }
+  return v as TaskMode;
 }
 
 export interface ValidateOptions {
@@ -182,6 +191,8 @@ export function validateSettings(input: unknown, opts: ValidateOptions = {}): Se
     checkTimeoutSec: intInRange(merged.checkTimeoutSec, 5, 1800, 'checkTimeoutSec'),
     customProviders,
     permissionMode: validatePermissionMode(merged.permissionMode),
+    // 默认带队；小活可在新建任务时切成单干
+    mode: validateTaskMode(merged.mode ?? DEFAULT_SETTINGS.mode),
   };
 }
 

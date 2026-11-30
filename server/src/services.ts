@@ -11,7 +11,7 @@ import { ProjectStore, projectKey } from './storage/projectStore.js';
 import { SecretsStore } from './storage/secretsStore.js';
 import { SettingsStore } from './storage/settingsStore.js';
 import { TaskStore } from './storage/taskStore.js';
-import type { PermissionMode, ProjectInfo, ProviderInfo, Settings } from './types.js';
+import type { PermissionMode, ProjectInfo, ProviderInfo, Settings, TaskMode } from './types.js';
 
 /** 把存储、模型运行时、任务管理器装配在一起。 */
 export class Services {
@@ -61,6 +61,11 @@ export class Services {
   /** 记住用户最后一次选的权限模式，作为新任务的默认值 */
   async rememberPermissionMode(mode: PermissionMode): Promise<void> {
     if (this.settings.permissionMode !== mode) await this.saveSettings({ ...this.settings, permissionMode: mode });
+  }
+
+  /** 记住用户最后一次选的干活模式（带队 / 单干），作为新任务的默认值 */
+  async rememberMode(mode: TaskMode): Promise<void> {
+    if (this.settings.mode !== mode) await this.saveSettings({ ...this.settings, mode });
   }
 
   async setKey(providerId: string, key: unknown): Promise<void> {

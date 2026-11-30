@@ -13,7 +13,15 @@ import { makeEnv, registerFaux, waitFor } from './engineEnv.js';
 import type { PiSession } from '../src/engine/pi.js';
 import type { Env } from './engineEnv.js';
 
-const order = { title: '写 hello', instructions: '创建 hello.txt', files: ['hello.txt'], acceptance: '文件存在' };
+// 一张「合格」的工单：现场情报 + 施工方案 + 可执行验收都在。含糊工单会被 validateWorkOrder 打回，见文末用例。
+const order = {
+  title: '写 hello',
+  instructions: '在项目根目录创建 hello.txt，写入一行 hello（纯文本，不要多余内容）。',
+  files: ['hello.txt'],
+  acceptance: 'cat hello.txt 输出 hello，且文件里没有别的行',
+  plan: ['在项目根目录创建 hello.txt', '写入一行 hello 并保存'],
+  evidence: '已用 ls 确认项目根目录当前没有 hello.txt；用户要求新增一个只含 hello 的文本文件。',
+};
 
 describe('dispatch_worker（2.5）', () => {
   let env: Env;

@@ -265,6 +265,29 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
     const comp = await app.inject({ method: 'POST', url: '/api/tasks/' + t.id + '/compact' });
     expect(comp.statusCode).toBe(400); // 对话只有一轮，没有可压缩的内容
     expect(json(comp).error).toContain('对话还很短');
+
+    // 干活模式：带队 / 单干，随任务存、也被记住当默认；乱传一律 400
+    // （放最后：会新建一个项目，别搅了上面「项目列表」的断言）
+    const proj2 = newProject();
+    const solo = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      payload: { prompt: '小改动', projectPath: proj2, supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1'), mode: 'solo' },
+    });
+    expect(solo.statusCode).toBe(201);
+    const soloTask = json(solo);
+    expect(soloTask.mode).toBe('solo');
+    await svc.manager.get(soloTask.id)!.whenIdle();
+    expect(json(await app.inject({ method: 'GET', url: '/api/settings' })).mode).toBe('solo');
+    // 单干 ↔ 带队随时能切（下次建会话生效）
+    expect(json(await app.inject({ method: 'PATCH', url: '/api/tasks/' + soloTask.id, payload: { mode: 'crew' } })).mode).toBe('crew');
+    for (const badMode of ['Crew', 'auto', 1]) {
+      expect(
+        (await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: 'x', projectPath: proj2, mode: badMode } })).statusCode,
+        String(badMode),
+      ).toBe(400);
+    }
+    await app.inject({ method: 'PUT', url: '/api/settings', payload: { ...json(await app.inject({ method: 'GET', url: '/api/settings' })), mode: 'crew' } });
   });
   async function openWs() {
     const ws = await app.injectWS('/ws', { headers: { host: 'localhost:3737', origin: 'http://localhost:5173' } });
