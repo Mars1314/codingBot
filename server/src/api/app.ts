@@ -139,7 +139,9 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
+  // blob: 是给本地缩略图用的：粘贴/选择的图片在发出去之前用 URL.createObjectURL 预览，
+  // 不放行 blob: 的话附件卡片全是破图（用户反馈过）。
+  "img-src 'self' data: blob:",
   "font-src 'self' data:",
   "connect-src 'self' ws://127.0.0.1:* ws://localhost:*",
   "object-src 'none'",

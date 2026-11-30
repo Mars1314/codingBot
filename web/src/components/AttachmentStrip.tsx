@@ -82,6 +82,31 @@ export function uploadAttachment(
  * 输入框上方的附件条：图片显示缩略图，其它显示图标和文件名。
  * 上传中显示进度；失败可重试；每项都能移除。
  */
+/**
+ * 图片缩略图。加载失败就退回占位，不把浏览器的破图图标甩给用户
+ * （以前 CSP 没放行 blob: 时，粘贴的图片在这里全是破图）。
+ */
+function Thumb({ src, alt, onZoom }: { src: string; alt: string; onZoom: () => void }) {
+  const [broken, setBroken] = useState(false);
+  if (broken) {
+    return (
+      <div className="flex h-[68px] w-full items-center justify-center bg-surface text-[22px] text-fg-faint" title={alt}>
+        🖼️
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onZoom}
+      className="block h-[68px] w-full bg-surface"
+      title="点击放大"
+    >
+      <img src={src} alt={alt} className="h-full w-full object-cover" onError={() => setBroken(true)} />
+    </button>
+  );
+}
+
 export function AttachmentStrip({
   items,
   onRemove,
@@ -111,9 +136,7 @@ export function AttachmentStrip({
               className={`relative flex w-[132px] flex-col overflow-hidden rounded-lg border ${blocked ? 'border-err/60' : 'border-line'}`}
             >
               {isImage && it.previewUrl ? (
-                <button type="button" onClick={() => setZoom(it.previewUrl!)} className="block h-[68px] w-full bg-surface" title="点击放大">
-                  <img src={it.previewUrl} alt={it.name} className="h-full w-full object-cover" />
-                </button>
+                <Thumb src={it.previewUrl} alt={it.name} onZoom={() => setZoom(it.previewUrl!)} />
               ) : (
                 <div className="flex h-[68px] w-full items-center justify-center bg-surface text-[22px] text-fg-faint">📄</div>
               )}
