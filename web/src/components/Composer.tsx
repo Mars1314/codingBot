@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../store';
 import { isDesktop } from '../platform';
 import type { ModelRef, PermissionMode, TaskMode } from '../types';
+import { filesFromClipboard, hasUnreachableImage } from '../clipboardFiles';
 import { ContextRing } from './ContextRing';
 import { ModelPicker } from './ModelPicker';
 import { Popover } from './Popover';
@@ -374,11 +375,20 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
         value={text}
         rows={mode === 'home' ? 3 : 2}
         onPaste={(e) => {
-          // 剪贴板里有文件才接管；纯文字粘贴保持原行为
-          const files = Array.from(e.clipboardData?.files ?? []);
+          // 剪贴板里有文件才接管；纯文字粘贴保持原行为。
+          // 注意：不能只读 clipboardData.files —— Windows 截图工具/QQ/微信给的图片常常只在
+          // clipboardData.items 里，只读 files 会「什么都不发生」（用户反馈过）。
+          const cd = e.clipboardData;
+          const files = filesFromClipboard(cd);
           if (files.length > 0) {
             e.preventDefault();
             addFiles(files);
+            return;
+          }
+          // 只剩一个拿不到的图片链接（从网页复制的富文本片段）：说清楚，别静默
+          if (hasUnreachableImage(cd)) {
+            e.preventDefault();
+            actions.toast('这张图只有地址、没有图片数据，拿不到；请先另存为图片文件再拖进来');
           }
         }}
         onChange={(e) => {
