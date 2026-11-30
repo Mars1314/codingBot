@@ -17,7 +17,7 @@ const goodReview = () => ({
     { name: '头', where: '躯干正上方居中，半径约为躯干的 0.4 倍', ok: true },
     { name: '两只手', where: '从肩膀两侧水平伸出，左右等长', ok: true },
     { name: '两只脚', where: '躯干底部左右各一只，底边贴住地面线', ok: true },
-  ],
+  ] as Array<{ name: string; where: string; ok: boolean; note?: string }>,
   placement: '头在躯干正上方，手从肩膀两侧伸出且左右等长，两只脚踩在地面线上，没有部件穿进身体',
   rationale: '这个排布符合人体解剖常识和需求里「站直、不悬空」的要求，头身比约 1:6，也没有多余的构件',
   verdict: 'pass' as const,

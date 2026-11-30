@@ -122,6 +122,42 @@ describe('thinking 兼容：改写规则', () => {
     expect(normalizeThinkingPayload(null, 'claude-sonnet-5-5', 'off')).toBeNull();
     expect(normalizeThinkingPayload('x', 'claude-sonnet-5-5', 'off')).toBe('x');
   });
+
+  // 用户实测：claude-opus-5-5 报 400 requires adaptive thinking，程序被迫换 deepseek 顶上。
+  // 根因是识别型号用了写死的正则（只到 sonnet-5~9 / opus-4.7~4.9），opus-5 没被认出来。
+  it('按版本号认新 Claude：opus 5 / sonnet 5 都要认，老型号和 haiku 不许动', () => {
+    for (const id of [
+      'claude-opus-5-5',
+      'claude-opus-5',
+      'anthropic/claude-opus-5-5',
+      'claude-opus-5-5-20260101',
+      'claude-sonnet-5-5',
+      'claude-sonnet-6',
+      'claude-opus-4-7',
+      'claude-opus-4.8',
+      'fable-1',
+      'claude-5',
+    ]) {
+      expect(needsAdaptiveThinking(id), `${id} 应该认成新格式`).toBe(true);
+    }
+    for (const id of ['claude-sonnet-4-5', 'claude-3-7-sonnet', 'claude-haiku-4-5', 'claude-haiku-5', 'gpt-5-1', 'deepseek-v4.1-flash']) {
+      expect(needsAdaptiveThinking(id), `${id} 不该被改`).toBe(false);
+    }
+  });
+
+  it('opus-5-5 的 payload 真的被改成 adaptive + effort', () => {
+    const p = normalizeThinkingPayload({ model: 'claude-opus-5-5', thinking: { type: 'disabled' } }, 'claude-opus-5-5', 'off');
+    expect((p as { thinking: unknown }).thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect((p as { output_config: { effort: string } }).output_config.effort).toBe('low');
+
+    const q = normalizeThinkingPayload(
+      { model: 'claude-opus-5-5', thinking: { type: 'enabled', budget_tokens: 4096 } },
+      'claude-opus-5-5',
+      'high',
+    );
+    expect((q as { thinking: unknown }).thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect((q as { output_config: { effort: string } }).output_config.effort).toBe('high');
+  });
 });
 
 describe('thinking 兼容：真链路（本地 Anthropic 兼容桩）', () => {
@@ -160,6 +196,15 @@ describe('thinking 兼容：真链路（本地 Anthropic 兼容桩）', () => {
           reasoning: true,
           input: ['text'] as ('text' | 'image')[],
           cost: { input: 3, output: 15 } as never,
+          contextWindow: 200_000,
+          maxTokens: 8_000,
+        } as never,
+        {
+          id: 'claude-opus-5-5',
+          name: 'Claude Opus 5.5',
+          reasoning: true,
+          input: ['text'] as ('text' | 'image')[],
+          cost: { input: 15, output: 75 } as never,
           contextWindow: 200_000,
           maxTokens: 8_000,
         } as never,
@@ -204,6 +249,22 @@ describe('thinking 兼容：真链路（本地 Anthropic 兼容桩）', () => {
     await waitFor(() => bodies.length > 0, 20_000, '主模型请求没发出来');
     const body = bodies[0];
     expect((body.thinking as { type?: string }).type).toBe('adaptive');
+    expect((body.output_config as { effort?: string }).effort).toBe('high');
+  }, 40_000);
+
+  it('claude-opus-5-5：真链路里也发 adaptive + effort，不会再因思考格式被上游打回', async () => {
+    await env.manager.create({
+      prompt: '你好',
+      projectPath,
+      supervisor: ref('stubclaude', 'claude-opus-5-5', 'high'),
+      worker: ref('stubclaude', 'claude-opus-5-5', 'high'),
+      permissionMode: 'full',
+    });
+
+    await waitFor(() => bodies.length > 0, 20_000, '主模型请求没发出来');
+    const body = bodies[0];
+    expect(body.model).toBe('claude-opus-5-5');
+    expect(body.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     expect((body.output_config as { effort?: string }).effort).toBe('high');
   }, 40_000);
 });
