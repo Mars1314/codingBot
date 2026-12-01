@@ -1,7 +1,5 @@
 import { existsSync } from 'node:fs';
-import path from 'node:path';
-import { createAgentSession, defineTool, SessionManager } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import { createAgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
 import { paths } from '../paths.js';
 import type { MemoryStore } from '../storage/memoryStore.js';
 import { memorySection } from '../storage/memoryStore.js';
@@ -56,8 +54,9 @@ import { SchedulerCancelled } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
 import { createWorkspace } from './workspace.js';
 import type { AttachmentStore } from '../storage/attachmentStore.js';
-import { MAX_ATTACHMENTS_PER_MESSAGE, imageExt } from '../storage/attachmentStore.js';
 import { SUPERVISOR_ATTACHMENT_HINT } from './prompts.js';
+import { attachmentPayload, takeAttachments } from './attachmentPayload.js';
+import { createNoteProjectTool, createProposeMemoryTool, createUpdatePlanTool } from './supervisorTools.js';
 
 /** 非 git 目录没有隔离，同一个目录同时只允许一个运行中的任务。 */
 export class DirLocks {
@@ -124,40 +123,8 @@ export function supervisorToolsFor(mode: 'crew' | 'solo' | undefined): string[] 
   return mode === 'solo' ? SUPERVISOR_SOLO_TOOLS : SUPERVISOR_TOOLS;
 }
 
-/** 把工具参数压成一行，用来记「上次到底在干什么」。续跑时这条信息最值钱。 */
-function briefArgs(args: unknown): string {
-  if (!args || typeof args !== 'object') return '';
-  const a = args as Record<string, unknown>;
-  const pick = a.path ?? a.file ?? a.url ?? a.command ?? a.title ?? a.query;
-  const s = typeof pick === 'string' ? pick.trim() : '';
-  return s ? ` ${s.slice(0, 120)}` : '';
-}
-
-/**
- * 接力简报（纯函数，便于单测）。
- * 用户的原话：「中断了点继续，主模型就不知道上次到哪了，这个也是个问题。」
- * 所以这里把「做到哪、最后一步跑成什么、还差什么、不许重做」写死给模型看。
- */
-export function composeResumeBrief(input: { title: string; progress: TaskProgress; openSteps: string[] }): string {
-  const p = input.progress;
-  const open = input.openSteps;
-  const lines = [
-    '【接力：下面是程序自动带上的上次进度，不是用户新提的需求】',
-    `- 这次任务：${input.title}`,
-    `- 上次停在哪：${p.orderTitle ? `工单「${p.orderTitle}」` : '还没开工单'}`,
-    p.lastTool ? `- 最后一步动作：${p.lastTool}` : '',
-    p.lastToolSummary ? `- 它返回了：${p.lastToolSummary.slice(0, 400)}` : '',
-    p.interruptedReason ? `- 中断原因：${p.interruptedReason}` : '',
-    open.length > 0 ? `- 还没做完：${open.slice(0, 8).join('；')}` : '',
-    '',
-    '要求：',
-    '1. 先用只读工具核对现状（文件到底改成什么样了），不要凭记忆下结论。',
-    '2. 上面这些里已经完成的部分，一律不许重做；尤其是已经通过检查的改动。',
-    '3. 从未完成的那一步接着做，直到整件事做完、验收通过。',
-    '4. 如果发现上次的做法本身有问题，先说明问题再改，不要闷头继续。',
-  ];
-  return lines.filter(Boolean).join('\n');
-}
+import { briefArgs, composeResumeBrief } from './resumeBrief.js';
+export { composeResumeBrief };
 
 const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const ABORT_WAIT_MS = 15000;
@@ -168,8 +135,6 @@ const ABORT_WAIT_MS = 15000;
 const THINKING_RETRY_NUDGE =
   '上游刚以「思考参数格式不被该模型接受」拒绝了上一次请求。已经自动改成该模型认的自适应思考格式，这次会正常发出。请直接接着完成用户的需求，不要复述这句说明，也不要向用户解释上面这段。';
 const MAX_TITLE = 80;
-const MAX_PLAN_ITEMS = 12;
-const MAX_PLAN_TEXT = 120;
 
 export function newTaskId(): string {
   return `t_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -627,59 +592,13 @@ export class TaskRunner {
    * 把暂存里的附件移进任务目录。任一失败就尽量回滚，不留半成品。
    * 已在任务目录里的（例如创建任务时先移过来的）直接认领。
    */
-  private async takeAttachments(ids: string[]): Promise<AttachmentMeta[]> {
-    if (ids.length > MAX_ATTACHMENTS_PER_MESSAGE) {
-      throw new Error(`每条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
-    }
-    const store = this.deps.attachments;
-    const out: AttachmentMeta[] = [];
-    for (const id of ids) {
-      // 先看是不是已经在这个任务里了（创建任务时移过来的）
-      const already = await store.getInTask(this.task.id, id);
-      if (already) {
-        out.push(already);
-        continue;
-      }
-      const moved = await store.moveToTask(this.task.id, id);
-      if (!moved) throw new Error('附件不存在或已过期，请重新上传');
-      out.push(moved);
-    }
-    return out;
+  private takeAttachments(ids: string[]): Promise<AttachmentMeta[]> {
+    return takeAttachments(this.deps.attachments, this.task.id, ids);
   }
 
-  /**
-   * 组装送给主模型的内容：
-   * - 文字 = 用户的话 + 附件说明块（每个附件一行绝对路径）
-   * - 文本类附件再内联前 20000 字符，并标明是否截断
-   * - 图片转成 pi 的 images（base64），由主模型决定能不能看
-   */
-  private async attachmentPayload(
-    attachments: AttachmentMeta[],
-    userText = '',
-  ): Promise<{ text: string; images: { type: 'image'; data: string; mimeType: string }[] | undefined }> {
-    if (attachments.length === 0) return { text: userText, images: undefined };
-    const store = this.deps.attachments;
-    const dir = store.taskDir(this.task.id);
-    const lines: string[] = [];
-    const images: { type: 'image'; data: string; mimeType: string }[] = [];
-    for (const a of attachments) {
-      const abs = path.join(dir, `${a.id}.${a.kind === 'image' ? imageExt(a.mime) : 'bin'}`);
-      const sizeKb = Math.max(1, Math.round(a.size / 1024));
-      lines.push(`[附件] ${a.name}（${a.kind === 'image' ? '图片' : a.kind === 'text' ? '文本' : '二进制'}，${sizeKb} KB）→ ${abs}`);
-      if (a.kind === 'image') {
-        const got = await store.readBytes(this.task.id, a.id);
-        if (got) images.push({ type: 'image', data: got.buf.toString('base64'), mimeType: a.mime });
-      } else if (a.kind === 'text') {
-        const got = await store.readText(this.task.id, a.id, 20000);
-        if (got) {
-          lines.push(`\`\`\`\n${got.text}\n\`\`\``);
-          if (got.truncated) lines.push(`（${a.name} 太长，只内联了前 20000 个字符；完整内容请按上面的路径读取）`);
-        }
-      }
-    }
-    // 用户的话在前，附件说明块在后
-    const block = lines.join('\n');
-    return { text: userText ? `${userText}\n\n${block}` : block, images: images.length > 0 ? images : undefined };
+  /** 组装送给班头的内容（用户的话 + 附件说明块 + 图片），见 attachmentPayload.ts */
+  private attachmentPayload(attachments: AttachmentMeta[], userText = '') {
+    return attachmentPayload(this.deps.attachments, this.task.id, attachments, userText);
   }
 
   private async run(text: string, attachments: AttachmentMeta[] = [], opts: { displayText?: string } = {}): Promise<void> {
@@ -962,94 +881,13 @@ export class TaskRunner {
       onEvent: (e) => void this.emit(e),
       scope: () => ({ scope: 'supervisor' as const }),
     });
-    const proposeMemory = defineTool({
-      name: 'propose_memory',
-      label: '提议记忆',
-      description: '提议把一条长期的项目约定或用户偏好记下来。用户确认后，以后的任务才会带上它。一次只提一条，用一句话写清楚。',
-      parameters: Type.Object({ text: Type.String({ description: '要记住的内容，一句话' }) }),
-      executionMode: 'sequential',
-      execute: async (_id, params) => {
-        const text = params.text.replace(/\s+/g, ' ').trim().slice(0, 300);
-        if (!text) return { content: [{ type: 'text' as const, text: '内容为空，没有提交' }], details: {}, isError: true };
-        await this.emit({ t: 'memory_proposal', id: newId('m_'), text });
-        return { content: [{ type: 'text' as const, text: '已提交给用户确认。用户同意后会在以后的任务里生效，不需要再提。' }], details: {} };
-      },
-    });
-
-    // 任务清单：每次整体替换，模型不用记 id。界面取任务里最后一个 plan 事件。
-    /**
-     * 项目笔记：把「这个项目是什么样 / 踩过什么坑 / 定了什么做法」写进
-     * <项目>/.maban/NOTES.md。下一个会话开工就能看到，不用重新遍历项目。
-     * 只写本地（.maban/ 已进 .gitignore），所以直接写、不用审批。
-     */
-    const noteProject = defineTool({
-      name: 'note_project',
-      label: '记进项目笔记',
-      description:
-        '把一条值得留给以后会话的信息写进项目笔记：项目概况（技术栈/启动命令/目录约定）、关键决策（为什么这么做）、踩过的坑（问题+解法）。收工纪要由程序自动写，你不用重复。一次写一条，具体、可复现。',
-      parameters: Type.Object({
-        section: Type.Union([Type.Literal('profile'), Type.Literal('decision'), Type.Literal('pitfall')], {
-          description: 'profile=项目概况，decision=关键决策，pitfall=踩过的坑',
-        }),
-        text: Type.String({ description: '具体内容，一到三句。写事实和做法，不要写感想。' }),
-      }),
-      executionMode: 'sequential',
-      execute: async (_id, params) => {
-        const text = String(params.text ?? '').trim().slice(0, 1200);
-        if (text.length < 5) {
-          return { content: [{ type: 'text' as const, text: '内容太短，没记。' }], details: {}, isError: true };
-        }
-        const section = params.section === 'profile' ? 'profile' : params.section === 'decision' ? 'decision' : 'pitfall';
-        try {
-          if (section === 'profile') {
-            // 概况是单独一节，直接追加在「项目概况」下面
-            await appendNote(this.task.projectPath, 'decision', `（概况）${text}`);
-          } else {
-            await appendNote(this.task.projectPath, section, text);
-          }
-          return { content: [{ type: 'text' as const, text: '已记进项目笔记，下次会话能看到。' }], details: {} };
-        } catch (e) {
-          return {
-            content: [{ type: 'text' as const, text: `没写进去：${e instanceof Error ? e.message : String(e)}` }],
-            details: {},
-            isError: true,
-          };
-        }
-      },
-    });
-
-    const updatePlan = defineTool({
-      name: 'update_plan',
-      label: '更新计划',
-      description:
-        '更新给用户看的任务清单。每次调用整体替换上一次的清单。开工前先列 3 到 8 个步骤，每完成一步再调一次把状态改成 done，把下一个改成 in_progress。',
-      parameters: Type.Object({
-        items: Type.Array(
-          Type.Object({
-            text: Type.String({ description: '这一步要做什么，一句话' }),
-            status: Type.Union([Type.Literal('pending'), Type.Literal('in_progress'), Type.Literal('done')]),
-          }),
-        ),
-      }),
-      executionMode: 'sequential',
-      execute: async (_id, params) => {
-        const reject = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
-        const raw = Array.isArray(params.items) ? params.items : [];
-        if (raw.length === 0) return reject('清单不能为空，请列出 3 到 8 个步骤。');
-        if (raw.length > MAX_PLAN_ITEMS) return reject(`清单最多 ${MAX_PLAN_ITEMS} 项，请合并成更少的步骤。`);
-        const items: PlanItem[] = [];
-        for (const it of raw) {
-          const text = String(it.text ?? '').replace(/[ \t]+/g, ' ').trim();
-          if (!text) return reject('有一项没有写内容，请把每一步都写清楚。');
-          if (text.length > MAX_PLAN_TEXT) return reject(`「${text.slice(0, 20)}…」太长了，每一步最多 ${MAX_PLAN_TEXT} 个字。`);
-          items.push({ text, status: it.status });
-        }
-        const running = items.filter((i) => i.status === 'in_progress').length;
-        if (running > 1) return reject('同时只能有一项是 in_progress，请把其它的改成 pending 或 done。');
+    const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
+    const noteProject = createNoteProjectTool({ projectPath: () => this.task.projectPath });
+    const updatePlan = createUpdatePlanTool({
+      onPlan: async (items) => {
         this.plan = items;
         this.planClosed = false;
         await this.emit({ t: 'plan', items });
-        return { content: [{ type: 'text' as const, text: '计划已更新' }], details: {} };
       },
     });
 
