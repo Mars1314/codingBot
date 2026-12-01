@@ -2,14 +2,15 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api } from '../api';
 import { useApp } from '../store';
-import type { CustomApiType, CustomModel, CustomProvider, MemoryItem, ModelRef, PermissionMode, ProviderInfo } from '../types';
+import type { CustomApiType, CustomModel, CustomProvider, MemoryItem, ModelRef, PermissionMode, ProviderInfo, ProxyMode } from '../types';
 import { ModelPicker } from './ModelPicker';
 
-type Tab = 'models' | 'keys' | 'custom' | 'memory';
+type Tab = 'models' | 'keys' | 'custom' | 'network' | 'memory';
 const TABS: Array<[Tab, string]> = [
   ['models', '模型'],
   ['keys', '密钥'],
   ['custom', '自定义 provider'],
+  ['network', '网络'],
   ['memory', '记忆'],
 ];
 
@@ -92,6 +93,116 @@ function ModelsTab() {
           <option value="full">完全访问</option>
         </select>
       </Field>
+      {err && <div className="mb-2 rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
+      <button className={btnCls} disabled={saving} onClick={() => void save()}>
+        {saving ? '保存中…' : '保存'}
+      </button>
+    </div>
+  );
+}
+
+const PROXY_SOURCE: Record<string, string> = {
+  custom: '自定义代理',
+  env: '环境变量 HTTPS_PROXY',
+  electron: '系统代理',
+  windows: 'Windows 系统代理',
+  none: '直连',
+};
+
+interface NetTest {
+  url: string;
+  ok: boolean;
+  status: number | null;
+  ms: number;
+  via: string;
+  error: string | null;
+}
+
+/** 网络：模型请求走直连还是代理；主模型失败时要不要自动顶替 */
+function NetworkTab() {
+  const { state, actions } = useApp();
+  const s = state.settings!;
+  const [mode, setMode] = useState<ProxyMode>(s.proxy?.mode ?? 'system');
+  const [url, setUrl] = useState(s.proxy?.url ?? '');
+  const [failover, setFailover] = useState(s.failover !== false);
+  const [now, setNow] = useState<{ managed: boolean; source: string | null; via: string } | null>(null);
+  const [test, setTest] = useState<NetTest | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const refresh = () => void api<{ managed: boolean; source: string | null; via: string }>('GET', '/api/network').then(setNow).catch(() => undefined);
+  useEffect(refresh, []);
+  const proxy = { mode, url: mode === 'custom' ? url.trim() : null };
+
+  const runTest = async () => {
+    setTesting(true);
+    setTest(null);
+    setErr(null);
+    try {
+      setTest(await api<NetTest>('POST', '/api/network/test', { proxy }));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTesting(false);
+    }
+  };
+  const save = async () => {
+    setSaving(true);
+    setErr(null);
+    try {
+      await api('PUT', '/api/settings', { ...s, proxy, failover });
+      await actions.reload();
+      refresh();
+      actions.toast('已保存，之后的模型请求按新设置走');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <Field
+        label="网络代理"
+        hint="后端是 Node 程序，不会自己读系统代理。开着代理软件时选「跟随系统」；跟随系统会依次看 HTTPS_PROXY 环境变量、桌面版的系统代理、Windows 的 Internet 设置。本机地址（127.0.0.1）永远直连。"
+      >
+        <select className={inputCls} value={mode} onChange={(e) => setMode(e.target.value as ProxyMode)}>
+          <option value="system">跟随系统（推荐）</option>
+          <option value="none">直连，不走代理</option>
+          <option value="custom">自定义代理地址</option>
+        </select>
+      </Field>
+      {mode === 'custom' && (
+        <Field label="代理地址" hint="只支持 http:// 或 https://（不支持 socks）。需要认证时写成 http://用户名:密码@主机:端口，密码不会在界面上回显。">
+          <input className={`${inputCls} font-mono`} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://127.0.0.1:7890" />
+        </Field>
+      )}
+      {now && (
+        <div className="py-1 text-[12px] text-fg-subtle">
+          现在模型请求：{now.managed ? `${now.via}${now.source && now.source !== 'none' ? `（${PROXY_SOURCE[now.source] ?? now.source}）` : ''}` : '未接管（开发自检模式）'}
+        </div>
+      )}
+      <div className="flex items-center gap-2 py-2">
+        <button className={btnCls} disabled={testing} onClick={() => void runTest()}>
+          {testing ? '测试中…' : '测试连接'}
+        </button>
+        <span className="text-[11px] text-fg-faint">用上面的设置（不用先保存）请求一次班头模型的接口地址</span>
+      </div>
+      {test && (
+        <div className={`mb-2 rounded-lg border px-3 py-2 text-[12px] ${test.ok ? 'border-ok/40 bg-ok/10 text-ok' : 'border-err/40 bg-err/10 text-err'}`}>
+          {test.ok ? `通了：${test.url} 返回 HTTP ${test.status}，${test.ms} ms，经${test.via}` : `不通：${test.error}（${test.url}，经${test.via}，${test.ms} ms）`}
+        </div>
+      )}
+      <div className="my-3 border-t border-line" />
+      <label className="flex items-start gap-2 py-2 text-[13px]">
+        <input type="checkbox" className="mt-0.5" checked={failover} onChange={(e) => setFailover(e.target.checked)} />
+        <span>
+          班头模型失败时，自动用工人模型顶替跑完这一轮
+          <span className="mt-1 block text-[11px] text-fg-faint">顶替时会把这一轮的对话和项目内容发给工人模型所在的供应商。关掉后，班头失败就直接给出诊断，等你处理。</span>
+        </span>
+      </label>
       {err && <div className="mb-2 rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
       <button className={btnCls} disabled={saving} onClick={() => void save()}>
         {saving ? '保存中…' : '保存'}
@@ -620,6 +731,8 @@ export function SettingsDialog() {
             <KeysTab />
           ) : tab === 'custom' ? (
             <CustomTab />
+          ) : tab === 'network' ? (
+            <NetworkTab />
           ) : (
             <MemoryTab />
           )}

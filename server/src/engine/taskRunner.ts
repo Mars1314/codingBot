@@ -48,6 +48,7 @@ import {
 } from './prompts.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
 import { REVIEW_NUDGE, createReviewTool } from './reviewGate.js';
+import { isVisualRound } from './visual.js';
 import type { RecoveryPolicy, RetryReporter } from './resilience.js';
 import { makeRunCheck } from './runCheck.js';
 import { createPageAuditTool } from './pageAudit.js';
@@ -187,7 +188,8 @@ export class TaskRunner {
   private current: Promise<void> | null = null;
   private evChain: Promise<void> = Promise.resolve();
   private aborting = false;
-  private memoryDirty = false;
+  /** 系统提示或工具变了（项目记忆、干活模式）：下一轮重建会话，对话历史从会话文件恢复 */
+  private sessionStale = false;
   private lastContext: ContextUsageInfo | null = null;
   /** 当前的计划快照。工单完成时据此自动推进状态，界面不必等模型再调 update_plan */
   private plan: PlanItem[] | null = null;
@@ -258,6 +260,19 @@ export class TaskRunner {
   private readonly retry: RetryReporter;
   /** 本轮运行的中止信号；abort() 先触发它，退避等待会立刻结束，不会卡在睡眠里 */
   private abortCtl: AbortController | null = null;
+  /**
+   * 故障切换时临时顶上的主模型。只存在内存里，**不写进 task.models**：
+   * 切换期间任何一次存盘（费用、进度）都不会把用户选的主模型改掉，进程中途崩溃也一样。
+   */
+  private supervisorOverride: ModelRef | null = null;
+  /** 本轮动过的文件路径和用过的界面类工具：决定收工时要不要强制交付审查 */
+  private readonly roundPaths = new Set<string>();
+  private roundUsedVisualTool = false;
+
+  /** 当前实际在用的主模型：故障切换期间是备用模型，其余时间是用户选的 */
+  private supervisorRef(): ModelRef {
+    return this.supervisorOverride ?? this.task.models.supervisor;
+  }
 
   private constructor(
     private readonly deps: RunnerDeps,
@@ -405,12 +420,17 @@ export class TaskRunner {
    * 还差什么），界面上只显示一行短提示。这样模型才有条件真的接着干，而不是重来一遍。
    */
   async resume(): Promise<void> {
-    const status = this.task.status;
-    if (status === 'running' || status === 'queued' || status === 'waiting') {
-      throw new Error('这一轮还在跑，等它结束再点继续');
+    // 和 send() 走同一套登记：不登记的话这一轮点不了中止、还能被再发一条消息并行跑第二轮，
+    // HTTP 请求也会一直挂到整轮跑完
+    if (this.current) throw new TaskBusyError('这一轮还在跑，等它结束再点继续');
+    const t = this.task;
+    if (t.isolation === 'none' && !this.deps.dirLocks.tryAcquire(t.workDir, t.id)) {
+      throw new Error('该目录不是 git 仓库，没有隔离，同一目录同时只能运行一个任务');
     }
     const where = this.progressSnapshot().orderTitle ?? this.openSteps()[0] ?? '上次的位置';
-    await this.run(this.buildResumeBrief(), [], { displayText: `继续（接着做：${where}）` });
+    this.current = this.run(this.buildResumeBrief(), [], { displayText: `继续（接着做：${where}）` }).finally(() => {
+      this.current = null;
+    });
   }
 
   async send(text: string, attachmentIds: string[] = []): Promise<void> {
@@ -432,21 +452,24 @@ export class TaskRunner {
   }
 
   async abort(): Promise<void> {
-    // 中止也留痕：下次点继续时，模型要知道上次是被用户按停的，而不是跑完了
-    await this.touchProgress({
-      interruptedAt: Date.now(),
-      interruptedReason: '用户中止了这一轮',
-      openSteps: this.openSteps(),
-    }).catch(() => undefined);
-    // 先抓住当前这一轮：下面的 await 期间它可能已经跑完并把 this.current 置空
+    // 先抓住当前这一轮：下面的 await 期间它可能已经跑完并把 this.current 置空。
+    // 没在跑就什么都不做——关应用时会对所有任务调 abort()，不能给空闲任务写「被中止」、刷新修改时间。
     const cur = this.current;
     if (!cur) return;
+    // 标记和中止信号必须在任何 await 之前：否则刚开跑的一轮会在这段空隙里越过所有检查、
+    // 开始一次新的模型请求，而那时 session.abort() 已经调过了，只能干等它跑完
     this.aborting = true;
     // 先触发中止信号：正在退避等待的重试会立刻结束，不会卡在睡眠里
     this.abortCtl?.abort();
     this.deps.scheduler.cancel(this.task.id);
     // 先让等待审批的工具调用结束，否则会话停不下来
     for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', '任务已被用户中止');
+    // 中止也留痕：下次点继续时，模型要知道上次是被用户按停的，而不是跑完了
+    await this.touchProgress({
+      interruptedAt: Date.now(),
+      interruptedReason: '用户中止了这一轮',
+      openSteps: this.openSteps(),
+    }).catch(() => undefined);
     // 双保险：主会话中止会通过 signal 级联到打工会话，这里再直接停一次
     await Promise.allSettled([this.currentWorker?.abort(), this.session?.abort()]);
     await Promise.race([cur.catch(() => undefined), new Promise((r) => setTimeout(r, ABORT_WAIT_MS))]);
@@ -497,7 +520,11 @@ export class TaskRunner {
     if (patch.archived !== undefined) this.task.archived = patch.archived;
     if (patch.unread !== undefined) this.task.unread = patch.unread;
     if (patch.permissionMode !== undefined) this.task.permissionMode = patch.permissionMode;
-    if (patch.mode !== undefined) this.task.mode = patch.mode;
+    if (patch.mode !== undefined && patch.mode !== this.task.mode) {
+      this.task.mode = patch.mode;
+      // 工具和系统提示是建会话时定的：不重建的话，切了模式要等到重启才生效
+      this.sessionStale = true;
+    }
     await this.save();
   }
 
@@ -532,14 +559,14 @@ export class TaskRunner {
     if (events.some((e) => e.event.t === 'memory_resolved' && e.event.id === id)) throw new Error('这条记忆提议已经处理过了');
     if (accept) {
       await this.deps.memory.append(this.task.projectPath, proposal.text);
-      this.memoryDirty = true;
+      this.sessionStale = true;
     }
     await this.emit({ t: 'memory_resolved', id, accepted: accept });
   }
 
   /** 项目记忆在别处被修改（例如设置页），下一轮重建会话以带上新内容 */
   markMemoryDirty(): void {
-    this.memoryDirty = true;
+    this.sessionStale = true;
   }
 
   contextUsage(): ContextUsageInfo | null {
@@ -660,22 +687,26 @@ export class TaskRunner {
     this.aborting = false;
     const ctl = new AbortController();
     this.abortCtl = ctl;
-    // 本输开跑前的「工作量」：只有这一轮真的动了东西（派了工 / 单干改过文件），才要求做交付审查
+    // 本轮开跑前的「工作量」：只有这一轮真的动了东西（派了工 / 单干改过文件），才考虑交付审查
     const genAtStart = this.workGen();
+    this.roundPaths.clear();
+    this.roundUsedVisualTool = false;
     try {
       // displayText：续跑时「真正发给模型的是简报」，但时间线上只显示一行短提示
       await this.emit({ t: 'user', text: opts.displayText ?? text, ...(attachments.length > 0 ? { attachments } : {}) });
       await this.deps.scheduler.acquire(id, () => void this.setStatus('queued'));
       if (this.aborting) throw new SchedulerCancelled();
       await this.setStatus('running');
-      if (this.memoryDirty && this.session) {
+      if (this.sessionStale && this.session) {
         // 项目记忆变了：重建会话以带上新的系统提示，对话历史从会话文件恢复
         this.session.dispose();
         this.session = null;
       }
-      this.memoryDirty = false;
+      this.sessionStale = false;
       const session = await this.ensureSession();
       await this.applyModel(session);
+      // 建会话期间被中止：别再发请求（session.abort() 在请求开始前调用是无效的）
+      if (this.aborting) return;
       // 附件说明块和图片随这一轮送出去；没有附件时和以前完全一样。
       const payload = attachments.length > 0 ? await this.attachmentPayload(attachments, text) : { text, images: undefined };
       // 断线续做：pi 自带重试用完仍然失败时，暂时性错误继续按退避等，恢复后在同一会话里接着做。
@@ -710,8 +741,12 @@ export class TaskRunner {
             return;
           }
         }
-        // 主模型挂了先自救：临时换「另一半」模型顶上重跑一次，别把红字直接甩给用户
-        const rescued = await this.failover(text, err, ctl.signal);
+        // 主模型挂了先自救：临时换「另一半」模型顶上重跑一次，别把红字直接甩给用户。
+        // 用户可以在设置里关掉（顶替会把整段对话和项目内容发给另一个模型/供应商）。
+        const rescued =
+          this.deps.getSettings().failover === false
+            ? { ok: false, tried: false, error: err }
+            : await this.failover(text, err, ctl.signal);
         if (this.aborting) return;
         if (rescued.ok) {
           await this.enforceReview(ctl.signal, genAtStart);
@@ -763,24 +798,28 @@ export class TaskRunner {
     // 这一轮没动手（只是问答 / 重启后追问），不要求审查
     if (gen <= runsAtStart) return;
     const stale = () => this.review === null || this.review.gen < gen;
-    if (stale()) {
-      try {
-        const session = await this.ensureSession();
+    // 只有界面 / 图形类交付才强制：它的毛病（错位、遮挡、比例）跑测试发现不了。
+    // 后端、脚本、配置类的改动靠 run_check 和收工总结里逐条对照需求，不再多花一轮主模型去填位置/比例表。
+    if (isVisualRound([...this.roundPaths], this.roundUsedVisualTool)) {
+      if (stale()) {
+        try {
+          const session = await this.ensureSession();
+          if (signal?.aborted) return;
+          await session.prompt(REVIEW_NUDGE);
+        } catch {
+          // 补审这轮失败不该拖垮收工：下面如实标注没审
+        }
         if (signal?.aborted) return;
-        await session.prompt(REVIEW_NUDGE);
-      } catch {
-        // 补审这轮失败不该拖垮收工：下面如实标注没审
       }
-      if (signal?.aborted) return;
-    }
-    if (stale()) {
-      await this.emit({
-        t: 'review',
-        scope: 'supervisor',
-        verdict: 'skipped',
-        message: '这一轮确实动了东西，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
-      });
-      return;
+      if (stale()) {
+        await this.emit({
+          t: 'review',
+          scope: 'supervisor',
+          verdict: 'skipped',
+          message: '这一轮改了界面/图形，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
+        });
+        return;
+      }
     }
     if (this.review?.verdict === 'rework' && this.review.gen >= gen) {
       await this.emit({
@@ -885,7 +924,7 @@ export class TaskRunner {
   private async ensureSession(): Promise<PiSession> {
     if (this.session) return this.session;
     const t = this.task;
-    const ref = t.models.supervisor;
+    const ref = this.supervisorRef();
     const model = this.deps.models.getUsableModel(ref, '班头');
     const file = t.supervisorSessionFile;
     const sessionManager =
@@ -1023,8 +1062,12 @@ export class TaskRunner {
       },
     });
 
-    // 干活模式：带队（班头派工）还是单干（班头自己带全工具动手）
+    // 干活模式：带队（班头派工）还是单干（班头自己带全工具动手）。
+    // 两种模式的工具不同，系统提示也必须不同：单干拿着 edit/write 却被告知「你不直接修改文件、要派工」会自相矛盾。
     const solo = this.task.mode === 'solo';
+    const basePrompt = solo
+      ? `${SUPERVISOR_SOLO_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}`
+      : `${SUPERVISOR_PROMPT}\n\n${CREW_RULES}\n${SUPERVISOR_ATTACHMENT_HINT}\n${workerBudgetHint(this.workerContextWindow())}`;
     const { session } = await createAgentSession({
       cwd: t.workDir,
       agentDir: paths.piAgentDir(),
@@ -1038,10 +1081,7 @@ export class TaskRunner {
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
-        await this.systemPrompt(
-          `${SUPERVISOR_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}\n${workerBudgetHint(this.workerContextWindow())}`,
-          SUPERVISOR_MEMORY_HINT,
-        ),
+        await this.systemPrompt(basePrompt, SUPERVISOR_MEMORY_HINT),
         [this.thinkingCompat('supervisor')],
       ),
       settingsManager: this.piSettings,
@@ -1133,7 +1173,7 @@ export class TaskRunner {
   }
 
   private async applyModel(session: PiSession): Promise<void> {
-    const ref = this.task.models.supervisor;
+    const ref = this.supervisorRef();
     const model = this.deps.models.getUsableModel(ref, '班头');
     if (session.model?.provider !== model.provider || session.model?.id !== model.id) await session.setModel(model);
     if (session.thinkingLevel !== ref.thinkingLevel) session.setThinkingLevel(ref.thinkingLevel);
@@ -1178,7 +1218,7 @@ export class TaskRunner {
       `用户刚才的需求：${text.slice(0, 600)}`,
     ].join('\n');
 
-    this.task.models = { ...this.task.models, supervisor: { ...backupRef, thinkingLevel: primary.thinkingLevel } };
+    this.supervisorOverride = { ...backupRef, thinkingLevel: primary.thinkingLevel };
     let secondError: string | null = null;
     try {
       const session = await this.ensureSession();
@@ -1201,7 +1241,7 @@ export class TaskRunner {
     } catch (e) {
       secondError = e instanceof Error ? e.message : String(e);
     } finally {
-      this.task.models = { ...this.task.models, supervisor: primary };
+      this.supervisorOverride = null;
     }
 
     await this.emit({ t: 'failover', from: primary.modelId, to: backupRef.modelId, reason, ok: secondError === null });
@@ -1236,8 +1276,7 @@ export class TaskRunner {
       hidden: true,
       factory: (pi) => {
         pi.on('before_provider_request', (event) => {
-          const models = this.task.models;
-          const ref = scope === 'worker' ? models.worker : models.supervisor;
+          const ref = scope === 'worker' ? this.task.models.worker : this.supervisorRef();
           // 只在这两种情况下才动请求体：模型自己声明了要自适应，或者上次被上游以
           // 「requires adaptive thinking」拒绝过（已记在 AdaptiveThinkingStore 里）。
           // 不按型号名猜——型号是别人的，随时会凭空多出一个我们没见过的写法。
@@ -1265,7 +1304,7 @@ export class TaskRunner {
    * 而这只是参数格式问题，改完就通了。记住之后写进数据目录，重启也不用再撞一次。
    */
   private async retryWithAdaptiveThinking(signal?: AbortSignal): Promise<boolean> {
-    const ref = this.task.models.supervisor;
+    const ref = this.supervisorRef();
     adaptiveThinking().add(modelKeyOf(ref));
     if (signal?.aborted || this.aborting) return false;
     try {
@@ -1284,6 +1323,9 @@ export class TaskRunner {
     this.task.unread = true;
     if (this.task.status === 'running') await this.setStatus('waiting');
     else await this.save();
+    // 上面落盘期间用户可能已经点了中止：abort() 那时还看不到这条审批，没法替它拒绝，
+    // 这里再登记就没人会处理了，打工会话会一直卡在等批准上，中止也跟着卡住
+    if (this.aborting) return { decision: 'deny', feedback: '任务已被用户中止' };
     const result = new Promise<{ decision: ApprovalDecision; feedback?: string }>((resolve) => this.pending.set(info.id, { info, resolve }));
     await this.emit({ t: 'approval_request', approval: info });
     return result;
@@ -1393,8 +1435,19 @@ export class TaskRunner {
     await this.deps.store.save(this.task);
   }
 
+  /** 记下这一轮动了哪些文件、有没有做界面实测（主模型和工人的工具事件都从 emit 经过） */
+  private noteToolStart(name: string, args: unknown): void {
+    const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+    if ((name === 'edit' || name === 'write') && typeof a.path === 'string') this.roundPaths.add(a.path);
+    if (name === 'dispatch_worker' && Array.isArray(a.files)) {
+      for (const f of a.files) if (typeof f === 'string') this.roundPaths.add(f);
+    }
+    if (name === 'browser' || name === 'inspect_page') this.roundUsedVisualTool = true;
+  }
+
   /** seq 同步分配；落盘和推送按顺序进行，先落盘后推送。 */
   private emit(event: UiEvent): Promise<void> {
+    if (event.t === 'tool_start') this.noteToolStart(event.name, event.args);
     const se: StoredEvent = { taskId: this.task.id, seq: ++this.seq, ts: Date.now(), event };
     this.evChain = this.evChain
       .then(() => this.deps.store.appendEvent(se))

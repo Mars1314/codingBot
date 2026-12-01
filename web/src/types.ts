@@ -19,6 +19,8 @@ export type {
   PlanStatus,
   ProjectInfo,
   ProviderInfo,
+  ProxyMode,
+  ProxySettings,
   Scope,
   Settings,
   StoredEvent,

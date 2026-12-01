@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -92,6 +92,8 @@ async function startServer() {
     return;
   }
   void win?.loadFile(path.join(STATIC_DIR, 'loading.html'));
+  // 后端是 Node，不读系统代理：这里用 Chromium 解析一次（含 PAC 脚本），交给后端在「跟随系统」时使用
+  const systemProxy = await session.defaultSession.resolveProxy('https://api.anthropic.com').catch(() => null);
   const child = utilityProcess.fork(SERVER_ENTRY, [], {
   serviceName: '码班 服务',
     stdio: 'pipe',
@@ -100,6 +102,7 @@ async function startServer() {
       PORT: '0',
       CODINGBOT_HOME: DATA_DIR,
       CODINGBOT_WEB_DIR: WEB_DIR,
+      ...(systemProxy !== null ? { CODINGBOT_SYSTEM_PROXY: systemProxy } : {}),
       ...(browserBridge ? { CODINGBOT_BROWSER_BRIDGE: browserBridge.baseUrl, CODINGBOT_BROWSER_TOKEN: browserBridge.token } : {}),
     },
   });

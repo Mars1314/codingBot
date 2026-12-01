@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildWorkOrder } from '../src/engine/dispatchWorker.js';
-import { QUALITY_BAR, SUPERVISOR_PROMPT, WORKER_PROMPT } from '../src/engine/prompts.js';
+import { GRAPHICS_QUALITY_BAR, QUALITY_BAR, SUPERVISOR_PROMPT, UI_QUALITY_BAR, WORKER_PROMPT } from '../src/engine/prompts.js';
 
 /**
  * 质量闸门的"制度"部分：工单必须带质量底线，主模型必须被要求实测而不是复述汇报。
@@ -56,10 +56,42 @@ describe('提示词里的质量闸门', () => {
     expect(WORKER_PROMPT).toContain('不要修改、删除或跳过测试');
   });
 
-  it('质量底线覆盖窄屏、点击区和默认焦点环这几个真实坑', () => {
-    expect(QUALITY_BAR).toContain('窄屏');
-    expect(QUALITY_BAR).toContain('24px');
-    expect(QUALITY_BAR).toContain('焦点环');
+  it('界面质量底线覆盖窄屏、点击区和默认焦点环这几个真实坑', () => {
+    expect(UI_QUALITY_BAR).toContain('窄屏');
+    expect(UI_QUALITY_BAR).toContain('24px');
+    expect(UI_QUALITY_BAR).toContain('焦点环');
+  });
+});
+
+describe('质量底线按工单内容附上', () => {
+  const order = (title: string, instructions: string, files: string[]) =>
+    buildWorkOrder({ title, instructions, files, acceptance: 'npm test 全绿' });
+
+  it('后端 / 脚本工单只带通用底线，不带界面和图形的规则', () => {
+    const o = order('修分页接口的越界', '把 server/src/api/list.ts 里的 offset 校验改成不小于 0', ['server/src/api/list.ts']);
+    expect(o).toContain(QUALITY_BAR);
+    expect(o).not.toContain(UI_QUALITY_BAR);
+    expect(o).not.toContain(GRAPHICS_QUALITY_BAR);
+    expect(o).not.toContain('焦点环');
+    expect(o).not.toContain('着地');
+  });
+
+  it('改 tsx / css 或者说明里提到界面：带界面底线', () => {
+    expect(order('修按钮', '对齐', ['web/src/components/Composer.tsx'])).toContain(UI_QUALITY_BAR);
+    expect(order('改样式', '侧边栏在窄屏下换行', ['web/src/x.ts'])).toContain(UI_QUALITY_BAR);
+  });
+
+  it('svg / 插画 / 动画：界面底线和图形底线都带', () => {
+    const o = order('画一只鸟', '用 svg 画一只会扇翅膀的鸟', ['bird.html']);
+    expect(o).toContain(UI_QUALITY_BAR);
+    expect(o).toContain(GRAPHICS_QUALITY_BAR);
+    expect(order('图标', '把 logo 改成圆角', ['assets/logo.svg'])).toContain(GRAPHICS_QUALITY_BAR);
+  });
+
+  it('通用提示词里不再写死某个演示的部件（胳膊腿、轮子车架）', () => {
+    for (const p of [QUALITY_BAR, UI_QUALITY_BAR, GRAPHICS_QUALITY_BAR, SUPERVISOR_PROMPT, WORKER_PROMPT]) {
+      expect(p).not.toMatch(/胳膊|轮子|车架|鹈鹕/);
+    }
   });
 });
 

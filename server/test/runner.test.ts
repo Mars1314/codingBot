@@ -130,15 +130,15 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
 
   // S1c 改了行为：重启后不再改记 idle，而是记为 error 并留一条说明，让用户点「继续」。
   // 已核对 HANDOFF-resilience-attachments.md S1「这条取代 HANDOFF-round2.md 里改记为 idle 的说法」。
-  it('派了工却不做交付审查：收工时如实标一条「未做审查」，不假装审过', async () => {
+  it('界面类工作不做交付审查：程序拉回来补审一次，仍不审就如实标「未做审查」', async () => {
     const sup = await registerFaux(env, 'faux-sup-nr', 'snr');
     const wrk = await registerFaux(env, 'faux-wrk-nr', 'wnr');
     wrk.setResponses([
-      fauxAssistantMessage([fauxToolCall('write', { path: 'a.txt', content: 'x\\n' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall('write', { path: 'index.html', content: '<p>x</p>\\n' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('写好了'),
     ]);
     sup.setResponses([
-      fauxAssistantMessage([dispatchCall('写 a.txt', 'a.txt')], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([dispatchCall('写 index.html', 'index.html')], { stopReason: 'toolUse' }),
       // 第一次收工：没审
       fauxAssistantMessage('都完成了'),
       // 被程序拉回来补审之后，仍然不调 review_delivery
@@ -146,7 +146,7 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     ]);
     const project = newProject();
     const runner = await env.manager.create({
-      prompt: '创建 a.txt',
+      prompt: '创建 index.html',
       projectPath: project,
       supervisor: ref('faux-sup-nr', 'snr'),
       worker: ref('faux-wrk-nr', 'wnr'),
@@ -160,6 +160,36 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     const rv = reviews[0].event as { verdict: string; message?: string };
     expect(rv.verdict).toBe('skipped');
     expect(rv.message).toContain('没有做交付审查');
+  });
+
+  it('非界面工作（改 .js）：不强制交付审查，不多花一轮主模型，也不标「未做审查」', async () => {
+    const sup = await registerFaux(env, 'faux-sup-nv', 'snv');
+    const wrk = await registerFaux(env, 'faux-wrk-nv', 'wnv');
+    wrk.setResponses([
+      fauxAssistantMessage([fauxToolCall('write', { path: 'calc.js', content: 'export const add = (a, b) => a + b;\\n' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('写好了'),
+    ]);
+    let nudged = false;
+    sup.setResponses([
+      fauxAssistantMessage([dispatchCall('写 calc.js', 'calc.js')], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('都完成了：calc.js 导出了 add，检查通过'),
+      // 如果程序还是去补审，会消耗这一条
+      () => {
+        nudged = true;
+        return fauxAssistantMessage('补审');
+      },
+    ]);
+    const runner = await env.manager.create({
+      prompt: '创建 calc.js',
+      projectPath: newProject(),
+      supervisor: ref('faux-sup-nv', 'snv'),
+      worker: ref('faux-wrk-nv', 'wnv'),
+    });
+    await runner.whenIdle();
+
+    expect(runner.task.status).toBe('idle');
+    expect(nudged).toBe(false);
+    expect((await events(runner)).some((e) => e.event.t === 'review')).toBe(false);
   });
 
   it('重启时上次没跑完的任务（running）被改记为 error，并留一条说明', async () => {

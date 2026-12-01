@@ -13,8 +13,10 @@ import {
   validateCustomProvider,
   validateModelRefStrict,
   validatePermissionMode,
+  validateProxy,
   validateTaskMode,
 } from '../storage/settingsStore.js';
+import { maskProxyUrl, publicSettings, resolveProxy, restoreProxyPassword, testConnectivity } from '../engine/network.js';
 import { AttachmentError, MAX_ATTACHMENTS_PER_MESSAGE, MAX_OTHER_BYTES } from '../storage/attachmentStore.js';
 import { isValidAttachmentId } from '../paths.js';
 import type { Services } from '../services.js';
@@ -108,12 +110,29 @@ function hostnameOf(hostHeader: string): string {
   if (h.startsWith('[')) return h.slice(0, h.indexOf(']') + 1);
   return h.split(':')[0];
 }
-function originHostname(origin: string): string | null {
+/**
+ * 来源必须和请求发往的地址完全一致（协议 http、主机、端口都算）。
+ *
+ * 只看主机名不够：本机任何端口上的页面（别的项目的开发服务器、打工模型起的页面、
+ * 内置浏览器截图时打开的页面）都会被当成本应用，而 WebSocket 不受跨域限制，能读到对话和代码。
+ * 开发时 vite 代理不改 Host（见 web/vite.config.ts），页面 5173 发到 5173，同样满足这条。
+ */
+export function isSameOrigin(origin: string, hostHeader: string): boolean {
+  let u: URL;
   try {
-    return new URL(origin).hostname.toLowerCase();
+    u = new URL(origin);
   } catch {
-    return null;
+    return false;
   }
+  if (u.protocol !== 'http:') return false;
+  if (!LOCAL_HOSTS.has(u.hostname.toLowerCase())) return false;
+  return u.host.toLowerCase() === hostHeader.trim().toLowerCase();
+}
+
+/** 浏览器给每个请求都带 Sec-Fetch-Site；不带 Origin 的跨站请求（no-cors GET、链接跳转）靠它拦 */
+function isCrossSiteFetch(v: string | string[] | undefined): boolean {
+  const s = Array.isArray(v) ? v[0] : v;
+  return s === 'cross-site' || s === 'same-site';
 }
 
 function toHttp(e: unknown): HttpError {
@@ -180,17 +199,20 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     });
   }
 
-  // 只接受发往本机的请求，且来源页面也必须是本机：防止别的网站通过浏览器操作本地服务（DNS rebinding / CSRF）
+  // 只接受发往本机的请求，且来源页面必须就是本应用自己：防止别的网站或本机别的端口上的页面
+  // 通过浏览器操作本地服务（DNS rebinding / CSRF / 跨端口读 WebSocket）。
+  // 没有 Origin 也没有 Sec-Fetch-Site 的是脚本、测试、桌面主进程，它们本来就有本机用户的全部权限。
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
     if (!LOCAL_HOSTS.has(hostnameOf(host))) return reply.code(403).send({ error: '只允许通过 localhost 访问' });
     const origin = req.headers.origin;
-    if (typeof origin === 'string' && origin !== 'null') {
-      const oh = originHostname(origin);
-      if (!oh || !LOCAL_HOSTS.has(oh === '::1' ? '[::1]' : oh)) return reply.code(403).send({ error: '不允许的来源' });
-    } else if (origin === 'null') {
-      return reply.code(403).send({ error: '不允许的来源' });
+    if (typeof origin === 'string') {
+      if (!isSameOrigin(origin, host)) return reply.code(403).send({ error: '不允许的来源' });
+      return;
     }
+    const p = req.url;
+    const guarded = p.startsWith('/api/') || p === '/ws' || p.startsWith('/ws?');
+    if (guarded && isCrossSiteFetch(req.headers['sec-fetch-site'])) return reply.code(403).send({ error: '不允许的来源' });
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
@@ -210,8 +232,9 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     return svc.models.listModels(typeof q.provider === 'string' && q.provider ? q.provider : undefined);
   });
 
-  app.get('/api/settings', async () => svc.settings);
-  app.put('/api/settings', async (req) => svc.saveSettings(asObject(req.body)));
+  // 代理密码不出接口；界面原样存回时由 saveSettings 还原
+  app.get('/api/settings', async () => publicSettings(svc.settings));
+  app.put('/api/settings', async (req) => publicSettings(await svc.saveSettings(asObject(req.body))));
 
   app.get('/api/providers', async () => svc.listProviders());
 
@@ -309,6 +332,36 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
 
   // 版本探针：确认跑的是哪一版、活了多少秒（排查「装了新版没生效」用）
   app.get('/api/health', async () => ({ ok: true, version: appVersion(), uptimeSec: Math.round(process.uptime()) }));
+
+  // ------------------------------------------------------------ 网络
+  /** 现在模型请求实际走哪条路（设置页显示用） */
+  app.get('/api/network', async () => {
+    const r = svc.network;
+    return { managed: r !== null, source: r?.source ?? null, via: r?.url ? maskProxyUrl(r.url) : '直连' };
+  });
+
+  /**
+   * 测试连接：用请求里的代理设置（可以是还没保存的）实际请求一次地址。
+   * 不传地址就测当前主模型的接口地址。能收到任何 HTTP 状态码都算通。
+   */
+  app.post('/api/network/test', async (req) => {
+    const body = asObject(req.body ?? {});
+    const proxy = validateProxy((restoreProxyPassword({ proxy: body.proxy ?? svc.settings.proxy }, svc.settings) as { proxy: unknown }).proxy);
+    let url = typeof body.url === 'string' ? body.url.trim() : '';
+    if (!url) {
+      const ref = svc.settings.supervisor;
+      url = (ref ? (svc.models.getModel(ref) as { baseUrl?: string } | undefined)?.baseUrl : undefined) ?? '';
+      if (!url) throw bad('没有可测的地址：先选主模型，或填一个要测的地址');
+    }
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      throw bad('地址格式不对');
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw bad('只能测 http:// 或 https:// 地址');
+    return { url: u.origin, ...(await testConnectivity(u.toString(), await resolveProxy(proxy))) };
+  });
 
   // ------------------------------------------------------------ 任务
   app.get('/api/tasks', async () => svc.manager.list());

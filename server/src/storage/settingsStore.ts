@@ -1,5 +1,5 @@
-import { CUSTOM_API_TYPES, PERMISSION_MODES, TASK_MODES, THINKING_LEVELS } from '../types.js';
-import type { CustomModel, CustomProvider, ModelRef, PermissionMode, Settings, TaskMode, ThinkingLevel } from '../types.js';
+import { CUSTOM_API_TYPES, PERMISSION_MODES, PROXY_MODES, TASK_MODES, THINKING_LEVELS } from '../types.js';
+import type { CustomModel, CustomProvider, ModelRef, PermissionMode, ProxyMode, ProxySettings, Settings, TaskMode, ThinkingLevel } from '../types.js';
 import { paths } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
@@ -21,7 +21,34 @@ export const DEFAULT_SETTINGS: Settings = {
   permissionMode: 'auto-edit',
   // 默认带队：班头出方案、写工单、派工，按 diff 验收。小活可在新建任务时切成单干。
   mode: 'crew',
+  failover: true,
+  proxy: { mode: 'system', url: null },
 };
+
+/** 代理地址：只认 http / https（底层 undici 只支持这两种），可以带用户名密码 */
+export function validateProxy(v: unknown): ProxySettings {
+  if (v === undefined || v === null) return { mode: 'system', url: null };
+  if (!isObject(v)) throw new SettingsError('网络代理设置格式不对');
+  const mode = v.mode ?? 'system';
+  if (typeof mode !== 'string' || !(PROXY_MODES as readonly string[]).includes(mode)) {
+    throw new SettingsError(`代理模式必须是 ${PROXY_MODES.join('、')} 之一（system=跟随系统，none=直连，custom=自定义）`);
+  }
+  if (mode !== 'custom') return { mode: mode as ProxyMode, url: null };
+  const raw = typeof v.url === 'string' ? v.url.trim() : '';
+  if (!raw) throw new SettingsError('选了自定义代理，就要填代理地址，例如 http://127.0.0.1:7890');
+  if (raw.length > 500) throw new SettingsError('代理地址太长');
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new SettingsError('代理地址格式不对，例如 http://127.0.0.1:7890');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new SettingsError('代理地址只支持 http:// 或 https://（不支持 socks）');
+  }
+  if (!u.hostname) throw new SettingsError('代理地址缺少主机名');
+  return { mode: 'custom', url: raw };
+}
 
 export function validatePermissionMode(v: unknown): PermissionMode {
   if (typeof v !== 'string' || !(PERMISSION_MODES as readonly string[]).includes(v)) {
@@ -193,7 +220,15 @@ export function validateSettings(input: unknown, opts: ValidateOptions = {}): Se
     permissionMode: validatePermissionMode(merged.permissionMode),
     // 默认带队；小活可在新建任务时切成单干
     mode: validateTaskMode(merged.mode ?? DEFAULT_SETTINGS.mode),
+    failover: bool(merged.failover, true, 'failover'),
+    proxy: validateProxy(merged.proxy),
   };
+}
+
+function bool(v: unknown, def: boolean, label: string): boolean {
+  if (v === undefined || v === null) return def;
+  if (typeof v !== 'boolean') throw new SettingsError(`${label} 必须是 true 或 false`);
+  return v;
 }
 
 export class SettingsStore {

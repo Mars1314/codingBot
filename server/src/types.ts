@@ -62,6 +62,24 @@ export interface Settings {
   permissionMode: PermissionMode;
   /** 新任务默认使用的干活模式（记住上一次的选择）：带队 / 单干。老设置里没有，缺省按带队。 */
   mode?: TaskMode;
+  /**
+   * 主模型调用失败时，是否自动用打工模型顶替重跑这一轮。缺省开启（老设置没有这个字段）。
+   * 顶替会把整段对话和项目内容发给打工模型所在的供应商。
+   */
+  failover?: boolean;
+  /** 模型请求走的网络代理。缺省跟随系统（老设置没有这个字段）。 */
+  proxy?: ProxySettings;
+}
+
+/**
+ * system：跟随系统（环境变量 HTTPS_PROXY / HTTP_PROXY，桌面版取系统代理，Windows 读 Internet 设置）
+ * none：一律直连；custom：用 url 指定的 http(s) 代理
+ */
+export const PROXY_MODES = ['system', 'none', 'custom'] as const;
+export type ProxyMode = (typeof PROXY_MODES)[number];
+export interface ProxySettings {
+  mode: ProxyMode;
+  url: string | null;
 }
 
 /** waiting：打工模型在等用户审批 */

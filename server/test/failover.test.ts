@@ -1,11 +1,12 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { diagnoseError, shortReason } from '../src/engine/diagnose.js';
-import type { UiEvent } from '../src/types.js';
+import { paths } from '../src/paths.js';
+import type { TaskRecord, UiEvent } from '../src/types.js';
 import { makeEnv, waitFor } from './engineEnv.js';
 
 /**
@@ -156,6 +157,59 @@ describe('主模型挂了自动换模型顶上', () => {
     // 接管提示里要带上下文，备用模型才知道接着干什么
     expect(good.bodies[0]).toContain('自动接管');
     expect(env.manager.get(r.task.id)!.task.models.supervisor.modelId).toBe('bad-model');
+  }, 60_000);
+
+  it('顶替进行中：磁盘上的任务记录仍是用户选的主模型（中途崩溃也不会被改成打工模型）', async () => {
+    const seenOnDisk: string[] = [];
+    let taskId = '';
+    const spy = stubServer(() => {
+      // 备用模型正在被调用的这一刻，读一次磁盘上的任务记录
+      if (taskId) seenOnDisk.push((JSON.parse(readFileSync(paths.taskFile(taskId), 'utf8')) as TaskRecord).models.supervisor.modelId);
+      return { status: 200, body: SSE_OK, sse: true };
+    });
+    const spyPort = await listen(spy.server);
+    env.models.runtime.registerProvider('spy', {
+      name: 'Spy Relay',
+      baseUrl: `http://127.0.0.1:${spyPort}`,
+      api: 'anthropic-messages',
+      models: [model('spy-model')],
+    } as never);
+    await env.models.runtime.setRuntimeApiKey('spy', 'sk-test-spy-0123456789');
+
+    const r = await env.manager.create({
+      prompt: '随便改一下',
+      projectPath,
+      supervisor: { provider: 'bad', modelId: 'bad-model', thinkingLevel: 'off' },
+      worker: { provider: 'spy', modelId: 'spy-model', thinkingLevel: 'off' },
+      permissionMode: 'full',
+    });
+    taskId = r.task.id;
+    await r.whenIdle();
+    expect(r.task.status).toBe('idle');
+
+    expect(seenOnDisk.length).toBeGreaterThan(0);
+    expect(new Set(seenOnDisk)).toEqual(new Set(['bad-model']));
+    // 模拟崩溃后重启：读出来的主模型还是用户选的
+    const m2 = await env.restart();
+    expect(m2.get(r.task.id)!.task.models.supervisor.modelId).toBe('bad-model');
+    await m2.shutdown();
+    await new Promise<void>((rr) => spy.server.close(() => rr()));
+  }, 60_000);
+
+  it('设置里关掉自动顶替：主模型失败就直接给诊断，不把对话发给打工模型', async () => {
+    env.settings.failover = false;
+    const r = await env.manager.create({
+      prompt: '把桌面上的示例页面改一下',
+      projectPath,
+      supervisor: { provider: 'bad', modelId: 'bad-model', thinkingLevel: 'off' },
+      worker: { provider: 'good', modelId: 'good-model', thinkingLevel: 'off' },
+      permissionMode: 'full',
+    });
+    await waitFor(() => env.manager.get(r.task.id)?.task.status === 'error', 25_000, '任务没进 error');
+    expect(good.bodies).toHaveLength(0);
+    const events = (await env.store.readEvents(r.task.id)).map((e) => e.event) as UiEvent[];
+    expect(events.some((e) => e.t === 'failover')).toBe(false);
+    expect(events.some((e) => e.t === 'diagnosis')).toBe(true);
   }, 60_000);
 
   it('两个模型都挂 → 输出人话诊断，而不是裸报错', async () => {

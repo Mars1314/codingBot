@@ -6,7 +6,7 @@ import { assistantText, lastAssistantError, progressMark, toolPreview } from './
 import type { PiSession } from './pi.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
 import type { RecoveryPolicy } from './resilience.js';
-import { QUALITY_BAR } from './prompts.js';
+import { qualityBars } from './prompts.js';
 import { guardAdvice } from './promptsWorker.js';
 import { WorkerGuard, guardPolicyFor } from './workerGuard.js';
 import type { GuardPolicy, GuardVerdict } from './workerGuard.js';
@@ -41,7 +41,7 @@ export function buildWorkOrder(p: { title: string; instructions: string; files: 
   const files = p.files.length > 0 ? p.files.map((f) => `- ${f}`).join('\n') : '（未限定，请只改与工单直接相关的文件）';
   const quality = p.quality?.trim() ? `\n\n## 这张工单的质量要求\n${p.quality.trim()}` : '';
   // 质量底线由程序强制附上：主模型经常只写"能跑就行"，不靠它自觉
-  return `# 工单：${p.title}\n\n## 说明\n${p.instructions}\n\n## 允许修改的文件\n${files}\n\n## 验收标准（必须可执行、可观察）\n${p.acceptance}${quality}\n\n${QUALITY_BAR}`;
+  return `# 工单：${p.title}\n\n## 说明\n${p.instructions}\n\n## 允许修改的文件\n${files}\n\n## 验收标准（必须可执行、可观察）\n${p.acceptance}${quality}\n\n${qualityBars(p)}`;
 }
 
 function newRunId(): string {
@@ -373,7 +373,8 @@ export function buildWorkOrderStructured(p: WorkOrderInput): string {
     `## 允许修改的文件\n${files}`,
     `## 验收标准（必须自己先验证过）\n${p.acceptance.trim()}`,
     quality ? `## 这张工单的质量要求\n${quality}` : '',
-    QUALITY_BAR,
+    // 质量底线由程序附上：通用的每张都带，界面 / 图形的只在工单涉及时才带
+    qualityBars(p),
   ];
   return parts.filter(Boolean).join('\n\n');
 }

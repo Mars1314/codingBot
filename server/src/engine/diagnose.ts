@@ -94,6 +94,7 @@ export function diagnoseError(
   if (has(s, /ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|socket hang up|network|timeout/i)) {
     return build('连不上模型服务（网络/中转站不通）', [
       '检查这台机器的网络，以及中转站地址是否写对（baseUrl 末尾不要多写 /v1 之类）',
+      '如果开着代理软件：到 设置 → 网络 选「跟随系统」或填代理地址，点「测试连接」确认能通',
       '点「继续」会自动退避重试',
     ]);
   }

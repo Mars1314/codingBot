@@ -3,6 +3,8 @@ import path from 'node:path';
 import { EventHub } from './engine/eventHub.js';
 import { projectGitInfo } from './engine/gitOps.js';
 import { ModelService } from './engine/modelService.js';
+import { applyProxy, resolveProxy, restoreProxyPassword } from './engine/network.js';
+import type { ResolvedProxy } from './engine/network.js';
 import { Scheduler } from './engine/scheduler.js';
 import { TaskManager } from './engine/taskManager.js';
 import { MemoryStore } from './storage/memoryStore.js';
@@ -51,11 +53,35 @@ export class Services {
   }
 
   async saveSettings(input: unknown): Promise<Settings> {
-    const saved = await this.settingsStore.save(input, { reservedProviderIds: this.models.builtinProviderIds() });
+    const prevProxy = JSON.stringify(this.settings?.proxy ?? null);
+    const saved = await this.settingsStore.save(restoreProxyPassword(input, this.settings), {
+      reservedProviderIds: this.models.builtinProviderIds(),
+    });
     this.settings = saved;
     await this.models.apply(saved, await this.secrets.all());
     this.scheduler.refresh();
+    if (this.networkManaged && JSON.stringify(saved.proxy ?? null) !== prevProxy) await this.applyNetwork();
     return saved;
+  }
+
+  /** 当前模型请求走的网络（null 表示没接管全局网络，例如测试里） */
+  network: ResolvedProxy | null = null;
+  private networkManaged = false;
+
+  /**
+   * 接管全局网络：按设置把模型请求设成直连或走代理。只在真正启动服务时调用；
+   * 测试里不调，避免把 vitest 进程的全局 fetch 换掉。
+   */
+  async manageNetwork(): Promise<ResolvedProxy> {
+    this.networkManaged = true;
+    return this.applyNetwork();
+  }
+
+  private async applyNetwork(): Promise<ResolvedProxy> {
+    const r = await resolveProxy(this.settings.proxy);
+    applyProxy(r);
+    this.network = r;
+    return r;
   }
 
   /** 记住用户最后一次选的权限模式，作为新任务的默认值 */

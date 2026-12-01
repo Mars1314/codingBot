@@ -17,6 +17,12 @@ const tell = (m: Record<string, unknown>) => parentPort?.postMessage(m);
 async function main() {
   await acquireDataDirLock(dataDir());
   const svc = await Services.create();
+  // 模型请求按设置走直连或代理（Node 不读系统代理，开着代理软件时不接管就会一直连不上）
+  const net = await svc.manageNetwork().catch((e) => {
+    console.error('网络代理设置没生效，先按直连：', e instanceof Error ? e.message : String(e));
+    return null;
+  });
+  if (net) console.log(`模型请求：${net.url ? `经代理（${net.source}）` : '直连'}`);
   const app = await buildApp(svc, { logger: true });
   await app.listen({ host: HOST, port: PORT });
   const addr = app.server.address();

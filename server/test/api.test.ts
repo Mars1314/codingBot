@@ -210,15 +210,38 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
     expect(json(await app.inject({ method: 'GET', url: '/api/tasks' }))).toEqual([]);
   });
 
-  it('安全：非本机的 Host 或 Origin 被拒绝，本机开发页面的 Origin 放行', async () => {
-    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: 'evil.example.com' } })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: 'localhost:3737', origin: 'http://evil.example.com' } })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: 'localhost:3737', origin: 'null' } })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: '127.0.0.1:3737', origin: 'http://localhost:5173' } })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { host: '[::1]:3737' } })).statusCode).toBe(200);
+  it('安全：非本机的 Host 或 Origin 被拒绝，本应用自己的来源放行', async () => {
+    const get = (headers: Record<string, string>) => app.inject({ method: 'GET', url: '/api/settings', headers });
+    expect((await get({ host: 'evil.example.com' })).statusCode).toBe(403);
+    expect((await get({ host: 'localhost:3737', origin: 'http://evil.example.com' })).statusCode).toBe(403);
+    expect((await get({ host: 'localhost:3737', origin: 'null' })).statusCode).toBe(403);
+    // 同源：桌面版和生产模式（页面由服务自己托管）
+    expect((await get({ host: '127.0.0.1:3737', origin: 'http://127.0.0.1:3737' })).statusCode).toBe(200);
+    // 开发模式：vite 代理不改 Host，页面 5173 → 代理 5173，仍然同源
+    expect((await get({ host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173' })).statusCode).toBe(200);
+    expect((await get({ host: '[::1]:3737' })).statusCode).toBe(200);
     // WebSocket 同样受限
     await expect(app.injectWS('/ws', { headers: { host: 'localhost:3737', origin: 'http://evil.example.com' } })).rejects.toThrow(/403/);
     await expect(app.injectWS('/ws', { headers: { host: 'evil.example.com' } })).rejects.toThrow(/403/);
+  });
+
+  it('安全：本机别的端口上的页面不能调接口，也不能连 WebSocket 读事件', async () => {
+    const get = (headers: Record<string, string>) => app.inject({ method: 'GET', url: '/api/tasks', headers });
+    // 同主机不同端口：例如别的项目的开发服务器、打工模型起的页面
+    expect((await get({ host: '127.0.0.1:3737', origin: 'http://127.0.0.1:8080' })).statusCode).toBe(403);
+    expect((await get({ host: '127.0.0.1:3737', origin: 'http://localhost:5173' })).statusCode).toBe(403);
+    // 主机名写法不同也不算同源（localhost 和 127.0.0.1 是两个来源）
+    expect((await get({ host: '127.0.0.1:3737', origin: 'http://localhost:3737' })).statusCode).toBe(403);
+    // https 来源不是本应用（本应用只走 http）
+    expect((await get({ host: '127.0.0.1:3737', origin: 'https://127.0.0.1:3737' })).statusCode).toBe(403);
+    await expect(app.injectWS('/ws', { headers: { host: '127.0.0.1:3737', origin: 'http://127.0.0.1:8080' } })).rejects.toThrow(/403/);
+    // 不带 Origin 的跨站请求（no-cors GET、<img>、链接跳转）靠 Sec-Fetch-Site 拦
+    expect((await get({ host: '127.0.0.1:3737', 'sec-fetch-site': 'same-site' })).statusCode).toBe(403);
+    expect((await get({ host: '127.0.0.1:3737', 'sec-fetch-site': 'cross-site' })).statusCode).toBe(403);
+    expect((await get({ host: '127.0.0.1:3737', 'sec-fetch-site': 'same-origin' })).statusCode).toBe(200);
+    // 用户在地址栏直接打开（none）、脚本和测试（不带这两个头）照常可用
+    expect((await get({ host: '127.0.0.1:3737', 'sec-fetch-site': 'none' })).statusCode).toBe(200);
+    expect((await get({ host: '127.0.0.1:3737' })).statusCode).toBe(200);
   });
 
   it('第二轮接口：重命名/置顶/归档、权限模式、项目列表、记忆、改动、审批的参数校验', async () => {
@@ -290,7 +313,7 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
     await app.inject({ method: 'PUT', url: '/api/settings', payload: { ...json(await app.inject({ method: 'GET', url: '/api/settings' })), mode: 'crew' } });
   });
   async function openWs() {
-    const ws = await app.injectWS('/ws', { headers: { host: 'localhost:3737', origin: 'http://localhost:5173' } });
+    const ws = await app.injectWS('/ws', { headers: { host: 'localhost:5173', origin: 'http://localhost:5173' } });
     const msgs: Array<StoredEvent & { error?: string }> = [];
     ws.on('message', (d: Buffer) => msgs.push(JSON.parse(d.toString())));
     return { ws, msgs };

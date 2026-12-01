@@ -77,7 +77,7 @@ export function validateReview(r: Partial<ReviewRecord> & { items?: unknown }): 
 
 /** 程序在收工前塞给主模型的话：不是建议，是必须补的一步 */
 export const REVIEW_NUDGE = `【收工前必须做交付审查】
-你派过工，但还没有调用 review_delivery。现在不能收工。
+这一轮改了界面 / 图形，但你还没有调用 review_delivery。现在不能收工。
 
 审查不是复述工人的汇报，也不是再跑一遍检查，而是你自己回答三问：
 1. 用户要的到底是什么（一句话复述，要跟用户原话对得上）。
@@ -97,9 +97,9 @@ export function createReviewTool(ctx: {
     name: 'review_delivery',
     label: '交付审查',
     description:
-      '收工前必做的交付审查：不是复述工人汇报，而是回答三问——用户要的是什么、每项交付物是否在正确的位置/比例/顺序上、这个做法该不该这么做。' +
+      '界面 / 图形类交付的收工审查：不是复述工人汇报，而是回答三问——用户要的是什么、每项交付物是否在正确的位置/比例/顺序上、这个做法该不该这么做。' +
       'items 逐项写"是什么 + 该在哪 + 满足没有"；placement 写位置与关系的核对结论；rationale 写"为什么这么做是对的"。' +
-      '字段写成"无/正常/没问题"会被程序打回；verdict=pass 但 items 有不满足项也会被打回。派过工之后不调用它就不能收工。',
+      '字段写成"无/正常/没问题"会被程序打回；verdict=pass 但 items 有不满足项也会被打回。这一轮改了界面/图形时，不调用它就不能收工；其它任务可以不用。',
     parameters: Type.Object({
       demand: Type.String({ description: '一句话复述用户要的东西' }),
       items: Type.Array(
