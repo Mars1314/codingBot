@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isGraphicsWork, isUiWork, isVisualPath, isVisualRound } from '../src/engine/visual.js';
 import type { ModelRef } from '../src/types.js';
@@ -93,6 +93,54 @@ describe('干活模式和系统提示', () => {
     expect(Date.now() - t0).toBeLessThan(10_000);
     expect(r.task.status).toBe('aborted');
     expect(r.isBusy()).toBe(false);
+  }, 30_000);
+
+  it('审批正在落盘时点中止：审批被拒掉，中止马上生效（不再卡到 15 秒超时）', async () => {
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    const wrk = await registerFaux(env, 'faux-wrk', 'w1');
+    wrk.setResponses([
+      fauxAssistantMessage([fauxToolCall('write', { path: 'a.txt', content: 'x\n' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('写好了'),
+    ]);
+    sup.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall('dispatch_worker', {
+            title: '写 a.txt',
+            instructions: '在项目根目录新建 a.txt，第一行写 x，不要改其它文件，写完汇报。',
+            files: ['a.txt'],
+            acceptance: '读回 a.txt，第一行是 x',
+            plan: ['在项目根目录新建 a.txt', '写入 x 并读回确认'],
+            evidence: '项目根目录目前只有 README.md，还没有 a.txt；用户要一个内容为 x 的新文件。',
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+    ]);
+    // 只把「第一次」waiting 状态的落盘拖慢：requestApproval 先把状态改成 waiting 再落盘，
+    // 中止就落在这段空隙里——这正是原来出错的位置（审批在 abort 看过待审批列表之后才登记）。
+    // 必须只拖第一次：abort() 自己也会存盘，一起拖慢的话它会等到审批登记完才往下走，空隙就被填上了。
+    const realSave = env.store.save.bind(env.store);
+    let delayed = false;
+    env.store.save = async (t) => {
+      if (t.status === 'waiting' && !delayed) {
+        delayed = true;
+        await sleep(500);
+      }
+      return realSave(t);
+    };
+
+    const r = await env.manager.create({ prompt: '建个 a.txt', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1'), permissionMode: 'ask' });
+    await waitFor(() => r.task.status === 'waiting', 15_000, '没有走到等批准');
+    expect(r.pendingApprovals()).toHaveLength(0); // 审批还没登记：这就是那段空隙
+    const t0 = Date.now();
+    await r.abort();
+    expect(Date.now() - t0, '中止被一条没人处理的审批卡住了').toBeLessThan(5_000);
+    expect(r.task.status).toBe('aborted');
+    expect(r.pendingApprovals()).toHaveLength(0);
+    expect(r.isBusy()).toBe(false);
+    // 被中止的操作没有执行
+    expect(existsSync(path.join(r.task.workDir, 'a.txt'))).toBe(false);
   }, 30_000);
 
   it('对空闲任务调中止（关应用时会这样）：不写「被中止」，不改修改时间', async () => {
