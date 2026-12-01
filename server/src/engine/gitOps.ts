@@ -32,6 +32,22 @@ async function gitAllowFail(cwd: string, args: string[]): Promise<{ code: number
   }
 }
 
+/**
+ * 项目里还没提交的改动（已跟踪文件的修改 + 没被忽略的新文件），每行形如 `M src/a.ts` / `?? notes.txt`。
+ * 不是 git 仓库或还没有任何提交时返回空数组：那种情况本来就不隔离，直接在原目录里改。
+ */
+export async function uncommittedChanges(dir: string, max = 50): Promise<string[]> {
+  if (!(await isGitRepo(dir))) return [];
+  if ((await gitAllowFail(dir, ['rev-parse', '--verify', 'HEAD'])).code !== 0) return [];
+  const r = await gitAllowFail(dir, ['status', '--porcelain', '--untracked-files=normal']);
+  if (r.code !== 0) return [];
+  return r.stdout
+    .split(/\r?\n/)
+    .filter((l) => l.trim())
+    .slice(0, max)
+    .map((l) => `${l.slice(0, 2).trim()} ${l.slice(3)}`);
+}
+
 export async function isGitRepo(dir: string): Promise<boolean> {
   return (await gitAllowFail(dir, ['rev-parse', '--is-inside-work-tree'])).stdout.trim() === 'true';
 }

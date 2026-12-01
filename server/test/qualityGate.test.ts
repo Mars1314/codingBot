@@ -100,9 +100,10 @@ describe('工具真的挂上了（不是只写在文档里）', () => {
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../src/engine/taskRunner.ts'), 'utf8');
 
   it('inspect_page 在主模型的工具白名单里', () => {
-    const line = src.split('\n').find((l) => l.includes('const SUPERVISOR_TOOLS'));
-    expect(line).toBeTruthy();
-    expect(line).toContain("'inspect_page'");
+    // 白名单是多行数组：取从 const SUPERVISOR_TOOLS 到第一个 ]; 之间的全部内容
+    const m = src.match(/const SUPERVISOR_TOOLS = \[([\s\S]*?)\];/);
+    expect(m).toBeTruthy();
+    expect(m![1]).toContain("'inspect_page'");
   });
 
   it('审查工具同时挂给主模型（审查）和打工（自检）', () => {

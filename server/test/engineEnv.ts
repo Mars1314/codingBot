@@ -4,6 +4,7 @@ import { ModelService } from '../src/engine/modelService.js';
 import { Scheduler } from '../src/engine/scheduler.js';
 import { TaskManager } from '../src/engine/taskManager.js';
 import { TaskStore } from '../src/storage/taskStore.js';
+import { ProjectStore } from '../src/storage/projectStore.js';
 import { MemoryStore } from '../src/storage/memoryStore.js';
 import { AttachmentStore } from '../src/storage/attachmentStore.js';
 import { DEFAULT_SETTINGS } from '../src/storage/settingsStore.js';
@@ -17,7 +18,8 @@ export async function makeEnv(override: Partial<Settings> = {}) {
   const hub = new EventHub();
   const settings: Settings = { ...DEFAULT_SETTINGS, ...override };
   const scheduler = new Scheduler(() => settings.maxConcurrentTasks);
-  const manager = new TaskManager({ store, models, scheduler, hub, memory: new MemoryStore(), attachments: new AttachmentStore(), getSettings: () => settings });
+  const projects = new ProjectStore();
+  const manager = new TaskManager({ store, models, scheduler, hub, memory: new MemoryStore(), attachments: new AttachmentStore(), projects, getSettings: () => settings });
   return {
     home,
     models,
@@ -26,6 +28,7 @@ export async function makeEnv(override: Partial<Settings> = {}) {
     settings,
     scheduler,
     manager,
+    projects,
     /** 第二个管理器，共用磁盘数据，用来模拟应用重启 */
     restart: async () => {
       const m = new TaskManager({
@@ -35,6 +38,7 @@ export async function makeEnv(override: Partial<Settings> = {}) {
         hub: new EventHub(),
         memory: new MemoryStore(),
         attachments: new AttachmentStore(),
+        projects,
         getSettings: () => settings,
       });
       await m.init();

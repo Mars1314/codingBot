@@ -82,9 +82,10 @@ function ModelsTab() {
         <Field label="同时运行的任务数（1-10）"><input className={inputCls} value={conc} onChange={(e) => setConc(e.target.value)} inputMode="numeric" /></Field>
         <Field label="每个任务最多派工次数（1-100）"><input className={inputCls} value={runs} onChange={(e) => setRuns(e.target.value)} inputMode="numeric" /></Field>
       </div>
-      <Field label="检查命令（可空）" hint="班头通过 run_check 工具让程序在任务目录里执行它，例如 npm test。以当前用户权限执行；班头不能修改或传入命令。">
+      <Field label="默认检查命令（可空）" hint="班头通过 run_check 让程序在任务目录里执行它，例如 npm test。项目自己配了命令就用项目的（见下面）。以当前用户权限执行、不经审批；班头不能修改或传入命令。">
         <input className={`${inputCls} font-mono`} value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="npm test" />
       </Field>
+      <ProjectChecks />
       <Field label="检查命令超时（秒，5-1800）"><input className={inputCls} value={timeout} onChange={(e) => setTimeoutSec(e.target.value)} inputMode="numeric" /></Field>
       <Field label="新任务默认权限模式" hint="每次询问：改文件、跑命令都要批准；自动编辑：改文件自动，跑命令要批准；完全访问：都不询问（创建任务时可再改，切到完全访问会二次确认）。">
         <select className={inputCls} value={perm} onChange={(e) => setPerm(e.target.value as PermissionMode)}>
@@ -207,6 +208,58 @@ function NetworkTab() {
       <button className={btnCls} disabled={saving} onClick={() => void save()}>
         {saving ? '保存中…' : '保存'}
       </button>
+    </div>
+  );
+}
+
+/** 每个项目自己的检查命令：不同项目要跑的测试命令不一样（Node 是 npm test，Python 是 pytest……） */
+function ProjectChecks() {
+  const { state, actions } = useApp();
+  const projects = state.projects.filter((p) => p.exists);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState<string | null>(null);
+  if (projects.length === 0) return null;
+  const save = async (path: string, value: string) => {
+    setSaving(path);
+    try {
+      await actions.setProjectCheck(path, value.trim() || null);
+      setDraft((d) => {
+        const next = { ...d };
+        delete next[path];
+        return next;
+      });
+    } catch {
+      /* 错误已由 store 弹出提示 */
+    } finally {
+      setSaving(null);
+    }
+  };
+  return (
+    <div className="py-2">
+      <div className="mb-1 text-[12px] text-fg-subtle">各项目自己的检查命令（空着就用上面的默认值）</div>
+      <div className="space-y-1.5">
+        {projects.map((p) => {
+          const value = draft[p.path] ?? p.checkCommand ?? '';
+          const changed = value.trim() !== (p.checkCommand ?? '');
+          return (
+            <div key={p.path} className="flex items-center gap-2">
+              <span className="w-[140px] shrink-0 truncate text-[12px]" title={p.path}>
+                {p.name}
+              </span>
+              <input
+                aria-label={`${p.name} 的检查命令`}
+                className={`${inputCls} font-mono`}
+                value={value}
+                placeholder="跟随默认"
+                onChange={(e) => setDraft((d) => ({ ...d, [p.path]: e.target.value }))}
+              />
+              <button className={`${btnCls} shrink-0`} disabled={!changed || saving === p.path} onClick={() => void save(p.path, value)}>
+                {saving === p.path ? '保存中…' : '保存'}
+              </button>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

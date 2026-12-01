@@ -6,7 +6,9 @@ import type { FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { SecretsError } from '../storage/secretsStore.js';
-import { GitError, taskChanges } from '../engine/gitOps.js';
+import { GitError, taskChanges, uncommittedChanges } from '../engine/gitOps.js';
+import { suggestCheckCommand } from '../engine/checkSuggest.js';
+import { ProjectCheckError } from '../storage/projectStore.js';
 import { TaskBusyError } from '../engine/taskRunner.js';
 import {
   SettingsError,
@@ -26,6 +28,7 @@ class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly extra?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -216,7 +219,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
-    if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message });
+    if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message, ...(err.extra ?? {}) });
     if (err instanceof SettingsError || err instanceof SecretsError) return reply.code(400).send({ error: err.message });
     const status = err.statusCode;
     if (status && status >= 400 && status < 500) {
@@ -305,6 +308,26 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     }
     return svc.listProjects();
   });
+  /** 设置 / 清除某个项目自己的检查命令（command 为空串或 null 表示清除，退回全局默认值） */
+  app.put('/api/projects/check', async (req) => {
+    const body = asObject(req.body);
+    const p = reqString(body.path, '项目路径', 1000);
+    if (body.command !== null && body.command !== undefined && typeof body.command !== 'string') throw bad('检查命令必须是字符串或空');
+    try {
+      const command = await svc.projects.setCheck(p, (body.command as string | null | undefined) ?? null);
+      return { path: p, checkCommand: command };
+    } catch (e) {
+      if (e instanceof ProjectCheckError) throw bad(e.message);
+      throw toHttp(e);
+    }
+  });
+
+  /** 按项目文件猜一个检查命令，只给建议，不执行 */
+  app.get('/api/projects/check-suggestion', async (req) => {
+    const p = reqString((req.query as { path?: string }).path, '项目路径', 1000);
+    return { path: p, suggested: await suggestCheckCommand(p).catch(() => null) };
+  });
+
   app.delete('/api/projects', async (req, reply) => {
     const p = reqString((req.query as { path?: string }).path, '项目路径', 1000);
     await svc.projects.remove(p);
@@ -377,10 +400,24 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     if (!supervisor) throw bad('请先选择班头');
     if (!worker) throw bad('请先选择工人');
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
+    if (body.workspace !== undefined && body.workspace !== 'isolated' && body.workspace !== 'inplace') {
+      throw bad('workspace 只能是 isolated（独立 worktree）或 inplace（直接在原目录里改）');
+    }
+    const workspace = body.workspace as 'isolated' | 'inplace' | undefined;
     // 有图片但主模型看不了：必须在这里拒绝，不能悄悄丢掉图片，也不能先留下任务
     await assertImagesSupported(svc, supervisor, attachmentIds);
+    // 隔离的任务从最后一次提交开始，看不到还没提交的改动。没说清要哪种就先问，不悄悄在旧代码上开工
+    if (workspace === undefined) {
+      const files = await uncommittedChanges(projectPath).catch(() => [] as string[]);
+      if (files.length > 0) {
+        throw new HttpError(409, `项目里有 ${files.length >= 50 ? '50 个以上' : `${files.length} 个`}还没提交的改动，隔离开工的话工人看不到它们`, {
+          code: 'uncommitted',
+          files,
+        });
+      }
+    }
     try {
-      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker, permissionMode, mode, attachmentIds });
+      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker, permissionMode, mode, attachmentIds, ...(workspace ? { workspace } : {}) });
       await svc.projects.touch(projectPath).catch(() => undefined);
       await svc.rememberPermissionMode(permissionMode);
       await svc.rememberMode(mode);

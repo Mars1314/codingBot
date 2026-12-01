@@ -19,10 +19,17 @@ export interface Workspace {
   baseCommit: string | null;
 }
 
-export async function createWorkspace(taskId: string, projectPath: string): Promise<Workspace> {
+/**
+ * isolated（默认）：git 项目建独立 worktree，从最后一次提交开始；
+ * inplace：直接在原目录里改，能看到还没提交的改动，但不隔离（同一目录同时只能跑一个任务）。
+ */
+export type WorkspaceChoice = 'isolated' | 'inplace';
+
+export async function createWorkspace(taskId: string, projectPath: string, choice: WorkspaceChoice = 'isolated'): Promise<Workspace> {
   const abs = path.resolve(projectPath);
   const st = await fs.stat(abs).catch(() => null);
   if (!st?.isDirectory()) throw new Error(`项目路径不存在或不是目录：${projectPath}`);
+  if (choice === 'inplace') return { workDir: abs, isolation: 'none', branch: null, baseCommit: null };
 
   let inside = false;
   try {

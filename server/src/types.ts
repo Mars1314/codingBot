@@ -236,6 +236,8 @@ export type UiEvent =
   | { t: 'worker_run'; run: WorkerRun }
   | { t: 'cost'; cost: { supervisor: number; worker: number } }
   | { t: 'check'; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
+  /** 班头想跑检查，但这个项目没配检查命令。suggested 是按项目文件猜的建议命令，只是建议，不会自动执行 */
+  | { t: 'check_missing'; projectPath: string; suggested: string | null }
   /** 内置浏览器截图：url/title 给人看，attachment 是存好的 png */
   | { t: 'browser_shot'; scope: Scope; runId?: string; url: string; title: string; attachment: AttachmentMeta; text?: string }
   /** 页面质量审计：结构化问题清单，主模型据此判定能不能收工 */
@@ -330,6 +332,8 @@ export interface ProjectInfo {
   branch: string | null;
   taskCount: number;
   lastActivity: number;
+  /** 这个项目自己的检查命令；null 表示没配，用设置里的全局默认值 */
+  checkCommand: string | null;
 }
 
 export interface ChangedFile {

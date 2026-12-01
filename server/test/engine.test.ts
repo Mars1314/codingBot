@@ -235,9 +235,27 @@ describe('run_check（2.5b）', () => {
     expect(events.find((e) => e.t === 'check')).toMatchObject({ t: 'check', exitCode: 1, timedOut: false });
   });
 
-  it('未配置检查命令', async () => {
-    expect(textOf(await run(make(null)))).toBe('未配置检查命令');
-    expect(textOf(await run(make('')))).toBe('未配置检查命令');
+  it('未配置检查命令：告诉班头改用哪些事实验收，并发事件让界面提示用户去配置', async () => {
+    for (const cmd of [null, '']) {
+      events = [];
+      const text = textOf(await run(make(cmd)));
+      expect(text).toContain('没有配置检查命令');
+      expect(text).toContain('程序记录的命令');
+      expect(text).toContain('不要把没跑过的检查当成通过');
+      expect(events).toEqual([{ t: 'check_missing', projectPath: dir, suggested: null }]);
+    }
+  });
+
+  it('未配置检查命令时带上按项目文件猜的建议命令（只是建议，不执行）', async () => {
+    const tool = makeRunCheck({
+      workDir: () => dir,
+      projectPath: () => '/proj',
+      settings: async () => ({ checkCommand: null, checkTimeoutSec: 30 }),
+      suggest: async () => 'npm test',
+      onEvent: (e) => events.push(e),
+    });
+    await run(tool);
+    expect(events).toEqual([{ t: 'check_missing', projectPath: '/proj', suggested: 'npm test' }]);
   });
 
   it('工具参数里的多余字段被忽略，只执行设置里的命令', async () => {

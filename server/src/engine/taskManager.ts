@@ -4,6 +4,7 @@ import type { ModelRef, PermissionMode, TaskMode, TaskRecord } from '../types.js
 import { DirLocks, TaskRunner } from './taskRunner.js';
 import type { RunnerDeps } from './taskRunner.js';
 import { removeWorkspace } from './workspace.js';
+import type { WorkspaceChoice } from './workspace.js';
 
 export type ManagerDeps = Omit<RunnerDeps, 'dirLocks'>;
 
@@ -38,6 +39,7 @@ export class TaskManager {
     permissionMode?: PermissionMode;
     attachmentIds?: string[];
     mode?: TaskMode;
+    workspace?: WorkspaceChoice;
   }): Promise<TaskRunner> {
     const runner = await TaskRunner.create(this.deps, { ...input, permissionMode: input.permissionMode ?? 'auto-edit' });
     this.runners.set(runner.task.id, runner);

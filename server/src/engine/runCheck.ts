@@ -6,9 +6,25 @@ import type { UiEvent } from '../types.js';
 
 export interface RunCheckCtx {
   workDir: () => string;
-  settings: () => { checkCommand: string | null; checkTimeoutSec: number };
+  /** 检查命令：先看这个项目自己配的，没有再用设置里的全局默认值（由调用方决定） */
+  settings: () =>
+    | { checkCommand: string | null; checkTimeoutSec: number }
+    | Promise<{ checkCommand: string | null; checkTimeoutSec: number }>;
   onEvent: (e: UiEvent) => void;
+  /** 没配检查命令时，给用户的建议命令（只是建议，不会自动执行） */
+  suggest?: () => Promise<string | null>;
+  /** 界面上「去配置」要知道是哪个项目 */
+  projectPath?: () => string;
 }
+
+/** 没配检查命令时告诉班头的话：别把没跑过的检查当成通过，验收改用哪些事实 */
+export const NO_CHECK_TEXT =
+  '这个项目没有配置检查命令，run_check 用不了（已经提示用户去配置）。\n' +
+  '在用户配置之前，验收改用这些事实，不要把没跑过的检查当成通过：\n' +
+  '1. 派工结果里「程序记录的命令」：工人实际执行了哪些命令、退出码是多少（这是程序记的，不是工人自述）。需要跑测试就在工单里写明让工人跑哪条命令。\n' +
+  '2. 派工结果里「实际改动」：程序从 git 取的 diff。\n' +
+  '3. 有界面就用 inspect_page 实测。\n' +
+  '收工总结里要说明「这个项目没有配置检查命令，验证方式是……」。';
 
 const KEEP_BYTES = 200_000;
 const RETURN_CHARS = 6000;
@@ -41,9 +57,11 @@ export function makeRunCheck(ctx: RunCheckCtx) {
     parameters: Type.Object({}),
     executionMode: 'sequential',
     async execute(_toolCallId, _params, signal) {
-      const { checkCommand, checkTimeoutSec } = ctx.settings();
+      const { checkCommand, checkTimeoutSec } = await ctx.settings();
       if (!checkCommand) {
-        return { content: [{ type: 'text' as const, text: '未配置检查命令' }], details: {} };
+        const suggested = (await ctx.suggest?.().catch(() => null)) ?? null;
+        ctx.onEvent({ t: 'check_missing', projectPath: ctx.projectPath?.() ?? ctx.workDir(), suggested });
+        return { content: [{ type: 'text' as const, text: NO_CHECK_TEXT }], details: {} };
       }
       const started = Date.now();
       const child = spawn(checkCommand, {

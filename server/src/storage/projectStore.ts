@@ -4,6 +4,7 @@ import { dataDir } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
 const MAX_RECENT = 30;
+const MAX_CHECK = 2000;
 const file = () => path.join(dataDir(), 'projects.json');
 
 /** Windows 下路径不区分大小写，统一成一个比较用的键 */
@@ -12,10 +13,26 @@ export function projectKey(p: string): string {
   return process.platform === 'win32' ? n.toLowerCase() : n;
 }
 
-/** 最近使用的项目目录。单独一个文件，避免和设置互相覆盖。 */
+interface ProjectsFile {
+  recent?: unknown;
+  /** 每个项目自己的检查命令，键是 projectKey。没有的项目用设置里的全局默认值 */
+  checks?: unknown;
+}
+
+export class ProjectCheckError extends Error {}
+
+/**
+ * 最近使用的项目目录，以及每个项目自己的检查命令。单独一个文件，避免和设置互相覆盖。
+ * 写入时保留文件里的其它字段：只改最近列表时不能把检查命令弄丢。
+ */
 export class ProjectStore {
+  private async read(): Promise<ProjectsFile> {
+    const v = await readJson<ProjectsFile>(file(), {});
+    return v && typeof v === 'object' ? v : {};
+  }
+
   async list(): Promise<string[]> {
-    const v = await readJson<{ recent?: unknown }>(file(), {});
+    const v = await this.read();
     return Array.isArray(v.recent) ? v.recent.filter((x): x is string => typeof x === 'string') : [];
   }
 
@@ -25,16 +42,53 @@ export class ProjectStore {
     const st = await fs.stat(abs).catch(() => null);
     if (!st?.isDirectory()) throw new Error(`目录不存在：${p}`);
     await withLock(file(), async () => {
+      const v = await this.read();
       const cur = (await this.list()).filter((x) => projectKey(x) !== projectKey(abs));
-      await writeJsonAtomic(file(), { recent: [abs, ...cur].slice(0, MAX_RECENT) });
+      await writeJsonAtomic(file(), { ...v, recent: [abs, ...cur].slice(0, MAX_RECENT) });
     });
     return abs;
   }
 
   async remove(p: string): Promise<void> {
     await withLock(file(), async () => {
+      const v = await this.read();
       const cur = (await this.list()).filter((x) => projectKey(x) !== projectKey(p));
-      await writeJsonAtomic(file(), { recent: cur });
+      await writeJsonAtomic(file(), { ...v, recent: cur });
     });
+  }
+
+  /** 所有项目的检查命令，键是 projectKey */
+  async checks(): Promise<Record<string, string>> {
+    const v = await this.read();
+    const out: Record<string, string> = {};
+    if (v.checks && typeof v.checks === 'object') {
+      for (const [k, c] of Object.entries(v.checks as Record<string, unknown>)) {
+        if (typeof c === 'string' && c.trim()) out[k] = c;
+      }
+    }
+    return out;
+  }
+
+  /** 这个项目自己的检查命令；没配返回 null（调用方再退回全局默认值） */
+  async getCheck(p: string): Promise<string | null> {
+    return (await this.checks())[projectKey(p)] ?? null;
+  }
+
+  /** 设置或清除（传 null / 空串）这个项目的检查命令 */
+  async setCheck(p: string, command: string | null): Promise<string | null> {
+    const c = typeof command === 'string' ? command.trim() : '';
+    if (c.length > MAX_CHECK) throw new ProjectCheckError(`检查命令太长（最多 ${MAX_CHECK} 个字符）`);
+    if (/[\r\n]/.test(c)) throw new ProjectCheckError('检查命令只能是一行；要跑多条命令请用 && 连起来');
+    const abs = path.resolve(p);
+    const st = await fs.stat(abs).catch(() => null);
+    if (!st?.isDirectory()) throw new ProjectCheckError(`目录不存在：${p}`);
+    await withLock(file(), async () => {
+      const v = await this.read();
+      const checks = { ...(await this.checks()) };
+      if (c) checks[projectKey(abs)] = c;
+      else delete checks[projectKey(abs)];
+      await writeJsonAtomic(file(), { ...v, checks });
+    });
+    return c || null;
   }
 }

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
 import type { ReactNode } from 'react';
-import { api, getModels, getProjects, getProviders, getSettings, getTask, getTasks } from './api';
+import { api, getModels, getProjects, getProviders, getSettings, getTask, getTasks, uncommittedFiles } from './api';
 import { desktop } from './platform';
 import { TaskSocket } from './socket';
 import type {
@@ -126,7 +126,11 @@ export interface Actions {
     mode?: TaskMode;
     /** 已上传附件的 id（服务端会把它们从暂存移进任务目录） */
     attachmentIds?: string[];
+    /** 项目有没提交的改动时，用户选的工作目录：独立 worktree，或直接在原目录里改 */
+    workspace?: 'isolated' | 'inplace';
   }) => Promise<void>;
+  /** 设置 / 清除某个项目自己的检查命令 */
+  setProjectCheck: (path: string, command: string | null) => Promise<void>;
   send: (text: string, attachmentIds?: string[]) => Promise<void>;
   abort: () => Promise<void>;
   /** 点「继续」：服务端会带上上次的进度快照，模型接着做而不是重来 */
@@ -262,6 +266,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
           dispatch({ type: 'task', task, events: [] });
           getProjects().then((projects) => dispatch({ type: 'projects', projects })).catch(() => undefined);
           await select(task.id);
+        } catch (e) {
+          // 有没提交的改动不是错误，是要用户选：交给输入框弹选择框，不弹红字
+          if (!uncommittedFiles(e)) fail(e);
+          throw e;
+        }
+      },
+      setProjectCheck: async (path, command) => {
+        try {
+          await api('PUT', '/api/projects/check', { path, command });
+          const projects = await getProjects();
+          dispatch({ type: 'projects', projects });
+          toast(command ? `已保存检查命令：${command}` : '已清除这个项目的检查命令');
         } catch (e) {
           fail(e);
           throw e;

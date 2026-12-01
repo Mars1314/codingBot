@@ -49,10 +49,13 @@ import { REVIEW_NUDGE, createReviewTool } from './reviewGate.js';
 import { isVisualRound } from './visual.js';
 import type { RecoveryPolicy, RetryReporter } from './resilience.js';
 import { makeRunCheck } from './runCheck.js';
+import { suggestCheckCommand } from './checkSuggest.js';
+import type { ProjectStore } from '../storage/projectStore.js';
 import { createPageAuditTool } from './pageAudit.js';
 import { SchedulerCancelled } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
 import { createWorkspace } from './workspace.js';
+import type { WorkspaceChoice } from './workspace.js';
 import type { AttachmentStore } from '../storage/attachmentStore.js';
 import { SUPERVISOR_ATTACHMENT_HINT } from './prompts.js';
 import { attachmentPayload, takeAttachments } from './attachmentPayload.js';
@@ -82,6 +85,8 @@ export interface RunnerDeps {
   dirLocks: DirLocks;
   memory: MemoryStore;
   attachments: AttachmentStore;
+  /** 每个项目自己的检查命令存在这里；测试里可以不传，退回全局默认值 */
+  projects?: ProjectStore;
   getSettings: () => Settings;
   /** 断线自愈参数。测试里设成很小的值，避免真等 */
   recovery?: Partial<RecoveryPolicy> & { sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number };
@@ -93,7 +98,20 @@ export class TaskBusyError extends Error {
   }
 }
 
-const SUPERVISOR_TOOLS = ['read', 'grep', 'find', 'ls', 'dispatch_worker', 'run_check', 'inspect_page', 'review_delivery', 'propose_memory', 'update_plan'];
+// 自定义工具必须同时写进白名单，否则 pi 不会把它交给模型（note_project 以前就漏了，模型一直调不到）
+const SUPERVISOR_TOOLS = [
+  'read',
+  'grep',
+  'find',
+  'ls',
+  'dispatch_worker',
+  'run_check',
+  'inspect_page',
+  'review_delivery',
+  'propose_memory',
+  'note_project',
+  'update_plan',
+];
 /**
  * 单干模式：班头自己带全套手脚（能改文件、能跑命令），不再派工。
  * 验收三件套（run_check / inspect_page / review_delivery）照样保留——那是查质量，跟分工无关。
@@ -110,6 +128,7 @@ const SUPERVISOR_SOLO_TOOLS = [
   'inspect_page',
   'review_delivery',
   'propose_memory',
+  'note_project',
   'update_plan',
 ];
 /** 打工模型：文件工具 + 内置浏览器（browser 是自定义工具，单独挂） */
@@ -233,6 +252,7 @@ export class TaskRunner {
   /** 本轮动过的文件路径和用过的界面类工具：决定收工时要不要强制交付审查 */
   private readonly roundPaths = new Set<string>();
   private roundUsedVisualTool = false;
+  private roundCheckMissingShown = false;
 
   /** 当前实际在用的主模型：故障切换期间是备用模型，其余时间是用户选的 */
   private supervisorRef(): ModelRef {
@@ -264,12 +284,14 @@ export class TaskRunner {
       permissionMode: PermissionMode;
       /** 干活模式：带队（默认）或单干 */
       mode?: TaskMode;
+      /** 工作目录：git 项目默认建独立 worktree；inplace 直接在原目录里改 */
+      workspace?: WorkspaceChoice;
     },
   ): Promise<TaskRunner> {
     deps.models.getUsableModel(input.supervisor, '班头');
     deps.models.getUsableModel(input.worker, '工人');
     const id = newTaskId();
-    const ws = await createWorkspace(id, input.projectPath);
+    const ws = await createWorkspace(id, input.projectPath, input.workspace ?? 'isolated');
     // 工作区建好之后再去备笔记：路径非法在这里已经拦下了，不会替用户凭空建目录
     await ensureProjectNotes(input.projectPath).catch(() => undefined);
     const now = Date.now();
@@ -610,6 +632,7 @@ export class TaskRunner {
     const genAtStart = this.workGen();
     this.roundPaths.clear();
     this.roundUsedVisualTool = false;
+    this.roundCheckMissingShown = false;
     try {
       // displayText：续跑时「真正发给模型的是简报」，但时间线上只显示一行短提示
       await this.emit({ t: 'user', text: opts.displayText ?? text, ...(attachments.length > 0 ? { attachments } : {}) });
@@ -720,13 +743,30 @@ export class TaskRunner {
     // 只有界面 / 图形类交付才强制：它的毛病（错位、遮挡、比例）跑测试发现不了。
     // 后端、脚本、配置类的改动靠 run_check 和收工总结里逐条对照需求，不再多花一轮主模型去填位置/比例表。
     if (isVisualRound([...this.roundPaths], this.roundUsedVisualTool)) {
+      let nudgeError: string | null = null;
       if (stale()) {
         try {
           const session = await this.ensureSession();
           if (signal?.aborted) return;
-          await session.prompt(REVIEW_NUDGE);
-        } catch {
-          // 补审这轮失败不该拖垮收工：下面如实标注没审
+          const rec = this.deps.recovery;
+          // 补审也走断线重试：网络抖一下不该让这一轮变成「没审」
+          const outcome = await promptWithRecovery({
+            prompt: () => session.prompt(REVIEW_NUDGE),
+            resume: () => session.prompt(RESUME_NUDGE),
+            lastError: () => lastAssistantError(session),
+            progress: () => progressMark(session),
+            ...(signal ? { signal } : {}),
+            ...(rec ? { policy: rec } : {}),
+            ...(rec?.sleep ? { sleep: rec.sleep } : {}),
+            ...(rec?.now ? { now: rec.now } : {}),
+            onWait: (i) => this.retry.wait({ attempt: i.attempt, delayMs: i.delayMs, errorMessage: i.detail }),
+            onRecovered: (i) => this.retry.recovered({ attempts: i.attempts }),
+            onGiveUp: (i) => this.retry.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
+          });
+          nudgeError = outcome.error;
+        } catch (e) {
+          // 补审这轮失败不该拖垮收工：下面如实标注没审，并写清楚原因
+          nudgeError = e instanceof Error ? e.message : String(e);
         }
         if (signal?.aborted) return;
       }
@@ -735,7 +775,11 @@ export class TaskRunner {
           t: 'review',
           scope: 'supervisor',
           verdict: 'skipped',
-          message: '这一轮改了界面/图形，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
+          message: nudgeError
+            ? '这一轮改了界面/图形，收工前补做交付审查时模型调用失败（' +
+              shortReason(nudgeError, 160) +
+              '），所以这一轮没有经过审查。不是班头跳过了审查；请自己看一眼交付物，或点「继续」让它补审。'
+            : '这一轮改了界面/图形，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
         });
         return;
       }
@@ -870,11 +914,21 @@ export class TaskRunner {
     });
     const runCheck = makeRunCheck({
       workDir: () => t.workDir,
-      settings: () => {
+      settings: async () => {
         const s = this.deps.getSettings();
-        return { checkCommand: s.checkCommand, checkTimeoutSec: s.checkTimeoutSec };
+        const own = await this.deps.projects?.getCheck(t.projectPath).catch(() => null);
+        return { checkCommand: own ?? s.checkCommand, checkTimeoutSec: s.checkTimeoutSec };
       },
-      onEvent: (e) => void this.emit(e),
+      suggest: () => suggestCheckCommand(t.projectPath),
+      projectPath: () => t.projectPath,
+      onEvent: (e) => {
+        // 班头可能一轮里调好几次 run_check：「去配置检查命令」的提示每轮只出一张
+        if (e.t === 'check_missing') {
+          if (this.roundCheckMissingShown) return;
+          this.roundCheckMissingShown = true;
+        }
+        void this.emit(e);
+      },
     });
     // 审查闸门：打开页面量几何位置，用结构化问题清单判定质量，而不是靠"我觉得还行"
     const pageAudit = createPageAuditTool({

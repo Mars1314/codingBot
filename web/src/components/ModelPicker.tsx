@@ -10,6 +10,18 @@ export const LEVEL_LABEL: Record<string, string> = { off: '关闭', minimal: '�
  * 既慢又容易把 maxTokens 用光（HANDOFF 里那次 no displayable answer 就是这个原因）。
  * 主模型沿用原逻辑。用户已经保存过的选择永远不改。
  */
+/** 单价在设置里填的是 0：花费没法估算。界面上标「未定价」，不显示误导人的 $0 */
+export function unpricedInfo(m: Pick<ModelInfo, 'cost'>): boolean {
+  return m.cost.input === 0 && m.cost.output === 0;
+}
+
+/** 按模型引用查是否未定价；模型不在列表里（例如供应商被删了）时算不出来，返回 false */
+export function isUnpriced(models: ModelInfo[], ref: Pick<ModelRef, 'provider' | 'modelId'> | null | undefined): boolean {
+  if (!ref) return false;
+  const m = models.find((x) => x.provider === ref.provider && x.id === ref.modelId);
+  return !!m && unpricedInfo(m);
+}
+
 export function pickLevel(m: ModelInfo, prev: string | undefined, role: 'supervisor' | 'worker' = 'supervisor'): ThinkingLevel {
   if (prev && m.thinkingLevels.includes(prev)) return prev as ThinkingLevel;
   if (role === 'worker' && !prev && m.thinkingLevels.includes('low')) return 'low';
@@ -109,7 +121,7 @@ export function ModelPicker(props: {
                       className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent ${selected ? 'bg-surface' : ''}`}
                     >
                       <span className="truncate">{m.name}</span>
-                      <span className="ml-2 shrink-0 text-[11px] text-fg-faint">{m.hasAuth ? (selected ? '✓' : `$${m.cost.input}/${m.cost.output}`) : '未配置密钥'}</span>
+                      <span className="ml-2 shrink-0 text-[11px] text-fg-faint">{m.hasAuth ? (selected ? '✓' : unpricedInfo(m) ? '未定价' : `${m.cost.input}/${m.cost.output}`) : '未配置密钥'}</span>
                     </button>
                   );
                 })}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { uncommittedFiles } from '../api';
 import { useApp } from '../store';
 import { isDesktop } from '../platform';
 import type { ModelRef, PermissionMode, TaskMode } from '../types';
@@ -48,6 +49,58 @@ function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCo
             onClick={onConfirm}
           >
             开启完全访问
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 建任务时项目里有没提交的改动。隔离开工是从最后一次提交开始的，工人看不到这些改动，
+ * 所以先让用户选，而不是悄悄在旧代码上开工。
+ */
+export function UncommittedDialog({
+  files,
+  onInplace,
+  onIsolated,
+  onCancel,
+}: {
+  files: string[];
+  onInplace: () => void;
+  onIsolated: () => void;
+  onCancel: () => void;
+}) {
+  const shown = files.slice(0, 8);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="w-full max-w-[480px] rounded-2xl border border-line-strong bg-card p-5 shadow-2xl" role="dialog" aria-label="项目里有没提交的改动">
+        <div className="mb-2 text-[15px] font-medium">项目里有 {files.length >= 50 ? '50 个以上' : `${files.length} 个`}还没提交的改动</div>
+        <ul className="mb-3 max-h-[140px] overflow-auto rounded-lg border border-line bg-app px-3 py-2 font-mono text-[12px] text-fg-subtle">
+          {shown.map((f) => (
+            <li key={f} className="truncate">
+              {f}
+            </li>
+          ))}
+          {files.length > shown.length && <li className="text-fg-faint">……还有 {files.length - shown.length} 个</li>}
+        </ul>
+        <div className="mb-4 space-y-1.5 text-[13px] leading-relaxed text-fg-subtle">
+          <p>
+            <span className="text-fg">隔离开工</span>：在独立的 worktree 里从最后一次提交开始做，工人看不到这些改动，合并回来时可能冲突。
+          </p>
+          <p>
+            <span className="text-fg">直接在原目录里改</span>：能看到这些改动，但不隔离，工人的修改直接落在你的文件上；同一个目录同时只能跑一个任务。
+          </p>
+        </div>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button className="min-h-[28px] rounded-lg px-3 text-[12px] text-fg-subtle hover:bg-hover" onClick={onCancel}>
+            取消，我先提交
+          </button>
+          <button className="min-h-[28px] rounded-lg border border-line-strong px-3 text-[12px] hover:bg-hover" onClick={onIsolated}>
+            隔离开工（不带这些改动）
+          </button>
+          <button className="min-h-[28px] rounded-lg bg-brand px-3 text-[12px] font-medium text-white" onClick={onInplace}>
+            直接在原目录里改
           </button>
         </div>
       </div>
@@ -145,6 +198,8 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
   );
 }
 
+type CreateInput = Parameters<ReturnType<typeof useApp>['actions']['createTask']>[0];
+
 export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const { state, actions } = useApp();
   const task = mode === 'task' ? state.tasks.find((t) => t.id === state.currentId) : undefined;
@@ -155,6 +210,8 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
   /** 新建任务时选的干活模式；不改就一直用设置里的默认值 */
   const [taskMode, setTaskMode] = useState<TaskMode | null>(null);
   const [confirming, setConfirming] = useState(false);
+  /** 建任务时项目里有没提交的改动：等用户选怎么开工 */
+  const [dirty, setDirty] = useState<{ files: string[]; input: CreateInput } | null>(null);
   const [busy, setBusy] = useState(false);
   const [manual, setManual] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
@@ -284,7 +341,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
       if (mode === 'home') {
         if (!project.trim()) return actions.toast('请先选择或填写项目路径');
         if (!sup || !wrk) return actions.toast('请先选择班头和工人');
-        await actions.createTask({
+        const input: CreateInput = {
           prompt,
           projectPath: project.trim(),
           supervisor: sup,
@@ -292,17 +349,45 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
           permissionMode: permValue,
           mode: modeValue,
           ...(readyIds.length > 0 ? { attachmentIds: readyIds } : {}),
-        });
+        };
+        try {
+          await actions.createTask(input);
+        } catch (e) {
+          const files = uncommittedFiles(e);
+          // 有没提交的改动：先让用户选怎么开工，输入内容和附件都留着
+          if (files) setDirty({ files, input });
+          return;
+        }
       } else {
         await actions.send(prompt, readyIds.length > 0 ? readyIds : undefined);
       }
-      setText('');
-      // 发送成功后清空附件条
-      setAttachments((cur) => {
-        for (const it of cur) if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
-        return [];
-      });
-      requestAnimationFrame(grow);
+      afterSent();
+    } catch {
+      /* 错误已由 store 弹出提示，保留输入内容 */
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 发送成功：清空输入和附件条 */
+  const afterSent = () => {
+    setText('');
+    setAttachments((cur) => {
+      for (const it of cur) if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
+      return [];
+    });
+    requestAnimationFrame(grow);
+  };
+
+  /** 用户在「有没提交的改动」里选好了怎么开工 */
+  const createWith = async (workspace: 'isolated' | 'inplace') => {
+    if (!dirty) return;
+    const input = dirty.input;
+    setDirty(null);
+    setBusy(true);
+    try {
+      await actions.createTask({ ...input, workspace });
+      afterSent();
     } catch {
       /* 错误已由 store 弹出提示，保留输入内容 */
     } finally {
@@ -490,6 +575,14 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
             setConfirming(false);
             applyPerm('full');
           }}
+        />
+      )}
+      {dirty && (
+        <UncommittedDialog
+          files={dirty.files}
+          onCancel={() => setDirty(null)}
+          onIsolated={() => void createWith('isolated')}
+          onInplace={() => void createWith('inplace')}
         />
       )}
     </div>

@@ -12,6 +12,10 @@ import { BrowserShot } from './BrowserShot';
 import { AuditCard } from './AuditCard';
 import { ContinueBar, RetryBanner } from './RetryBanner';
 import { STATUS_TEXT, StatusDot, money } from './Sidebar';
+import { isUnpriced } from './ModelPicker';
+
+/** 单价为 0 的模型：花了多少没法估算，标「未定价」而不是显示 $0 */
+export const costLabel = (usd: number, unpriced: boolean) => (unpriced ? (usd > 0 ? `${money(usd)}+未定价` : '未定价') : money(usd));
 import { ThinkingBlock, ThinkingIndicator } from './Thinking';
 import { humanSecs } from '../runPhase';
 import { WorkerRunCard } from './WorkerRunCard';
@@ -108,6 +112,76 @@ function CheckCard({ it }: { it: Extract<TimelineItem, { kind: 'check' }> }) {
           <pre className="md-pre max-h-[260px] overflow-auto border-t border-line px-3 py-2 font-mono text-[12px]">{it.output || '（无输出）'}</pre>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Windows 下路径不分大小写、斜杠方向也可能不同：比较前统一一下 */
+const samePath = (a: string, b: string) => {
+  const n = (p: string) => p.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+  return n(a) === n(b);
+};
+
+/**
+ * 班头想跑检查，但这个项目没配检查命令：提示用户配一条。
+ * 建议命令只是按项目文件猜的，用户点了才保存，绝不自动执行（run_check 跑的命令不经审批）。
+ */
+export function CheckMissingCard({ it }: { it: Extract<TimelineItem, { kind: 'check_missing' }> }) {
+  const { state, actions } = useApp();
+  const configured = state.projects.find((p) => samePath(p.path, it.projectPath))?.checkCommand ?? null;
+  const [editing, setEditing] = useState(!it.suggested);
+  const [cmd, setCmd] = useState(it.suggested ?? '');
+  const [saving, setSaving] = useState(false);
+  const save = async (c: string) => {
+    if (!c.trim()) return;
+    setSaving(true);
+    try {
+      await actions.setProjectCheck(it.projectPath, c.trim());
+    } catch {
+      /* 错误已由 store 弹出提示 */
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (configured) {
+    return (
+      <div className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[12px] text-ok">
+        这个项目的检查命令已配置：<code className="font-mono">{configured}</code>。之后班头调用 run_check 就会真的跑它。
+      </div>
+    );
+  }
+  const btn = 'min-h-[26px] rounded-lg border border-line-strong px-2.5 text-[12px] hover:bg-hover disabled:opacity-40';
+  return (
+    <div className="my-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-[13px]" role="group" aria-label="配置检查命令">
+      <div className="font-medium text-warn">这个项目还没配检查命令</div>
+      <div className="mt-1 text-[12px] leading-relaxed text-fg-subtle">
+        班头这一轮没法自己跑测试来验收，只能看 diff 和工人实际跑过的命令。配一条检查命令（跑测试或构建），之后每次验收都会真的跑一遍。命令以你的用户权限运行、不经审批，只填你信得过的命令。
+      </div>
+      {!editing && it.suggested ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-[12px] text-fg-subtle">按项目文件猜的：</span>
+          <code className="rounded bg-card px-1.5 py-0.5 font-mono text-[12px]">{it.suggested}</code>
+          <button className={btn} disabled={saving} onClick={() => void save(it.suggested!)}>
+            用这条
+          </button>
+          <button className={btn} onClick={() => setEditing(true)}>
+            自己填
+          </button>
+        </div>
+      ) : (
+        <div className="mt-2 flex items-center gap-2">
+          <input
+            aria-label="检查命令"
+            className="min-w-0 flex-1 rounded-lg border border-line bg-app px-2.5 py-1 font-mono text-[12px] placeholder:text-fg-faint focus:border-brand"
+            value={cmd}
+            onChange={(e) => setCmd(e.target.value)}
+            placeholder="例如 npm test"
+          />
+          <button className={btn} disabled={saving || !cmd.trim()} onClick={() => void save(cmd)}>
+            保存
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -283,6 +357,9 @@ export function TaskView() {
   if (!task) return <div className="flex flex-1 items-center justify-center text-fg-subtle">加载中…</div>;
   const active = task.status === 'running' || task.status === 'queued' || task.status === 'waiting';
   const ctx = state.context[task.id] ?? null;
+  const supUnpriced = isUnpriced(state.models, task.models.supervisor);
+  const wrkUnpriced = isUnpriced(state.models, task.models.worker);
+  const anyUnpriced = supUnpriced || wrkUnpriced;
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
@@ -295,11 +372,17 @@ export function TaskView() {
             {STATUS_TEXT[task.status]} · {task.isolation === 'worktree' ? `独立 worktree（${task.branch}）` : '未隔离，直接使用原目录'} · {task.projectPath}
           </div>
         </div>
-        <div className="text-right text-[12px] text-fg-subtle" title="按模型返回的用量和模型目录单价估算">
+        <div
+          className="text-right text-[12px] text-fg-subtle"
+          title={anyUnpriced ? '有模型在设置里的单价是 0，它的花费没法估算；到 设置 → 自定义 provider 填上单价' : '按模型返回的用量和模型目录单价估算'}
+        >
           <div>
-            主 {money(task.cost.supervisor)} · 工 {money(task.cost.worker)}
+            主 {costLabel(task.cost.supervisor, supUnpriced)} · 工 {costLabel(task.cost.worker, wrkUnpriced)}
           </div>
-          <div className="text-[11px] text-fg-faint">合计 {money(task.cost.supervisor + task.cost.worker)}</div>
+          <div className="text-[11px] text-fg-faint">
+            合计 {money(task.cost.supervisor + task.cost.worker)}
+            {anyUnpriced ? '（不含未定价的模型）' : ''}
+          </div>
         </div>
         <button onClick={() => setShowChanges(true)} className="rounded-lg border border-line-strong px-2.5 py-1.5 text-[12px] hover:bg-hover">
           改动
@@ -391,6 +474,8 @@ export function TaskView() {
                   return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">已合并到 {it.into}（{it.commit.slice(0, 7)}）</div>;
                 case 'check':
                   return <CheckCard key={it.seq} it={it} />;
+                case 'check_missing':
+                  return <CheckMissingCard key={it.seq} it={it} />;
                 case 'audit':
                   return (
                     <div key={it.seq} className="pl-9">

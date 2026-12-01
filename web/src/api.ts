@@ -2,6 +2,26 @@ import type { ContextUsageInfo, CustomProvider, ModelInfo, ProjectInfo, Provider
 
 export type { CustomProvider, ModelInfo, ProviderInfo, Settings, StoredEvent, TaskRecord };
 
+/** 接口错误：除了给人看的 message，还带 HTTP 状态和服务端返回的其它字段（例如 code、files） */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly body: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+  get code(): string | undefined {
+    return typeof this.body.code === 'string' ? this.body.code : undefined;
+  }
+}
+
+/** 建任务时项目里有没提交的改动：服务端返回 409 + code=uncommitted + files */
+export function uncommittedFiles(e: unknown): string[] | null {
+  if (!(e instanceof ApiError) || e.code !== 'uncommitted') return null;
+  return Array.isArray(e.body.files) ? e.body.files.filter((x): x is string => typeof x === 'string') : [];
+}
+
 export async function api<T = void>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method,
@@ -17,8 +37,8 @@ export async function api<T = void>(method: string, url: string, body?: unknown)
     /* 非 JSON 响应 */
   }
   if (!res.ok) {
-    const msg = (data as { error?: string } | null)?.error;
-    throw new Error(msg ?? `请求失败（HTTP ${res.status}）`);
+    const body = (data ?? {}) as { error?: string } & Record<string, unknown>;
+    throw new ApiError(body.error ?? `请求失败（HTTP ${res.status}）`, res.status, body);
   }
   return data as T;
 }

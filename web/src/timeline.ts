@@ -7,6 +7,8 @@ export type TimelineItem =
   | { kind: 'tool'; seq: number; name: string; args: unknown; done: boolean; isError: boolean }
   | { kind: 'run'; seq: number; runId: string }
   | { kind: 'check'; seq: number; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
+  /** 班头想跑检查，但这个项目没配检查命令 */
+  | { kind: 'check_missing'; seq: number; projectPath: string; suggested: string | null }
 | { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
   | { kind: 'audit'; seq: number; url: string; title?: string; ok: boolean; issues: AuditIssue[]; counts?: AuditCounts; consoleErrors?: number }
   /** 交付审查：不只看做没做，还判该不该这么做、位置对不对 */
@@ -250,6 +252,9 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         break;
       case 'check':
         items.push({ kind: 'check', seq, exitCode: e.exitCode, timedOut: e.timedOut, durationMs: e.durationMs, output: e.output });
+        break;
+      case 'check_missing':
+        items.push({ kind: 'check_missing', seq, projectPath: e.projectPath, suggested: e.suggested });
         break;
       case 'review':
         items.push({

@@ -139,6 +139,8 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
 
         let thinkingStarted = 0;
         const reporter = makeRetryReporter((e) => ctx.onEvent(e), 'worker', run.id, ctx.recovery?.now);
+        // 工人实际跑过的命令和退出码，由程序记录：班头验收看这个，而不是听工人说「测试都过了」
+        const commands: RecordedCommand[] = [];
         unsubscribe = worker.subscribe((e) => {
           // 任何动静都算「没卡死」；重复操作 / 反复撞同一个错 / 上下文被压缩交给 guard 判
           if (e.type === 'message_update' || e.type === 'message_end') guard.touch();
@@ -173,11 +175,13 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
               }
               break;
             case 'tool_execution_start':
+              if (e.toolName === 'bash') noteCommandStart(commands, e.toolCallId, e.args);
               ctx.onEvent({ t: 'tool_start', scope: 'worker', runId: run.id, name: e.toolName, args: e.args });
               break;
             case 'tool_execution_end':
               {
                 const preview = toolPreview(e.toolName, e.result);
+                if (e.toolName === 'bash') noteCommandEnd(commands, e.toolCallId, e.result, !!e.isError, preview);
                 ctx.onEvent({
                   t: 'tool_end',
                   scope: 'worker',
@@ -262,7 +266,8 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
         const text = changes
           ? `${head}\n\n## 实际改动（程序从 git 取的，以此为准，别只看汇报）\n${changes}`
           : `${head}\n\n（工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准）`;
-        return { content: [{ type: 'text' as const, text }], details: {} };
+        const ran = describeCommands(commands);
+        return { content: [{ type: 'text' as const, text: `${text}\n\n${ran}` }], details: {} };
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         if (signal?.aborted) {
@@ -408,4 +413,57 @@ export async function describeActualChanges(dir: string, maxChars = 6000): Promi
     parts.push(`实际 diff：\n${body}`);
   }
   return parts.join('\n\n');
+}
+
+/** 程序记下的一条工人命令 */
+export interface RecordedCommand {
+  id: string;
+  command: string;
+  done: boolean;
+  exitCode: number | null;
+  isError: boolean;
+  tail: string;
+}
+
+function noteCommandStart(list: RecordedCommand[], id: string, args: unknown): void {
+  const command = typeof (args as { command?: unknown })?.command === 'string' ? (args as { command: string }).command : '';
+  list.push({ id, command, done: false, exitCode: null, isError: false, tail: '' });
+}
+
+function noteCommandEnd(list: RecordedCommand[], id: string, result: unknown, isError: boolean, preview: string | undefined): void {
+  const c = list.find((x) => x.id === id);
+  if (!c) return;
+  c.done = true;
+  c.isError = isError;
+  // 退出码：优先取 pi bash 工具的 structuredContent；事件里没带的话，从它写在输出末尾的
+  // 「Command exited with code N」里取；正常结束（不是错误）就是 0。超时、被中止时没有退出码
+  const r = result as { structuredContent?: { exit_code?: unknown }; content?: Array<{ type?: string; text?: string }> } | null;
+  const code = r?.structuredContent?.exit_code;
+  const text = Array.isArray(r?.content) ? r!.content.map((x) => (x?.type === 'text' ? (x.text ?? '') : '')).join('\n') : '';
+  const m = text.match(/Command exited with code (\d+)/);
+  c.exitCode = typeof code === 'number' ? code : m ? Number(m[1]) : isError ? null : 0;
+  c.tail = (preview ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** 拼进派工结果的「程序记录的命令」。没跑过任何命令也要明说：工人说测试通过了，但一条命令都没跑过，就是没测 */
+export function describeCommands(list: RecordedCommand[], max = 10): string {
+  const head = '## 程序记录的命令（工人实际执行的，不是它的自述）';
+  if (list.length === 0) return `${head}\n工人这次没有执行任何命令（没有跑过测试、构建或脚本）。`;
+  const shown = list.slice(-max);
+  const lines = shown.map((c) => {
+    const cmd = c.command.replace(/\s+/g, ' ').trim().slice(0, 160) || '（空命令）';
+    const status = !c.done
+      ? '没有执行完（被中断）'
+      : c.exitCode === 0
+        ? '成功，退出码 0'
+        : c.exitCode !== null
+          ? `失败，退出码 ${c.exitCode}`
+          : c.isError
+            ? '失败（超时、被中止或没能启动）'
+            : '结束（没有退出码）';
+    const tail = c.tail ? `。输出末尾：${c.tail.slice(-160)}` : '';
+    return `- \`${cmd}\` → ${status}${tail}`;
+  });
+  const more = list.length > shown.length ? `\n（前面还有 ${list.length - shown.length} 条，只列最后 ${max} 条）` : '';
+  return `${head}\n${lines.join('\n')}${more}`;
 }

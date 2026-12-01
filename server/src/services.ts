@@ -42,6 +42,7 @@ export class Services {
       hub: s.hub,
       memory: s.memory,
       attachments: s.attachments,
+      projects: s.projects,
       getSettings: () => s.settings,
     });
     await s.manager.init();
@@ -121,6 +122,7 @@ export class Services {
     const tasks = this.manager.list();
     const byKey = new Map<string, { path: string; taskCount: number; lastActivity: number; order: number }>();
     const recent = await this.projects.list();
+    const checks = await this.projects.checks();
     recent.forEach((p, i) => byKey.set(projectKey(p), { path: p, taskCount: 0, lastActivity: 0, order: i }));
     for (const t of tasks) {
       const k = projectKey(t.projectPath);
@@ -133,7 +135,16 @@ export class Services {
     for (const v of byKey.values()) {
       const exists = !!(await fs.stat(v.path).catch(() => null))?.isDirectory();
       const git = exists ? await projectGitInfo(v.path).catch(() => ({ isGit: false, branch: null })) : { isGit: false, branch: null };
-      out.push({ path: v.path, name: path.basename(v.path) || v.path, exists, isGit: git.isGit, branch: git.branch, taskCount: v.taskCount, lastActivity: v.lastActivity });
+      out.push({
+        path: v.path,
+        name: path.basename(v.path) || v.path,
+        exists,
+        isGit: git.isGit,
+        branch: git.branch,
+        taskCount: v.taskCount,
+        lastActivity: v.lastActivity,
+        checkCommand: checks[projectKey(v.path)] ?? null,
+      });
     }
     const order = new Map([...byKey.values()].map((v) => [projectKey(v.path), v.order]));
     return out.sort((a, b) => b.lastActivity - a.lastActivity || (order.get(projectKey(a.path)) ?? 0) - (order.get(projectKey(b.path)) ?? 0));
