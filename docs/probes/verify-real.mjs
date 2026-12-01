@@ -60,9 +60,14 @@ writeFileSync(path.join(home, 'settings.json'), JSON.stringify(settings, null, 2
 const { Services } = await import(`file:///${REPO}/server/src/services.ts`);
 const { buildApp } = await import(`file:///${REPO}/server/src/api/app.ts`);
 const svc = await Services.create();
-// 和真实启动一样接管网络：开着代理软件时，Node 直连中转站会超时（上一轮验证就卡在这）
-const net = await svc.manageNetwork();
-info(`模型请求：${net.url ? `经代理 ${net.url}（${net.source}）` : '直连'}`);
+// 和真实启动一样接管网络：开着代理软件时，Node 直连中转站会超时（上一轮验证就卡在这）。
+// --no-network：不接管（等于改动之前的行为），用来对照排查
+if (process.argv.includes('--no-network')) {
+  info('模型请求：不接管网络（Node 自带 fetch，直连）');
+} else {
+  const net = await svc.manageNetwork();
+  info(`模型请求：${net.url ? `经代理 ${net.url}（${net.source}）` : '直连'}`);
+}
 await svc.models.runtime.setRuntimeApiKey('relay-sup', KEY);
 await svc.models.runtime.setRuntimeApiKey('relay-txt', KEY);
 const app = await buildApp(svc, { webDir: null });

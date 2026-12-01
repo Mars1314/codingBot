@@ -44,7 +44,7 @@ wrk1.setResponses([
 sup1.setResponses([
   fauxAssistantMessage([fauxText('我先看一下项目结构。'), fauxToolCall('ls', { path: '.' })], { stopReason: 'toolUse' }),
   fauxAssistantMessage(
-    [fauxText('结构很简单，拆成一个工单：新增 NOTES.md。'), fauxToolCall('dispatch_worker', { title: '新增 NOTES.md', instructions: '在项目根目录创建 NOTES.md，写一个标题和一条列表项', files: ['NOTES.md'], acceptance: '文件存在且内容包含标题' })],
+    [fauxText('结构很简单，拆成一个工单：新增 NOTES.md。'), fauxToolCall('dispatch_worker', { title: '新增 NOTES.md', instructions: '在项目根目录新建 NOTES.md：第一行写一级标题「笔记」，空一行后写一条列表项「第一条」。不要改其它文件。', files: ['NOTES.md'], plan: ['在项目根目录新建 NOTES.md 文件', '写入一级标题「笔记」和一条列表项「第一条」'], evidence: '项目根目录目前只有 README.md（内容是 # demo），还没有 NOTES.md；用户要的是一个标题加一条笔记。', acceptance: '读回 NOTES.md，包含「# 笔记」和「- 第一条」' })],
     { stopReason: 'toolUse' },
   ),
   fauxAssistantMessage([fauxText('打工已汇报完成，我用检查命令核对一下。'), fauxToolCall('run_check', {})], { stopReason: 'toolUse' }),
@@ -59,7 +59,7 @@ await addCost('worker', 0.0015);
 // 任务 2：打工模型正在慢慢输出，保持“运行中”
 wrk2.setResponses([fauxAssistantMessage('我正在阅读相关文件并整理改动方案，'.repeat(40))]);
 sup2.setResponses([
-  fauxAssistantMessage([fauxText('这个需求需要先做一个调研工单。'), fauxToolCall('dispatch_worker', { title: '调研现有登录流程', instructions: '阅读登录相关代码，总结流程', files: [], acceptance: '给出流程总结' })], { stopReason: 'toolUse' }),
+  fauxAssistantMessage([fauxText('这个需求需要先做一个调研工单。'), fauxToolCall('dispatch_worker', { title: '调研现有登录流程', instructions: '阅读项目里和登录相关的代码，把从输入账号到拿到会话的每一步写进 docs/login-flow.md，每步写清文件和函数名。', files: ['docs/login-flow.md'], plan: ['用 grep 找出 login / session 相关的文件和函数', '按调用顺序把每一步写进 docs/login-flow.md'], evidence: '用户要的是登录流程梳理和改造方案；项目里还没有任何流程文档，README.md 只有一行标题。', acceptance: 'docs/login-flow.md 存在，每一步都写了文件名和函数名' })], { stopReason: 'toolUse' }),
   fauxAssistantMessage('调研完成'),
 ]);
 const t2 = await svc.manager.create({ prompt: '把登录流程梳理一下，给出改造方案', projectPath: project('b'), supervisor: ref('demo-sup-2'), worker: ref('demo-wrk-slow') });
@@ -79,7 +79,7 @@ wrk3.setResponses([
   ),
 ]);
 sup3.setResponses([
-  fauxAssistantMessage([fauxThinking('这个需求很简单，派一个工单写文件即可。'), fauxToolCall('dispatch_worker', { title: '写入 APPROVAL.md', instructions: '在项目根目录创建 APPROVAL.md', files: ['APPROVAL.md'], acceptance: '文件存在' })], { stopReason: 'toolUse' }),
+  fauxAssistantMessage([fauxThinking('这个需求很简单，派一个工单写文件即可。'), fauxToolCall('dispatch_worker', { title: '写入 APPROVAL.md', instructions: '在项目根目录新建 APPROVAL.md，写一个标题「待批准」和一句说明：这条写入需要用户批准后才会执行。', files: ['APPROVAL.md'], plan: ['在项目根目录新建 APPROVAL.md', '写入标题「待批准」和一句说明'], evidence: '用户选的是「每次询问」权限，写文件前会弹审批；项目根目录现在只有 README.md。', acceptance: '读回 APPROVAL.md，包含「# 待批准」' })], { stopReason: 'toolUse' }),
 ]);
 const t3 = await svc.manager.create({
   prompt: '往项目里加一个说明文件（我用的是“每次询问”，需要你批准写文件）',

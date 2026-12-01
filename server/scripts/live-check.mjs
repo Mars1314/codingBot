@@ -53,8 +53,10 @@ try {
   if (up) {
     const settings = JSON.parse((await request('/api/settings')).body);
     check('默认设置', settings.maxConcurrentTasks === 3 && settings.supervisor === null, JSON.stringify(settings).slice(0, 120));
-    const models = JSON.parse((await request('/api/models?provider=deepseek')).body);
-    check('/api/models 返回 deepseek 的模型', models.length > 0 && models.every((m) => m.hasAuth === false), `${models.length} 个模型`);
+    // 模型下拉只列用户自己配过的供应商；新数据目录里一个都没配时，退回「这台机器上能用的」（环境变量等）。
+    // 有几条取决于这台机器，所以只断言：返回的是数组，而且列出来的都能用。
+    const models = JSON.parse((await request('/api/models')).body);
+    check('/api/models 只列能用的模型', Array.isArray(models) && models.every((m) => m.hasAuth === true), `${models.length} 个模型`);
     const providers = JSON.parse((await request('/api/providers')).body);
     check('/api/providers 列出内置 provider', providers.length > 20, `${providers.length} 个`);
     check('非本机 Host 被拒绝', (await request('/api/settings', { host: 'evil.example.com' })).status === 403);

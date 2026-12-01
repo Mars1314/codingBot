@@ -66,7 +66,7 @@ try {
 
     const tasksRes = await get(5173, '/api/tasks');
     const tasks = tasksRes.status === 200 ? JSON.parse(tasksRes.body) : [];
-    check('经 vite 代理访问 /api/tasks', tasks.length === 2, `status ${tasksRes.status}，${tasks.length} 个任务`);
+    check('经 vite 代理访问 /api/tasks', tasks.length === 3, `status ${tasksRes.status}，${tasks.length} 个任务`);
     const done = tasks.find((t) => t.id === ids?.done);
     const running = tasks.find((t) => t.id === ids?.running);
     check('已完成任务的状态和费用', done?.status === 'idle' && Math.abs(done.cost.supervisor - 0.0131) < 1e-9 && Math.abs(done.cost.worker - 0.0015) < 1e-9, JSON.stringify(done && { s: done.status, c: done.cost }));
