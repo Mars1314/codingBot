@@ -5,3 +5,8 @@ dist
 *.tsbuildinfo
 .env
 .env.*
+desktop/pack/release
+desktop/pack/stage
+desktop/pack/node_modules
+*.exe
+pat.txt

@@ -6,6 +6,11 @@
 
 文档入口：[docs/README.md](docs/README.md)。
 
+## 下载
+
+- 最新安装包：到本仓库的 [Releases](https://github.com/Mars1314/codingBot/releases/latest) 下载 `Maban-Setup-<版本>.exe`（Windows 10/11 x64，自带运行时，不需要装 Node.js）。
+- 想自己跑源码：见下方「开发运行」。
+
 ## 能做什么
 
 - **带队 / 单干两种模式**：带队时班头只读代码、派工、按真实 diff 验收；单干时班头自己动手。新建任务时选，任务中途也能切（下一轮生效）。
