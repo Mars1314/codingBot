@@ -27,7 +27,7 @@ describe('任务结束时清单要合上（用户报：做完了还显示 1/4 �
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
-  it('主模型忘了再调 update_plan，结束时也不会留下进行中/待办', async () => {
+  it('主模型忘了再调 update_plan，结束时不留「进行中」；但没做的待办项如实保留、不假装完成', async () => {
     const sup = await registerFaux(env, 'faux-sup', 's1');
     const wrk = await registerFaux(env, 'faux-wrk', 'w1');
     wrk.setResponses([fauxAssistantMessage('## 汇报\n- 状态：完成，已创建 file.txt')]);
@@ -71,7 +71,11 @@ describe('任务结束时清单要合上（用户报：做完了还显示 1/4 �
     const evs = await env.store.readEvents(runner.task.id);
     const plans = evs.filter((e) => e.event.t === 'plan').map((e) => (e.event as { items: PlanItem[] }).items);
     const last = plans[plans.length - 1];
+    // 不留「进行中」转圈
     expect(last.some((i) => i.status === 'in_progress')).toBe(false);
-    expect(last.every((i) => i.status === 'done')).toBe(true);
+    // 第一项（原进行中）归位为完成；其余没做的待办项如实保留，绝不全部打勾
+    expect(last[0].status).toBe('done');
+    expect(last.slice(1).every((i) => i.status === 'pending')).toBe(true);
+    expect(last.every((i) => i.status === 'done')).toBe(false);
   });
 });

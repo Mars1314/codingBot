@@ -771,9 +771,15 @@ describe('update_plan（S2b）', () => {
       { text: '写页面', status: 'in_progress' },
       { text: '加测试', status: 'pending' },
     ]);
-    // 任务收尾会再发一条「合上」的清单：做完了就不留进行中（用户报过的转圈问题）
+    // 任务收尾会再发一条「合上」的清单：把「进行中」归位成完成，不留进行中；
+    // 但没做过的「待办」项要如实保留（不假装做完——用户报过「任务没结束却说完成」）
     const closed = plans[plans.length - 1];
-    expect(closed.items.every((i) => i.status === 'done')).toBe(true);
+    expect(closed.items.some((i) => i.status === 'in_progress')).toBe(false);
+    expect(closed.items).toEqual([
+      { text: '读一下项目结构', status: 'done' },
+      { text: '写页面', status: 'done' },
+      { text: '加测试', status: 'pending' },
+    ]);
   }, 60000);
 
   it('update_plan：空清单、超过 12 项、文字过长、两个进行中都会被拒绝并带原因', async () => {

@@ -93,9 +93,24 @@ describe('W4 清单收起展开', () => {
     expect(screen.getByText('第二步')).toBeTruthy();
   });
 
-  it('全部做完时默认收起', () => {
+  it('任务已结束时，清单全部打勾才默认收起并显示「全部完成」', () => {
     render(<PlanList items={[{ text: '第一步', status: 'done' }, { text: '第二步', status: 'done' }]} />);
     expect(screen.queryByText('第一步')).toBeNull();
     expect(screen.getByText('全部完成')).toBeTruthy();
+  });
+
+  it('任务还在跑时，清单全部打勾也不说「全部完成」，只说阶段完成（避免误读成任务结束）', () => {
+    render(
+      <PlanList
+        items={[
+          { text: '第一步', status: 'done' },
+          { text: '第二步', status: 'done' },
+        ]}
+        taskActive
+      />,
+    );
+    // 收起后汇总行不能出现「全部完成」
+    expect(screen.queryByText('全部完成')).toBeNull();
+    expect(screen.getByText(/阶段完成/)).toBeTruthy();
   });
 });

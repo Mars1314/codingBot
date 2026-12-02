@@ -72,8 +72,10 @@ describe('任务清单随工单完成自动推进', () => {
     ]);
     // 工单做完后清单必须有推进：甲变 done（自动推进或收尾合上，两条路都算）
     expect(plans.some((p) => p.items[0].status === 'done')).toBe(true);
-    // 任务收尾会把清单合上：做完了就不留「进行中」
-    expect(plans[plans.length - 1].items.every((i) => i.status === 'done')).toBe(true);
+    // 任务收尾会把清单合上：不留「进行中」，但没做的待办项如实保留（不假装做完）
+    const last = plans[plans.length - 1];
+    expect(last.items.some((i) => i.status === 'in_progress')).toBe(false);
+    expect(last.items.every((i) => i.status === 'done')).toBe(false);
   }, 60000);
 
   it('重启恢复时从事件流里取回最后的清单', async () => {

@@ -610,7 +610,7 @@ export function TaskView() {
               onContinue={() => void actions.resume()}
             />
           )}
-          {plan && plan.length > 0 && <PlanList items={plan} />}
+          {plan && plan.length > 0 && <PlanList items={plan} taskActive={active} />}
           <Composer mode="task" />
         </div>
       </div>

@@ -3,14 +3,21 @@ import type { PlanItem } from '../types';
 
 /**
  * 主模型维护的任务清单。放在输入框上方，一眼看出做到哪一步。
- * 点标题行可以收起/展开；全部做完时默认收起，只留一行汇总。
+ * 点标题行可以收起/展开。
  * 没有 plan 事件时调用方不渲染本组件。
+ *
+ * 关键区分：清单里所有步骤都打勾 ≠ 任务结束。主模型常常把一个阶段做完后
+ * 继续开下一阶段，此时清单全绿但任务还在跑。所以「全部完成」只在任务真正
+ * 结束（taskActive=false）时才显示；运行中全绿就写「阶段完成，班头继续推进」。
  */
-export function PlanList({ items }: { items: PlanItem[] }) {
+export function PlanList({ items, taskActive = false }: { items: PlanItem[]; taskActive?: boolean }) {
   const done = items.filter((i) => i.status === 'done').length;
-  const allDone = items.length > 0 && done === items.length;
+  const stepsDone = items.length > 0 && done === items.length;
+  // 只有「步骤全绿 + 任务确实结束」才算全部完成；任务还在跑就是阶段完成
+  const allDone = stepsDone && !taskActive;
+  const stageDone = stepsDone && taskActive;
   const current = items.find((i) => i.status === 'in_progress');
-  const [open, setOpen] = useState(!allDone);
+  const [open, setOpen] = useState(!stepsDone);
   const pct = items.length ? Math.round((done / items.length) * 100) : 0;
 
   return (
@@ -33,7 +40,7 @@ export function PlanList({ items }: { items: PlanItem[] }) {
           {done}/{items.length} 完成
         </span>
         <span className="min-w-0 flex-1 truncate text-[11px] text-fg-faint">
-          {!open && (current ? `进行中：${current.text}` : allDone ? '全部完成' : '')}
+          {!open && (current ? `进行中：${current.text}` : allDone ? '全部完成' : stageDone ? '阶段完成，班头继续推进' : '')}
         </span>
         <span className="shrink-0 text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
       </button>
@@ -62,7 +69,9 @@ export function PlanList({ items }: { items: PlanItem[] }) {
             })}
           </ol>
           {!current && !allDone && (
-            <div className="mt-1 text-[11px] text-fg-faint">等待班头安排下一步</div>
+            <div className="mt-1 text-[11px] text-fg-faint">
+              {stageDone ? '这一段已完成，班头正在推进下一阶段' : '等待班头安排下一步'}
+            </div>
           )}
         </div>
       )}
