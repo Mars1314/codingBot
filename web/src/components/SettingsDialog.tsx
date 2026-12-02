@@ -33,7 +33,6 @@ function ModelsTab() {
   const [sup, setSup] = useState<ModelRef | null>(s.supervisor);
   const [wrk, setWrk] = useState<ModelRef | null>(s.worker);
   const [conc, setConc] = useState(String(s.maxConcurrentTasks));
-  const [runs, setRuns] = useState(String(s.maxWorkerRunsPerTask));
   const [cmd, setCmd] = useState(s.checkCommand ?? '');
   const [timeout, setTimeoutSec] = useState(String(s.checkTimeoutSec));
   const [perm, setPerm] = useState<PermissionMode>(s.permissionMode);
@@ -49,7 +48,6 @@ function ModelsTab() {
         supervisor: sup,
         worker: wrk,
         maxConcurrentTasks: Number(conc),
-        maxWorkerRunsPerTask: Number(runs),
         checkCommand: cmd.trim() === '' ? null : cmd.trim(),
         checkTimeoutSec: Number(timeout),
         permissionMode: perm,
@@ -78,10 +76,7 @@ function ModelsTab() {
           <div className="flex justify-start"><ModelPickerBox label="工" value={wrk} onChange={setWrk} /></div>
         </div>
       </div>
-      <div className="mt-3 grid grid-cols-2 gap-x-4">
-        <Field label="同时运行的任务数（1-10）"><input className={inputCls} value={conc} onChange={(e) => setConc(e.target.value)} inputMode="numeric" /></Field>
-        <Field label="每个任务最多派工次数（1-100）"><input className={inputCls} value={runs} onChange={(e) => setRuns(e.target.value)} inputMode="numeric" /></Field>
-      </div>
+      <Field label="同时运行的任务数（1-10）"><input className={inputCls} value={conc} onChange={(e) => setConc(e.target.value)} inputMode="numeric" /></Field>
       <Field label="默认检查命令（可空）" hint="班头通过 run_check 让程序在任务目录里执行它，例如 npm test。项目自己配了命令就用项目的（见下面）。以当前用户权限执行、不经审批；班头不能修改或传入命令。">
         <input className={`${inputCls} font-mono`} value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="npm test" />
       </Field>

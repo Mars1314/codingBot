@@ -55,25 +55,6 @@ describe('dispatch_worker（2.5）', () => {
     tool.execute('id', order as never, signal, undefined, undefined as never);
   const textOf = (r: Awaited<ReturnType<typeof exec>>) => (r.content[0] as { text: string }).text;
 
-  it('超过次数上限：返回 isError，且不会创建打工会话', async () => {
-    let created = 0;
-    const tool = makeDispatchWorker({
-      runCount: () => 3,
-      maxRuns: () => 3,
-      createWorkerSession: async () => {
-        created++;
-        throw new Error('不应被调用');
-      },
-      onRunUpdate: () => undefined,
-      onEvent: () => undefined,
-      addWorkerCost: () => undefined,
-    });
-    const r = await exec(tool);
-    expect((r as { isError?: boolean }).isError).toBe(true);
-    expect(textOf(r)).toContain('最大派工次数');
-    expect(created).toBe(0);
-  });
-
   it('正常派工：打工写文件，返回汇报，run 状态走完，费用累计', async () => {
     const wrk = await registerFaux(env, 'faux-wrk', 'w1');
     wrk.setResponses([
@@ -85,8 +66,6 @@ describe('dispatch_worker（2.5）', () => {
     let cost = 0;
     const holder: { s: unknown } = { s: null };
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: () => newWorker(wrk.getModel() as never),
       onRunUpdate: (r) => runs.push(r),
       onEvent: (e) => events.push(e),
@@ -115,8 +94,6 @@ describe('dispatch_worker（2.5）', () => {
     let worker: Awaited<ReturnType<typeof newWorker>> | null = null;
     const runs: WorkerRun[] = [];
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => (worker = await newWorker(wrk.getModel() as never)),
       onRunUpdate: (r) => runs.push(r),
       onEvent: () => undefined,
@@ -160,8 +137,6 @@ describe('dispatch_worker（2.5）', () => {
     const runs: WorkerRun[] = [];
     let cost = 0;
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => fake,
       onRunUpdate: (r) => runs.push(r),
       onEvent: () => undefined,
@@ -176,8 +151,6 @@ describe('dispatch_worker（2.5）', () => {
   it('创建打工会话失败：返回 isError，run 记为 error', async () => {
     const runs: WorkerRun[] = [];
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => {
         throw new Error('打工模型：还没有配置密钥');
       },
@@ -259,8 +232,6 @@ describe('dispatch_worker 断线续做（S1b）', () => {
     let created = 0;
     const runs: WorkerRun[] = [];
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => {
         created++;
         return fake.session;
@@ -282,8 +253,6 @@ describe('dispatch_worker 断线续做（S1b）', () => {
     const fake = scriptedWorker(['net']);
     const runs: WorkerRun[] = [];
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => fake.session,
       onRunUpdate: (r) => runs.push(r),
       onEvent: () => undefined,
@@ -302,8 +271,6 @@ describe('dispatch_worker 断线续做（S1b）', () => {
     const runs: WorkerRun[] = [];
     const events: UiEvent[] = [];
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => fake.session,
       onRunUpdate: (r) => runs.push(r),
       onEvent: (e) => events.push(e),
@@ -322,8 +289,6 @@ describe('dispatch_worker 断线续做（S1b）', () => {
     const ac = new AbortController();
     const runs: WorkerRun[] = [];
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => fake.session,
       onRunUpdate: (r) => runs.push(r),
       onEvent: () => undefined,
@@ -346,8 +311,6 @@ describe('dispatch_worker 断线续做（S1b）', () => {
     const fake = scriptedWorker(['net', 'ok']);
     const events: UiEvent[] = [];
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => fake.session,
       onRunUpdate: () => undefined,
       onEvent: (e) => events.push(e),
@@ -366,8 +329,6 @@ describe('dispatch_worker 断线续做（S1b）', () => {
   it('有限重试（no displayable answer）：最多再试 2 次，错误文字里带输出上限的建议', async () => {
     const fake = scriptedWorker(['limited']);
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => fake.session,
       onRunUpdate: () => undefined,
       onEvent: () => undefined,
@@ -450,8 +411,6 @@ describe('tool_end 事件带 durationMs 和 preview（S2a）', () => {
     } as unknown as PiSession;
     const events: UiEvent[] = [];
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: async () => fake,
       onRunUpdate: () => undefined,
       onEvent: (e) => events.push(e),

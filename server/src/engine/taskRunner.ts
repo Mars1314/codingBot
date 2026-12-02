@@ -45,7 +45,7 @@ import {
   WORKER_PROMPT,
 } from './prompts.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
-import { REVIEW_NUDGE, createReviewTool } from './reviewGate.js';
+import { REVIEW_NUDGE, createReviewTool, reworkNudge } from './reviewGate.js';
 import { isVisualRound } from './visual.js';
 import type { RecoveryPolicy, RetryReporter } from './resilience.js';
 import { makeRunCheck } from './runCheck.js';
@@ -183,7 +183,7 @@ export class TaskRunner {
    * 最近一次交付审查。gen = 审查当时的派工次数：
    * 之后又派了工（gen < workerRuns.length）就说明审的不是最新一版交付，要重审。
    */
-  private review: { gen: number; verdict: 'pass' | 'rework' } | null = null;
+  private review: { gen: number; verdict: 'pass' | 'rework'; rework?: string } | null = null;
   /** 班头自己动手改文件的次数（单干模式）：和工作量一起构成「工序凭据」 */
   private ownEdits = 0;
 
@@ -734,62 +734,84 @@ export class TaskRunner {
    * 不回答「该不该这么做」「做出来的东西在不在正确的位置上」。所以这里由程序强制：
    * 派过工就必须调 review_delivery 审最新一版；没审就把它拉回来补一次；
    * 补了还不审，就在时间线上如实标一条「本轮没做交付审查」，绝不假装审过。
+   *
+   * 审查判了「要返工」时，不能把抉择丢给用户：程序立刻把返工要求塞回去，逼主模型当场
+   * 派工 / 动手改到通过（自动返工），改完再重新审查。只有连续自动返工仍不达标才如实收尾，
+   * 那也只是安全兜底轮数，不是对派工设上限。
    */
   private async enforceReview(signal: AbortSignal | undefined, runsAtStart: number): Promise<void> {
-    const gen = this.workGen();
-    // 这一轮没动手（只是问答 / 重启后追问），不要求审查
-    if (gen <= runsAtStart) return;
-    const stale = () => this.review === null || this.review.gen < gen;
-    // 只有界面 / 图形类交付才强制：它的毛病（错位、遮挡、比例）跑测试发现不了。
-    // 后端、脚本、配置类的改动靠 run_check 和收工总结里逐条对照需求，不再多花一轮主模型去填位置/比例表。
-    if (isVisualRound([...this.roundPaths], this.roundUsedVisualTool)) {
-      let nudgeError: string | null = null;
-      if (stale()) {
-        try {
-          const session = await this.ensureSession();
-          if (signal?.aborted) return;
-          const rec = this.deps.recovery;
-          // 补审也走断线重试：网络抖一下不该让这一轮变成「没审」
-          const outcome = await promptWithRecovery({
-            prompt: () => session.prompt(REVIEW_NUDGE),
-            resume: () => session.prompt(RESUME_NUDGE),
-            lastError: () => lastAssistantError(session),
-            progress: () => progressMark(session),
-            ...(signal ? { signal } : {}),
-            ...(rec ? { policy: rec } : {}),
-            ...(rec?.sleep ? { sleep: rec.sleep } : {}),
-            ...(rec?.now ? { now: rec.now } : {}),
-            onWait: (i) => this.retry.wait({ attempt: i.attempt, delayMs: i.delayMs, errorMessage: i.detail }),
-            onRecovered: (i) => this.retry.recovered({ attempts: i.attempts }),
-            onGiveUp: (i) => this.retry.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
-          });
-          nudgeError = outcome.error;
-        } catch (e) {
-          // 补审这轮失败不该拖垮收工：下面如实标注没审，并写清楚原因
-          nudgeError = e instanceof Error ? e.message : String(e);
-        }
-        if (signal?.aborted) return;
-      }
-      if (stale()) {
-        await this.emit({
-          t: 'review',
-          scope: 'supervisor',
-          verdict: 'skipped',
-          message: nudgeError
-            ? '这一轮改了界面/图形，收工前补做交付审查时模型调用失败（' +
-              shortReason(nudgeError, 160) +
-              '），所以这一轮没有经过审查。不是班头跳过了审查；请自己看一眼交付物，或点「继续」让它补审。'
-            : '这一轮改了界面/图形，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
+    // 自动返工的安全兜底轮数：只防止模型陷入「永远返工」的死循环，不是对派工设上限。
+    const MAX_REWORK_ROUNDS = 10;
+    // 把一段话发给主模型（补审 / 返工都用它），走和正常轮一样的断线重试。
+    const drive = async (prompt: string): Promise<{ aborted: boolean; error: string | null }> => {
+      try {
+        const session = await this.ensureSession();
+        if (signal?.aborted) return { aborted: true, error: null };
+        const rec = this.deps.recovery;
+        const outcome = await promptWithRecovery({
+          prompt: () => session.prompt(prompt),
+          resume: () => session.prompt(RESUME_NUDGE),
+          lastError: () => lastAssistantError(session),
+          progress: () => progressMark(session),
+          ...(signal ? { signal } : {}),
+          ...(rec ? { policy: rec } : {}),
+          ...(rec?.sleep ? { sleep: rec.sleep } : {}),
+          ...(rec?.now ? { now: rec.now } : {}),
+          onWait: (i) => this.retry.wait({ attempt: i.attempt, delayMs: i.delayMs, errorMessage: i.detail }),
+          onRecovered: (i) => this.retry.recovered({ attempts: i.attempts }),
+          onGiveUp: (i) => this.retry.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
         });
-        return;
+        return { aborted: false, error: outcome.error ?? null };
+      } catch (e) {
+        // 补审 / 返工这轮失败不该拖垮收工：如实标注原因，不假装审过
+        return { aborted: false, error: e instanceof Error ? e.message : String(e) };
       }
+    };
+
+    for (let round = 0; round < MAX_REWORK_ROUNDS; round++) {
+      const gen = this.workGen();
+      // 这一轮没动手（只是问答 / 重启后追问），不要求审查
+      if (gen <= runsAtStart) return;
+      // 只有界面 / 图形类交付才强制：它的毛病（错位、遮挡、比例）跑测试发现不了。
+      // 后端、脚本、配置类的改动靠 run_check 和收工总结里逐条对照需求。
+      if (isVisualRound([...this.roundPaths], this.roundUsedVisualTool)) {
+        const stale = this.review === null || this.review.gen < gen;
+        if (stale) {
+          const r = await drive(REVIEW_NUDGE);
+          if (r.aborted) return;
+          if (this.review === null || this.review.gen < gen) {
+            await this.emit({
+              t: 'review',
+              scope: 'supervisor',
+              verdict: 'skipped',
+              message: r.error
+                ? '这一轮改了界面/图形，收工前补做交付审查时模型调用失败（' +
+                  shortReason(r.error, 160) +
+                  '），所以这一轮没有经过审查。不是班头跳过了审查；请自己看一眼交付物，或点「继续」让它补审。'
+                : '这一轮改了界面/图形，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
+            });
+            return;
+          }
+        }
+      }
+      const cur = this.review;
+      // 已审最新一版且结论是返工 → 自动返工：把返工要求塞回去，逼模型当场改，再回到循环顶部重审。
+      if (cur && cur.verdict === 'rework' && cur.gen >= gen) {
+        if (round === MAX_REWORK_ROUNDS - 1) break; // 到兜底轮数，跳出如实收尾
+        const r = await drive(reworkNudge(cur.rework && cur.rework.trim() ? cur.rework : '上一次审查判定的不达标项'));
+        if (r.aborted) return;
+        continue;
+      }
+      // 审查通过，或这一轮不是界面/图形类（不强制审查）→ 正常收工
+      return;
     }
-    if (this.review?.verdict === 'rework' && this.review.gen >= gen) {
+    // 兜底：连续自动返工到上限仍未通过，如实标注（不假装通过，也不把抉择丢给用户）
+    if (this.review?.verdict === 'rework') {
       await this.emit({
         t: 'review',
         scope: 'supervisor',
         verdict: 'skipped',
-        message: '审查结论是「要返工」，但之后没有重做或派新工单：问题还挂在交付物上。',
+        message: `审查连续判「要返工」，自动返工 ${MAX_REWORK_ROUNDS} 轮仍未通过：问题还挂在交付物上，返工要求见上面的审查卡片。`,
       });
     }
   }
@@ -896,8 +918,6 @@ export class TaskRunner {
         : SessionManager.create(t.workDir, paths.supervisorSessionsDir(t.id));
 
     const dispatch = makeDispatchWorker({
-      runCount: () => t.workerRuns.length,
-      maxRuns: () => this.deps.getSettings().maxWorkerRunsPerTask,
       createWorkerSession: (title, runId) => this.createWorkerSession(title, runId),
       // 工人的上下文窗口决定两件事：派工粒度（写在主模型提示里）、压缩几次算「工单太大」
       guard: { contextWindow: this.workerContextWindow() },
@@ -950,7 +970,7 @@ export class TaskRunner {
       onEvent: (e) => void this.emit(e),
       scope: () => 'supervisor' as const,
       onRecord: (r) => {
-        this.review = { gen: this.workGen(), verdict: r.verdict };
+        this.review = { gen: this.workGen(), verdict: r.verdict, ...(r.rework ? { rework: r.rework } : {}) };
       },
     });
 

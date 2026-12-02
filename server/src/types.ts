@@ -54,7 +54,6 @@ export interface Settings {
   supervisor: ModelRef | null;
   worker: ModelRef | null;
   maxConcurrentTasks: number;
-  maxWorkerRunsPerTask: number;
   checkCommand: string | null;
   checkTimeoutSec: number;
   customProviders: CustomProvider[];

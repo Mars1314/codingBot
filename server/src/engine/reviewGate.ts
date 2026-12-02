@@ -88,6 +88,20 @@ export const REVIEW_NUDGE = `【收工前必须做交付审查】
 
 逐项写清楚再下结论。有问题就 verdict=rework，把返工要求写具体（哪个部位、该放到哪、改成什么样），然后继续派工。`;
 
+/**
+ * 审查判了「要返工」之后，程序自动发给主模型的话：逼它当场改，不把抉择丢给用户。
+ * 这是「自动返工」的驱动——不是建议，是必须马上照做的一步。
+ */
+export function reworkNudge(requirement: string): string {
+  return `【审查要求返工——现在必须自动改到通过，不要问用户】
+上一轮交付审查的结论是「要返工」，返工要求是：
+${requirement}
+
+现在就按这个要求动手：该派工就派工、该自己改就自己改，把上面每一条不达标项改到位。
+改完必须再调用 review_delivery 重新核对并给结论。
+不要停下来问用户「要不要返工」，也不要用解释代替修改。`;
+}
+
 export function createReviewTool(ctx: {
   onEvent: (e: UiEvent) => void;
   scope: () => Scope;

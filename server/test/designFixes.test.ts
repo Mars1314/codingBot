@@ -195,8 +195,6 @@ describe('1. 派工结果附上程序记录的工人命令和退出码', () => {
       fauxAssistantMessage('## 汇报\n- 状态：完成，所有命令都成功了'),
     ]);
     const tool = makeDispatchWorker({
-      runCount: () => 0,
-      maxRuns: () => 5,
       createWorkerSession: () => newWorker(wrk.getModel() as never),
       onRunUpdate: () => undefined,
       onEvent: () => undefined,

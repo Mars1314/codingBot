@@ -16,7 +16,6 @@ const SETTINGS: Settings = {
   supervisor: ref('p1', 'big'),
   worker: ref('p1', 'big'),
   maxConcurrentTasks: 3,
-  maxWorkerRunsPerTask: 20,
   checkCommand: null,
   checkTimeoutSec: 300,
   customProviders: [],

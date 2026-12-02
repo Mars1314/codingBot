@@ -57,7 +57,6 @@ const SETTINGS: Settings = {
   supervisor: ref('p-sup', 'big') as any,
   worker: ref('p-wrk', 'cheap') as any,
   maxConcurrentTasks: 3,
-  maxWorkerRunsPerTask: 20,
   checkCommand: null,
   checkTimeoutSec: 300,
   customProviders: [],
@@ -303,7 +302,6 @@ describe('设置', () => {
     expect(body).toMatchObject({
       checkCommand: 'npm test',
       maxConcurrentTasks: 3,
-      maxWorkerRunsPerTask: 20,
       checkTimeoutSec: 300,
       supervisor: { provider: 'p-sup', modelId: 'big', thinkingLevel: 'off' },
       worker: { provider: 'p-wrk', modelId: 'cheap', thinkingLevel: 'off' },

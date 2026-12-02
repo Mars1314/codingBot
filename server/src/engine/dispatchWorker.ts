@@ -12,9 +12,6 @@ import { WorkerGuard, guardPolicyFor } from './workerGuard.js';
 import type { GuardPolicy, GuardVerdict } from './workerGuard.js';
 
 export interface DispatchCtx {
-  /** 已派工次数（含已结束的） */
-  runCount: () => number;
-  maxRuns: () => number;
   createWorkerSession: (title: string, runId: string) => Promise<PiSession>;
   /**
    * 工人上下文预算 + 看门狗策略。contextWindow 用来判断「这张工单是不是太大了」，
@@ -81,9 +78,6 @@ export function makeDispatchWorker(ctx: DispatchCtx) {
     async execute(_toolCallId, params, signal) {
       const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
 
-      if (ctx.runCount() >= ctx.maxRuns()) {
-        return fail(`已达到最大派工次数（${ctx.maxRuns()}），不能再派工。请根据现有结果向用户收尾。`);
-      }
       const run: WorkerRun = {
         id: newRunId(),
         title: params.title,

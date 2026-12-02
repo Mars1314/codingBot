@@ -16,7 +16,6 @@ const SETTINGS: Settings = {
   supervisor: null,
   worker: null,
   maxConcurrentTasks: 3,
-  maxWorkerRunsPerTask: 20,
   checkCommand: null,
   checkTimeoutSec: 300,
   customProviders: [],

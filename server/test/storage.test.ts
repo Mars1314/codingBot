@@ -70,7 +70,6 @@ describe('SettingsStore', () => {
 
   it('非法值抛出带中文原因的错误', () => {
     expect(() => validateSettings({ maxConcurrentTasks: 0 })).toThrow(/maxConcurrentTasks 必须是 1 到 10/);
-    expect(() => validateSettings({ maxWorkerRunsPerTask: 101 })).toThrow(/1 到 100/);
     expect(() => validateSettings({ checkTimeoutSec: 4 })).toThrow(/5 到 1800/);
     expect(() => validateSettings({ checkCommand: 5 })).toThrow(SettingsError);
     expect(() => validateSettings({ supervisor: { provider: 'a', modelId: 'b', thinkingLevel: 'ultra' } })).toThrow(/思考强度/);

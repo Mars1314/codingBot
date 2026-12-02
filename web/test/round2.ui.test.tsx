@@ -36,7 +36,7 @@ const MODEL = (provider: string, id: string, name: string, providerName: string)
 const MODELS = [MODEL('p1', 'big', 'Big', '甲'), MODEL('p2', 'cheap', 'Cheap', '乙')];
 const SETTINGS: Settings = {
   supervisor: ref('p1', 'big') as any, worker: ref('p2', 'cheap') as any,
-  maxConcurrentTasks: 3, maxWorkerRunsPerTask: 20, checkCommand: null, checkTimeoutSec: 300,
+  maxConcurrentTasks: 3, checkCommand: null, checkTimeoutSec: 300,
   customProviders: [], permissionMode: 'auto-edit',
 };
 const TASK = (over: Partial<TaskRecord> = {}): TaskRecord => ({

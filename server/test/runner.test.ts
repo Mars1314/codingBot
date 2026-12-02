@@ -210,21 +210,49 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     await m2.shutdown();
   });
 
-  it('派工次数上限：超过后工具返回错误，任务仍能正常收尾', async () => {
-    env.settings.maxWorkerRunsPerTask = 1;
+  it('派工不设次数上限：连续派多张工单都照常执行，不会因为次数被拦', async () => {
     const sup = await registerFaux(env, 'faux-sup', 's1');
     const wrk = await registerFaux(env, 'faux-wrk', 'w1');
-    wrk.setResponses([fauxAssistantMessage('## 汇报\n- 完成 1')]);
+    wrk.setResponses([fauxAssistantMessage('完成 1'), fauxAssistantMessage('完成 2'), fauxAssistantMessage('完成 3')]);
     sup.setResponses([
       fauxAssistantMessage([dispatchCall('第一个', 'a.txt')], { stopReason: 'toolUse' }),
       fauxAssistantMessage([dispatchCall('第二个', 'b.txt')], { stopReason: 'toolUse' }),
-      fauxAssistantMessage('只完成了一个，已收尾'),
+      fauxAssistantMessage([dispatchCall('第三个', 'c.txt')], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('三张都派完，已收尾'),
     ]);
-    const runner = await env.manager.create({ prompt: '做两个', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+    const runner = await env.manager.create({ prompt: '做三个', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
     await runner.whenIdle();
-    expect(runner.task.workerRuns).toHaveLength(1);
+    expect(runner.task.workerRuns).toHaveLength(3);
     const ends = (await events(runner)).filter((e) => e.event.t === 'tool_end' && (e.event as { name: string }).name === 'dispatch_worker');
-    expect(ends.map((e) => (e.event as { isError: boolean }).isError)).toEqual([false, true]);
+    expect(ends.map((e) => (e.event as { isError: boolean }).isError)).toEqual([false, false, false]);
+    expect(runner.task.status).toBe('idle');
+  });
+
+  it('审查判「要返工」时自动返工：程序带着返工要求继续派工，改到通过为止，不把抉择丢给用户', async () => {
+    const sup = await registerFaux(env, 'faux-sup-rw', 'srw');
+    const wrk = await registerFaux(env, 'faux-wrk-rw', 'wrw');
+    wrk.setResponses([fauxAssistantMessage('写好了'), fauxAssistantMessage('改好了')]);
+    sup.setResponses([
+      // 1) 派工做 index.html（界面类 → 收工要强制审查）
+      fauxAssistantMessage([dispatchCall('写 index.html', 'index.html')], { stopReason: 'toolUse' }),
+      // 2) 第一次审查：判返工
+      fauxAssistantMessage([reviewCall('rework')], { stopReason: 'toolUse' }),
+      // 3) 自动返工：程序带着返工要求继续派工
+      fauxAssistantMessage([dispatchCall('改 index.html', 'index.html')], { stopReason: 'toolUse' }),
+      // 4) 返工后重新审查：通过
+      fauxAssistantMessage([reviewCall('pass')], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('已改到通过，全部完成'),
+    ]);
+    const runner = await env.manager.create({ prompt: '做个 index.html 页面', projectPath: newProject(), supervisor: ref('faux-sup-rw', 'srw'), worker: ref('faux-wrk-rw', 'wrw') });
+    await runner.whenIdle();
+
+    const evs = await events(runner);
+    const verdicts = evs.filter((e) => e.event.t === 'review').map((e) => (e.event as { verdict: string }).verdict);
+    // 先返工、后通过：中间那次返工是程序自动驱动改出来的，不是让用户点按钮
+    expect(verdicts).toEqual(['rework', 'pass']);
+    expect(verdicts).not.toContain('skipped');
+    // 返工确实又派了一张工，最终收工
+    expect(runner.task.workerRuns).toHaveLength(2);
     expect(runner.task.status).toBe('idle');
   });
 
