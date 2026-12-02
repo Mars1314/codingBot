@@ -10,6 +10,7 @@
 
 - 最新安装包：到本仓库的 [Releases](https://github.com/Mars1314/codingBot/releases/latest) 下载 `Maban-Setup-<版本>.exe`（Windows 10/11 x64，自带运行时，不需要装 Node.js）。
 - 想自己跑源码：见下方「开发运行」。
+- 版本变更：见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 能做什么
 
