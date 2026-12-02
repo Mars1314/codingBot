@@ -9,6 +9,15 @@ contextBridge.exposeInMainWorld('codingbot', {
   notify: (o: { title: string; body: string; taskId?: string }): Promise<void> => ipcRenderer.invoke('notify', o),
   restartServer: (): Promise<void> => ipcRenderer.invoke('server:restart'),
   openLogs: (): Promise<void> => ipcRenderer.invoke('app:openLogs'),
+  quitDecision: (decision: 'tray' | 'quit' | 'cancel'): Promise<void> => ipcRenderer.invoke('app:quitDecision', decision),
+  onQuitPrompt: (cb: (info: { busy: number }) => void): (() => void) => {
+    const listener = (_e: unknown, info: unknown) => {
+      const busy = info && typeof info === 'object' && typeof (info as { busy?: unknown }).busy === 'number' ? (info as { busy: number }).busy : 0;
+      cb({ busy });
+    };
+    ipcRenderer.on('app:quitPrompt', listener);
+    return () => ipcRenderer.removeListener('app:quitPrompt', listener);
+  },
   onOpenTask: (cb: (taskId: string) => void): (() => void) => {
     const listener = (_e: unknown, id: unknown) => {
       if (typeof id === 'string') cb(id);

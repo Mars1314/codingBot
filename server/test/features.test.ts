@@ -43,8 +43,22 @@ describe('数据目录锁', () => {
   });
 
   it('持有者还活着时报明确的错误，包含进程号', async () => {
-    // 用父进程当"另一个活着的持有者"
+    // 用父进程当"另一个活着的持有者"，记录它真实的创建时间，模拟仍在持锁。
+    writeFileSync(path.join(home.dir, 'server.lock'), JSON.stringify({ pid: process.ppid, startedAt: Date.now() }));
+    await expect(acquireDataDirLock(home.dir, 300)).rejects.toThrow(new RegExp(`进程 ${process.ppid}`));
+  });
+
+  it('pid 被更晚启动的进程复用（创建时间晚于记录）时视为失效，自动接管', async () => {
+    // 复现线上问题：锁里记的 pid 现在指向一个更晚启动的无关进程（比如系统进程）。
+    // startedAt 设成远古，创建时间必然晚于它 → 老持有者已死，应接管而不是报错。
     writeFileSync(path.join(home.dir, 'server.lock'), JSON.stringify({ pid: process.ppid, startedAt: 1 }));
+    const release = await acquireDataDirLock(home.dir, 300);
+    expect(JSON.parse(readFileSync(path.join(home.dir, 'server.lock'), 'utf8')).pid).toBe(process.pid);
+    release();
+  });
+
+  it('老锁文件没有 startedAt 时沿用旧逻辑：持有者活着就报错', async () => {
+    writeFileSync(path.join(home.dir, 'server.lock'), JSON.stringify({ pid: process.ppid }));
     await expect(acquireDataDirLock(home.dir, 300)).rejects.toThrow(new RegExp(`进程 ${process.ppid}`));
   });
 });

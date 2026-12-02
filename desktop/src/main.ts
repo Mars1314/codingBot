@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, session, shell, Tray, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -28,6 +28,7 @@ let port: number | null = null;
 let quitting = false;
 let logTail = '';
 let startTimer: NodeJS.Timeout | null = null;
+let tray: Tray | null = null;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -217,6 +218,17 @@ function registerIpc() {
       await shell.openPath(LOG_DIR);
     }),
   );
+  ipcMain.handle(
+    'app:quitDecision',
+    guard(async (_e, decision: unknown) => {
+      if (decision === 'tray') {
+        win?.hide();
+      } else if (decision === 'quit') {
+        await doQuit();
+      }
+      // cancel：什么都不做，窗口保持原样
+    }),
+  );
 }
 
 // ------------------------------------------------------------------ 窗口
@@ -259,31 +271,73 @@ function createWindow() {
   win.on('close', (e) => {
     if (quitting) return;
     e.preventDefault();
-    void confirmQuit();
+    void requestQuitConfirm();
+  });
+  win.on('minimize', () => {
+    if (quitting) return;
+    win?.hide();
   });
   win.on('closed', () => {
     win = null;
   });
 }
 
-async function confirmQuit() {
+async function busyTaskCount(): Promise<number> {
   const tasks = (await api<Array<{ status: string }>>('/api/tasks')) ?? [];
-  const busy = tasks.filter((t) => t.status === 'running' || t.status === 'queued' || t.status === 'waiting').length;
-  if (busy > 0 && win) {
-    const r = await dialog.showMessageBox(win, {
-      type: 'warning',
-      buttons: ['退出', '取消'],
-      defaultId: 1,
-      cancelId: 1,
-      title: '确认退出',
-      message: `有 ${busy} 个任务正在进行`,
-      detail: '退出会中止这些任务。对话记录会保留，下次打开后可以继续。',
-    });
-    if (r.response !== 0) return;
+  return tasks.filter((t) => t.status === 'running' || t.status === 'queued' || t.status === 'waiting').length;
+}
+
+function showMainWindow() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+/** 关闭请求：优先用应用内弹窗确认（与界面同风格）；页面不是前端时退化为系统对话框，避免关不掉。 */
+async function requestQuitConfirm() {
+  if (!win) return;
+  showMainWindow();
+  const busy = await busyTaskCount();
+  const url = win.webContents.getURL();
+  if (port !== null && url.startsWith(`http://127.0.0.1:${port}/`)) {
+    win.webContents.send('app:quitPrompt', { busy });
+    return;
   }
+  const r = await dialog.showMessageBox(win, {
+    type: 'warning',
+    buttons: ['退出', '取消'],
+    defaultId: 1,
+    cancelId: 1,
+    title: '确认退出',
+    message: busy > 0 ? `有 ${busy} 个任务正在进行` : '要退出码班吗？',
+    detail: '退出会中止正在运行的任务。对话记录会保留，下次打开后可以继续。',
+  });
+  if (r.response === 0) void doQuit();
+}
+
+async function doQuit() {
+  if (quitting) return;
   quitting = true;
   await stopServer();
   app.exit(0);
+}
+
+/** 系统托盘：关闭/最小化后从托盘恢复，右键可退出。 */
+function createTray() {
+  if (tray) return;
+  const img = nativeImage.createFromPath(path.join(STATIC_DIR, 'icon.png'));
+  tray = new Tray(img.isEmpty() ? nativeImage.createEmpty() : img);
+  tray.setToolTip('码班');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '显示主界面', click: () => showMainWindow() },
+      { type: 'separator' },
+      { label: '退出码班', click: () => void requestQuitConfirm() },
+    ]),
+  );
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
 }
 
 // ------------------------------------------------------------------ 自检：截图后退出（用于打包验证）
@@ -369,6 +423,7 @@ app.whenReady().then(() => {
   initLog();
   registerIpc();
   createWindow();
+  createTray();
   void startServer();
   if (SELF_TEST) void runSelfTest(SELF_TEST);
   else if (SHOTS_DIR) void runShots(SHOTS_DIR);
@@ -378,6 +433,8 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   const handle = browserBridge;
   browserBridge = null;
+  tray?.destroy();
+  tray = null;
   try {
     writeFileSync(path.join(DATA_DIR, 'browser-bridge.json'), JSON.stringify({ baseUrl: '', token: '' }), 'utf8');
   } catch {

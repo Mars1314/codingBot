@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export class DataDirInUseError extends Error {
@@ -26,6 +28,62 @@ function readHolder(file: string): number {
   } catch {
     return 0;
   }
+}
+
+function readStartedAt(file: string): number {
+  try {
+    return Number(JSON.parse(readFileSync(file, 'utf8')).startedAt) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 取某个进程的创建时间（毫秒）。取不到就返回 null。
+ * Windows 用 PowerShell 读 StartTime；其它平台用 ps 的 lstart。
+ */
+function processCreateTimeMs(pid: number): number | null {
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+      ).trim();
+      const fileTime = Number(out);
+      if (!Number.isFinite(fileTime) || fileTime <= 0) return null;
+      return fileTime / 10_000 - 11_644_473_600_000; // FILETIME(1601 起的 100ns) → Unix 毫秒
+    }
+    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const t = Date.parse(out);
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 记录里的 pid 是否确实还是当初持锁的那个进程。
+ *
+ * 只看 pid 是否存活不够：进程退出后 pid 会被系统回收，可能分配给毫不相干的新
+ * 进程（开发机上就被 Windows 的 WUDFHost.exe 复用了旧 pid，导致锁永远被判成
+ * 「还有人在用」、服务再也起不来）。这里按进程创建时间交叉核对：
+ *   - 记录里没有 startedAt（老锁文件）→ 无法核对，沿用旧逻辑只看 pid；
+ *   - 取不到创建时间 → 同上（宁可多等，也不误杀真正的持有者）；
+ *   - 创建时间早于本次开机 → 是上个开机周期的旧记录，老进程肯定没了；
+ *   - 创建时间明显晚于记录时间 → 是后来复用了同一 pid 的新进程，不是原持有者。
+ */
+function isSameLiveProcess(pid: number, startedAt: number): boolean {
+  if (!isAlive(pid)) return false;
+  if (!startedAt) return true;
+  const created = processCreateTimeMs(pid);
+  if (created === null) return true;
+  const boot = Date.now() - os.uptime() * 1000;
+  if (created < boot) return false;
+  return created <= startedAt + 60_000;
 }
 
 /**
@@ -60,7 +118,8 @@ export async function acquireDataDirLock(dir: string, waitMs = 5000): Promise<()
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
     }
     const pid = readHolder(file);
-    if (pid && pid !== process.pid && isAlive(pid)) {
+    const startedAt = readStartedAt(file);
+    if (pid && pid !== process.pid && isSameLiveProcess(pid, startedAt)) {
       if (Date.now() >= deadline) throw new DataDirInUseError(pid, dir);
       await new Promise((r) => setTimeout(r, 250));
       continue;
