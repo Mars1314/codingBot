@@ -24,3 +24,6 @@ nsis:
   allowToChangeInstallationDirectory: true
   perMachine: false
   artifactName: Maban-Setup-${version}.exe
+  # 修复快捷方式图标：升级安装启用 keepShortcuts 时开始菜单快捷方式只重命名、不重建，
+  # 老版本遗留的空图标会一直保留，导致任务栏显示通用文档图标。customInstall 里强制重建。
+  include: installer-custom.nsh
