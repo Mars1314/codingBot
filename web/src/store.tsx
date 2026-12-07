@@ -183,6 +183,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (id: string) => {
       dispatch({ type: 'select', id });
       history.replaceState(null, '', id === 'new' ? '#/' : `#/task/${id}`);
+      // 切会话，浏览器跟着变：只亮这个会话的浏览器，其它会话的收起（不销毁）
+      void desktop()?.browserFocus(id === 'new' ? null : id).catch(() => undefined);
       if (id === 'new') return;
       try {
         const { task, events, context } = await getTask(id);
@@ -333,6 +335,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       removeTask: async (id, removeWorktree) => {
         try {
           await api('DELETE', `/api/tasks/${id}?removeWorktree=${removeWorktree}`);
+          // 任务删了，它的浏览器分区也不能留着继续跑
+          void desktop()?.browserDrop(id).catch(() => undefined);
           dispatch({ type: 'removeTask', id });
           if (stateRef.current.currentId === id) history.replaceState(null, '', '#/');
         } catch (e) {

@@ -9,6 +9,7 @@ import { Composer } from './Composer';
 import { CopyButton, Markdown } from './Markdown';
 import { PlanList } from './PlanList';
 import { BrowserShot } from './BrowserShot';
+import { SessionBrowserPane } from './SessionBrowserPane';
 import { AuditCard } from './AuditCard';
 import { ContinueBar, RetryBanner } from './RetryBanner';
 import { STATUS_TEXT, StatusDot, money } from './Sidebar';
@@ -344,6 +345,14 @@ export function TaskView() {
   // 清单与主模型重试都直接从事件流里取，不引入额外状态，刷新/重连后仍然一致
   const plan = useMemo(() => latestPlan(events ?? []), [events]);
   const retry = useMemo(() => supervisorRetry(events ?? []), [events]);
+  // 本会话浏览器做过什么：用户要能看到「它打开了哪个页面、加载完成没有」
+  const browserActions = useMemo(
+    () =>
+      items
+        .filter((it): it is Extract<TimelineItem, { kind: 'browser_action' }> => it.kind === 'browser_action')
+        .map((it) => ({ seq: it.seq, kind: it.action, detail: it.detail, url: it.url, ...(it.title ? { title: it.title } : {}) })),
+    [items],
+  );
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -599,6 +608,13 @@ export function TaskView() {
           </button>
         )}
       </div>
+
+      <SessionBrowserPane
+        key={task.id}
+        taskId={task.id}
+        actions={browserActions}
+        taskActive={active}
+      />
 
       <div className="px-5 pb-3">
         <div className="mx-auto max-w-[760px]">

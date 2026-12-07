@@ -24,6 +24,14 @@ export interface BrowserToolCtx {
   timeoutMs?: number;
 }
 
+/** 桌面版返回的一步操作（会话浏览器看得见，同时记进对话） */
+interface BridgeAction {
+  kind?: unknown;
+  detail?: unknown;
+  url?: unknown;
+  title?: unknown;
+}
+
 const DEFAULT_TIMEOUT_MS = 60_000;
 const TEXT_EXCERPT = 1500;
 
@@ -52,7 +60,7 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
     name: 'browser',
     label: '打开网页',
     description:
-      '用内置浏览器打开一个网址并截图，同时读回页面标题和正文。可以打开外网链接，也可以打开自己刚在本地启动的服务（如 http://127.0.0.1:5173）来做真实界面验证。截图会显示在对话里给用户看。',
+      '用内置浏览器打开一个网址，页面会出现在用户看得见的浏览器窗口里（每个会话一个独立浏览器，Cookies 和登录态互不共享），同时截图并读回页面标题和正文。可以打开外网链接，也可以打开自己刚在本地启动的服务（如 http://127.0.0.1:5173）来做真实界面验证。回答用户时要写清这次在浏览器里打开了什么、看到什么。',
     parameters: Type.Object({
       url: Type.String({ description: '要打开的网址，必须是 http:// 或 https://，例如 http://127.0.0.1:5173/' }),
       width: Type.Optional(Type.Number({ description: '视口宽度，默认 1280' })),
@@ -79,6 +87,7 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-bridge-token': bridge.token },
           body: JSON.stringify({
+            taskId: ctx.taskId(),
             url,
             width: Number(params.width ?? 1280),
             height: Number(params.height ?? 900),
@@ -89,7 +98,7 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
         const raw = await res.text();
         if (!res.ok) return fail(`内置浏览器打不开这个网址（HTTP ${res.status}）：${raw.slice(0, 300)}`);
 
-        let data: { png?: string; title?: string; text?: string; url?: string } = {};
+        let data: { png?: string; title?: string; text?: string; url?: string; actions?: BridgeAction[] } = {};
         try {
           data = JSON.parse(raw) as typeof data;
         } catch {
@@ -104,6 +113,8 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
         const meta = await ctx.saveShot(ctx.taskId(), png, `browser-${stamp}.png`);
         const title = (data.title ?? '').trim() || '(无标题)';
         const text = (data.text ?? '').replace(/\s+/g, ' ').trim();
+        // 步骤记录由桌面端会话浏览器直接上报（/api/tasks/:id/browser-actions），这里只用来给模型拼文字
+        const actions = Array.isArray(data.actions) ? data.actions : [];
         ctx.onEvent({
           t: 'browser_shot',
           ...ctx.scope(),
@@ -114,11 +125,15 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
         });
 
         const lines = [
-          `已打开 ${data.url ?? url}`,
+          `已在用户可见的内置浏览器里打开 ${data.url ?? url}`,
           `标题：${title}`,
           `截图已保存并显示在对话里（附件 ${meta.id}，${Math.round(png.length / 1024)} KB）`,
         ];
+        if (actions.length > 0) {
+          lines.push(`浏览器步骤：${actions.map((a) => `${a.kind ?? 'open'} ${String(a.url ?? '')}`.trim()).join(' → ')}`);
+        }
         if (text) lines.push(`正文开头：${text.slice(0, TEXT_EXCERPT)}`);
+        lines.push('回答用户时请用一句话说明这次在浏览器里打开了什么页面，不要只丢一个截图。');
         return { content: [{ type: 'text' as const, text: lines.join('\n') }], details: {} };
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);

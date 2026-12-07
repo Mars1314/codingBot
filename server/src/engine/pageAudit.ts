@@ -17,6 +17,8 @@ export interface PageAuditResult {
 }
 
 export interface PageAuditCtx {
+  /** 会话（任务）id：审计和 browser 工具用同一份会话浏览器，用户看得到 */
+  taskId: () => string;
   onEvent: (e: UiEvent) => void;
   scope: () => { scope: Scope; runId?: string };
   /** 测试可注入；不传则走发现逻辑 */
@@ -32,9 +34,9 @@ const NO_BRIDGE_HINT =
 
 /** 调桌面版桥的 /audit，拿回结构化问题清单 */
 export async function auditPage(
-  body: { url: string; width?: number; height?: number; waitMs?: number },
+  body: { taskId: string; url: string; width?: number; height?: number; waitMs?: number },
   bridge: BrowserBridge,
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal; scope?: Scope; runId?: string } = {},
 ): Promise<PageAuditResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -45,10 +47,13 @@ export async function auditPage(
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-bridge-token': bridge.token },
       body: JSON.stringify({
+        taskId: body.taskId,
         url: body.url,
         width: body.width ?? 1280,
         height: body.height ?? 900,
         waitMs: body.waitMs ?? 800,
+        scope: opts.scope ?? 'supervisor',
+        ...(opts.runId ? { runId: opts.runId } : {}),
       }),
       signal: controller.signal,
     });
@@ -100,9 +105,14 @@ export function createPageAuditTool(ctx: PageAuditCtx) {
 
       try {
         const out = await auditPage(
-          { url, ...(params.width ? { width: Number(params.width) } : {}), ...(params.height ? { height: Number(params.height) } : {}), ...(params.waitMs ? { waitMs: Number(params.waitMs) } : {}) },
+          { taskId: ctx.taskId(), url, ...(params.width ? { width: Number(params.width) } : {}), ...(params.height ? { height: Number(params.height) } : {}), ...(params.waitMs ? { waitMs: Number(params.waitMs) } : {}) },
           bridge,
-          { timeoutMs: ctx.timeoutMs, ...(signal ? { signal } : {}) },
+          {
+            timeoutMs: ctx.timeoutMs,
+            scope: ctx.scope().scope,
+            ...(ctx.scope().runId ? { runId: ctx.scope().runId } : {}),
+            ...(signal ? { signal } : {}),
+          },
         );
         ctx.onEvent({
           t: 'audit',

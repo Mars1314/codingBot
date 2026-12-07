@@ -10,6 +10,8 @@ export type TimelineItem =
   /** 班头想跑检查，但这个项目没配检查命令 */
   | { kind: 'check_missing'; seq: number; projectPath: string; suggested: string | null }
 | { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
+  /** 会话浏览器的每一步（打开 / 加载完成 / 打不开 / 关闭）：用户看得到它操作浏览器的过程 */
+  | { kind: 'browser_action'; seq: number; action: 'open' | 'loaded' | 'error' | 'closed'; detail: string; url: string; title?: string }
   | { kind: 'audit'; seq: number; url: string; title?: string; ok: boolean; issues: AuditIssue[]; counts?: AuditCounts; consoleErrors?: number }
   /** 交付审查：不只看做没做，还判该不该这么做、位置对不对 */
   | {
@@ -272,6 +274,9 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         break;
       case 'browser_shot':
         items.push({ kind: 'browser_shot', seq, url: e.url, title: e.title, attachment: e.attachment, text: e.text });
+        break;
+      case 'browser_action':
+        items.push({ kind: 'browser_action', seq, action: e.kind, detail: e.detail, url: e.url, ...(e.title ? { title: e.title } : {}) });
         break;
       case 'audit':
         items.push({ kind: 'audit', seq, url: e.url, title: e.title, ok: e.ok, issues: e.issues ?? [], counts: e.counts, consoleErrors: e.consoleErrors });

@@ -239,6 +239,7 @@ export type UiEvent =
   | { t: 'check_missing'; projectPath: string; suggested: string | null }
   /** 内置浏览器截图：url/title 给人看，attachment 是存好的 png */
   | { t: 'browser_shot'; scope: Scope; runId?: string; url: string; title: string; attachment: AttachmentMeta; text?: string }
+  | { t: 'browser_action'; scope: Scope; runId?: string; kind: 'open' | 'loaded' | 'error' | 'closed'; detail: string; url: string; title?: string }
   /** 页面质量审计：结构化问题清单，主模型据此判定能不能收工 */
   | {
       t: 'audit';

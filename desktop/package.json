@@ -1,6 +1,6 @@
 {
   "name": "codingbot-desktop",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "码班 桌面版",
   "type": "commonjs",

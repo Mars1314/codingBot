@@ -513,6 +513,20 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(got.meta.name)}`);
     return reply.send(got.buf);
   });
+  app.post('/api/tasks/:id/browser-actions', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    const body = asObject(req.body);
+    const kind = body.kind;
+    if (kind !== 'open' && kind !== 'loaded' && kind !== 'error' && kind !== 'closed') {
+      throw new HttpError(400, 'kind 只能是 open / loaded / error / closed');
+    }
+    const detail = typeof body.detail === 'string' ? body.detail.slice(0, 500) : '';
+    const url = typeof body.url === 'string' ? body.url.slice(0, 2000) : '';
+    const title = typeof body.title === 'string' && body.title ? body.title.slice(0, 300) : undefined;
+    await r.recordBrowserAction({ kind, detail, url, ...(title ? { title } : {}) });
+    return { ok: true };
+  });
+
   app.post('/api/tasks/:id/compact', async (req) => {
     const r = runnerOf((req.params as { id: string }).id);
     try {

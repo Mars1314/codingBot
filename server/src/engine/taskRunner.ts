@@ -952,6 +952,7 @@ export class TaskRunner {
     });
     // 审查闸门：打开页面量几何位置，用结构化问题清单判定质量，而不是靠"我觉得还行"
     const pageAudit = createPageAuditTool({
+      taskId: () => t.id,
       onEvent: (e) => void this.emit(e),
       scope: () => ({ scope: 'supervisor' as const }),
     });
@@ -1266,6 +1267,7 @@ export class TaskRunner {
         }),
         // 打工自己也要能测：改完先自检，别把毛坯交上去
         createPageAuditTool({
+          taskId: () => t.id,
           onEvent: (e: UiEvent) => void this.emit(e),
           scope: () => ({ scope: 'worker' as const, runId }),
         }),
@@ -1345,6 +1347,22 @@ export class TaskRunner {
   private async save(): Promise<void> {
     this.task.updatedAt = Date.now();
     await this.deps.store.save(this.task);
+  }
+
+  /**
+   * 桌面版会话浏览器每做一步（打开 / 加载完成 / 打不开）都会回调这里，
+   * 记进对话时间线，用户刷新页面、换设备回来也能看到「它当时在浏览器里做了什么」。
+   * 不属于任何一次模型调用，所以不挂 runId。
+   */
+  async recordBrowserAction(a: { kind: 'open' | 'loaded' | 'error' | 'closed'; detail: string; url: string; title?: string }): Promise<void> {
+    await this.emit({
+      t: 'browser_action',
+      scope: 'supervisor',
+      kind: a.kind,
+      detail: String(a.detail ?? '').slice(0, 500),
+      url: String(a.url ?? ''),
+      ...(a.title ? { title: a.title } : {}),
+    });
   }
 
   /** 记下这一轮动了哪些文件、有没有做界面实测（主模型和工人的工具事件都从 emit 经过） */

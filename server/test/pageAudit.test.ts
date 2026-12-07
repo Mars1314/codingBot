@@ -32,6 +32,7 @@ afterEach(async () => {
 
 const tool = (bridge: BrowserBridge | null, events: UiEvent[]) =>
   createPageAuditTool({
+    taskId: () => 't_test1',
     onEvent: (e) => events.push(e),
     scope: () => ({ scope: 'supervisor' as const }),
     bridge: () => bridge,
@@ -121,7 +122,7 @@ describe('inspect_page', () => {
 describe('auditPage', () => {
   it('issues 不为空时 ok 一定是 false（不信桥自己报的 ok）', async () => {
     const bridge = await stubBridge({ url: 'http://x/', title: '', ok: true, issues: [{ kind: 'blank', detail: '空白' }] });
-    const out = await auditPage({ url: 'http://x/' }, bridge);
+    const out = await auditPage({ taskId: 't_test1', url: 'http://x/' }, bridge);
     expect(out.ok).toBe(false);
     expect(out.consoleErrors).toBe(0);
   });

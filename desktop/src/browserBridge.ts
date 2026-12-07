@@ -1,10 +1,11 @@
-// 内置浏览器桥：主进程里跑一个只监听 127.0.0.1 的小服务，用应用自带的 Chromium（Electron）开隐藏窗口截图。
-// 服务端（打工模型）通过这个桥打开链接/本地页面并拿回截图，用来做真实的界面验证。
+// 内置浏览器桥：主进程里跑一个只监听 127.0.0.1 的小服务，把服务端的请求交给「会话浏览器」。
+// 服务端（主模型/打工模型）通过这个桥打开链接/本地页面，浏览器窗口对用户可见，且每个会话一个独立分区。
 // 安全：只监听回环地址；必须带一次性 token；只允许 http/https；不开 nodeIntegration；禁止弹新窗口。
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BrowserWindow } from 'electron';
+import type { SessionBrowserManager } from './sessionBrowser.js';
 
 export interface BridgeHandle {
   baseUrl: string;
@@ -13,10 +14,20 @@ export interface BridgeHandle {
 }
 
 interface ShotBody {
+  /** 会话（任务）id：每个会话一个浏览器，不共用 */
+  taskId?: unknown;
   url?: unknown;
   width?: unknown;
   height?: unknown;
   waitMs?: unknown;
+  scope?: unknown;
+  runId?: unknown;
+  sender?: unknown;
+}
+
+interface BridgeOptions {
+  /** 会话浏览器管理器；不传时桥只能做无状态的审计（测试/降级用） */
+  browsers?: SessionBrowserManager;
 }
 
 const MAX_BODY = 8 * 1024;
@@ -47,14 +58,34 @@ function num(v: unknown, def: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
-/** 打开网址、等一会儿、截图 + 抓标题和正文 */
-async function shoot(body: ShotBody): Promise<{ url: string; title: string; text: string; png: Buffer }> {
-  const url = String(body.url ?? '').trim();
-  if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error('网址必须是 http:// 或 https://'), { status: 400 });
-  const width = num(body.width, 1280, 320, 2400);
-  const height = num(body.height, 900, 240, 2400);
-  const waitMs = num(body.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
+function readTaskId(body: ShotBody): string {
+  const id = String(body.taskId ?? '').trim();
+  if (!id) throw Object.assign(new Error('缺少会话 id（taskId）'), { status: 400 });
+  return id;
+}
 
+function readScope(body: ShotBody): 'supervisor' | 'worker' {
+  return body.scope === 'worker' ? 'worker' : 'supervisor';
+}
+
+function openOptions(parsed: ShotBody, taskId: string) {
+  const url = String(parsed.url ?? '').trim();
+  if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error('网址必须是 http:// 或 https://'), { status: 400 });
+  return {
+    taskId,
+    url,
+    width: num(parsed.width, 1280, 320, 2400),
+    height: num(parsed.height, 900, 240, 2400),
+    scope: readScope(parsed),
+    ...(typeof parsed.runId === 'string' ? { runId: parsed.runId } : {}),
+    sender: (parsed.sender === 'user' ? 'user' : 'agent') as 'user' | 'agent',
+  };
+}
+
+/** 降级：没有会话浏览器（例如只跑桌面桥的测试）时，用一次性不可见窗口截图，行为和旧版一致 */
+async function shootStandalone(body: ShotBody): Promise<{ url: string; title: string; text: string; png: Buffer }> {
+  const { url, width, height } = openOptions(body, 'standalone');
+  const waitMs = num(body.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
   const win = new BrowserWindow({
     show: false,
     width,
@@ -72,9 +103,25 @@ async function shoot(body: ShotBody): Promise<{ url: string; title: string; text
     const text = String(
       await win.webContents.executeJavaScript('document.body ? document.body.innerText.slice(0, 4000) : ""').catch(() => ''),
     );
-    const finalUrl = win.webContents.getURL() || url;
-    const image = await win.capturePage();
-    return { url: finalUrl, title, text, png: image.toPNG() };
+    const image = await win.webContents.capturePage();
+    return { url: win.webContents.getURL() || url, title, text, png: image.toPNG() };
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+async function inspectStandalone(body: ShotBody): Promise<AuditOutcome> {
+  const { url, width } = openOptions(body, 'standalone');
+  const waitMs = num(body.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height: num(body.height, 900, 240, 2400),
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
+  });
+  try {
+    await win.loadURL(url);
+    return await inspectInWindow(win, width, waitMs);
   } finally {
     if (!win.isDestroyed()) win.destroy();
   }
@@ -377,26 +424,10 @@ export interface AuditOutcome {
   consoleErrors: number;
 }
 
-/** 打开网址，量真实几何，返回结构化质量问题清单（不截图、不靠模型主观判断） */
-async function inspect(body: ShotBody): Promise<AuditOutcome> {
-  const url = String(body.url ?? '').trim();
-  if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error('网址必须是 http:// 或 https://'), { status: 400 });
-  const width = num(body.width, 1280, 320, 2400);
-  const height = num(body.height, 900, 240, 2400);
-  const waitMs = num(body.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
-
+/** 在已打开的会话浏览器里量真实几何，返回结构化质量问题清单（不截图、不靠模型主观判断） */
+async function inspectInWindow(win: BrowserWindow, width: number, waitMs: number): Promise<AuditOutcome> {
   let consoleErrors = 0;
-  const win = new BrowserWindow({
-    show: false,
-    width,
-    height,
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
-  });
-  try {
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    win.webContents.on('will-navigate', (e, target) => {
-      if (!/^https?:\/\//i.test(target)) e.preventDefault();
-    });
+  let loadError = '';
     // 控制台错误也算质量问题：页面报错通常意味着功能已经坏了
     win.webContents.on('console-message', (...args: unknown[]) => {
       const second = args[1] as unknown;
@@ -407,13 +438,11 @@ async function inspect(body: ShotBody): Promise<AuditOutcome> {
     win.webContents.on('render-process-gone', () => {
       consoleErrors += 1;
     });
-    let loadError = '';
     win.webContents.on('did-fail-load', (...args: unknown[]) => {
       const code = args[1];
       const desc = args[2];
       loadError = `${String(code)} ${String(desc)}`;
     });
-    await win.loadURL(url);
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
     // 页面可能还在渲染。不等到真正画出来就量，会把「空白」当成「零问题」——假 PASS。
     const drawable = async () => {
@@ -451,19 +480,16 @@ async function inspect(body: ShotBody): Promise<AuditOutcome> {
       issues.push({ kind: 'blank', detail: '页面上没有任何文字，元素也几乎为空——多半是白屏或加载失败' });
     }
     return {
-      url: win.webContents.getURL() || url,
+      url: win.webContents.getURL(),
       title: String(raw?.title ?? ''),
       ok: issues.length === 0,
       issues,
       counts,
       consoleErrors,
     };
-  } finally {
-    if (!win.isDestroyed()) win.destroy();
   }
-}
 
-export async function startBrowserBridge(): Promise<BridgeHandle> {
+export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<BridgeHandle> {
   const token = randomBytes(16).toString('hex');
 
   const server = http.createServer((req, res) => {
@@ -473,7 +499,8 @@ export async function startBrowserBridge(): Promise<BridgeHandle> {
       res.end(text);
     };
 
-    if (req.method !== 'POST' || (req.url !== '/shot' && req.url !== '/audit')) return send(404, { error: '没有这个接口' });
+    const ROUTES = ['/shot', '/audit', '/state', '/close', '/actions'];
+    if (req.method !== 'POST' || !ROUTES.includes(String(req.url))) return send(404, { error: '没有这个接口' });
     if (req.headers['x-bridge-token'] !== token) return send(403, { error: '令牌不对' });
 
     void (async () => {
@@ -485,12 +512,60 @@ export async function startBrowserBridge(): Promise<BridgeHandle> {
         } catch {
           return send(400, { error: '请求体不是合法 JSON' });
         }
+        if (req.url === '/actions') {
+          const taskId = readTaskId(parsed);
+          return send(200, { ok: true, actions: opts.browsers?.getActions(taskId) ?? [] });
+        }
+        if (req.url === '/state' || req.url === '/close') {
+          const taskId = readTaskId(parsed);
+          const browsers = opts.browsers;
+          if (!browsers) return send(503, { error: '会话浏览器没有启动' });
+          if (req.url === '/close') {
+            browsers.close(taskId);
+            return send(200, { ok: true });
+          }
+          const shot = await browsers.capture(taskId);
+          return send(200, { ok: true, open: shot !== null, snapshot: shot });
+        }
+        const taskId = readTaskId(parsed);
+        const url = String(parsed.url ?? '').trim();
+        if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error('网址必须是 http:// 或 https://'), { status: 400 });
+        const width = num(parsed.width, 1280, 320, 2400);
+        const height = num(parsed.height, 900, 240, 2400);
+        const waitMs = num(parsed.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
+
         if (req.url === '/audit') {
-          const audit = await inspect(parsed);
+          if (opts.browsers) {
+            // 审计也在会话浏览器里做：用户能看到页面被打开、被检查
+            const audit = await opts.browsers.inspect(taskId, { url, width, height, waitMs, script: AUDIT_SCRIPT });
+            return send(200, audit);
+          }
+          const audit = await inspectStandalone(parsed);
           return send(200, audit);
         }
-        const out = await shoot(parsed);
-        return send(200, { ok: true, url: out.url, title: out.title, text: out.text, png: out.png.toString('base64') });
+
+        if (!opts.browsers) {
+          const out = await shootStandalone(parsed);
+          return send(200, { ok: true, url: out.url, title: out.title, text: out.text, png: out.png.toString('base64') });
+        }
+        const out = await opts.browsers.open({
+          taskId,
+          url,
+          width,
+          height,
+          waitMs,
+          scope: readScope(parsed),
+          ...(typeof parsed.runId === 'string' ? { runId: parsed.runId } : {}),
+          sender: parsed.sender === 'user' ? 'user' : 'agent',
+        });
+        return send(200, {
+          ok: true,
+          url: out.url,
+          title: out.title,
+          text: out.text,
+          png: out.png.toString('base64'),
+          actions: out.actions,
+        });
       } catch (e) {
         const err = e as Error & { status?: number };
         return send(err.status ?? 500, { error: err.message.slice(0, 300) });

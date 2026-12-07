@@ -6,6 +6,8 @@ import path from 'node:path';
 import { isAllowedOpenPath, isExternalHttpUrl, isTrustedSender } from './security.js';
 import type { BridgeHandle } from './browserBridge.js';
 import { startBrowserBridge } from './browserBridge.js';
+import { SessionBrowserManager } from './sessionBrowser.js';
+import type { SessionBrowserEvent } from './sessionBrowser.js';
 
 // ------------------------------------------------------------------ 布局：开发时在仓库里，打包后在 resources/app 里
 // 截图自检在部分显卡上会因 GPU 合成报 UnknownVizError；关掉硬件加速最稳定（不影响正常使用）
@@ -67,10 +69,30 @@ function showError(message: string) {
 
 /** 内置浏览器桥：给打工模型的 browser 工具用（应用自带 Chromium 截图） */
 let browserBridge: BridgeHandle | null = null;
+/** 会话浏览器：每个任务一个可见窗口，切会话跟着切 */
+let browsers: SessionBrowserManager | null = null;
+
+/** 把浏览器的一步操作转成对话事件：用户能在时间线里看到「它打开了什么、加载完成没有」 */
+async function reportBrowserAction(ev: SessionBrowserEvent): Promise<void> {
+  if (port === null) return;
+  try {
+    await fetch(`http://127.0.0.1:${port}/api/tasks/${encodeURIComponent(ev.taskId)}/browser-actions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: ev.kind, detail: ev.detail, url: ev.url, ...(ev.title ? { title: ev.title } : {}) }),
+    });
+  } catch {
+    /* 服务还没起来 / 已经退出：浏览器本身照常工作，只是这条记录丢了 */
+  }
+}
+
 async function ensureBrowserBridge(): Promise<void> {
   if (browserBridge) return;
   try {
-    browserBridge = await startBrowserBridge();
+    browsers = new SessionBrowserManager({ onEvent: (ev) => void reportBrowserAction(ev) });
+    browsers.bindMainWindow(() => win);
+    // 操作记录统一由会话浏览器管理器的 onEvent 上报（单一来源，避免同一动作记录两遍）
+    browserBridge = await startBrowserBridge({ browsers });
     mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(
       path.join(DATA_DIR, 'browser-bridge.json'),
@@ -227,6 +249,61 @@ function registerIpc() {
         await doQuit();
       }
       // cancel：什么都不做，窗口保持原样
+    }),
+  );
+  // 会话浏览器：面板轮询取截图 / 用户在面板里关闭 / 主界面切到某个会话
+  ipcMain.handle(
+    'browser:snapshot',
+    guard(async (_e, rawId: unknown) => {
+      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      const taskId = String(rawId ?? '').trim();
+      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      try {
+        const shot = await browsers.capture(taskId);
+        return shot ? { ok: true, ...shot } : { ok: false, error: '这个会话还没有打开过浏览器' };
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    }),
+  );
+  ipcMain.handle(
+    'browser:close',
+    guard((_e, rawId: unknown) => {
+      const taskId = String(rawId ?? '').trim();
+      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      browsers?.close(taskId);
+      return { ok: true };
+    }),
+  );
+  ipcMain.handle(
+    'browser:show',
+    guard((_e, rawId: unknown) => {
+      const taskId = String(rawId ?? '').trim();
+      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      if (!browsers?.has(taskId)) return { ok: false, error: '这个会话还没有打开过浏览器' };
+      browsers.showOnly(taskId);
+      return { ok: true };
+    }),
+  );
+  ipcMain.handle('browser:active', guard(() => ({ taskId: browsers?.getActive() ?? null })));
+  /**
+   * 主界面切到了某个会话：只显示这个会话的浏览器，其它已打开的收起来（不销毁）。
+   * 这是「切会话浏览器跟着变」的执行点。taskId 为空表示回到首页，全部收起。
+   */
+  ipcMain.handle(
+    'browser:focus',
+    guard((_e, rawId: unknown) => {
+      const taskId = typeof rawId === 'string' && rawId && rawId !== 'new' ? rawId : null;
+      browsers?.showOnly(taskId);
+      return { ok: true, taskId };
+    }),
+  );
+  ipcMain.handle(
+    'browser:drop',
+    guard((_e, rawId: unknown) => {
+      const taskId = String(rawId ?? '').trim();
+      if (taskId) browsers?.close(taskId);
+      return { ok: true };
     }),
   );
 }
@@ -433,6 +510,8 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   const handle = browserBridge;
   browserBridge = null;
+  browsers?.closeAll();
+  browsers = null;
   tray?.destroy();
   tray = null;
   try {
