@@ -24,6 +24,7 @@ interface State {
   projects: ProjectInfo[];
   tasks: TaskRecord[];
   currentId: string; // 'new' 表示首页
+  tab: string; // 顶部标签：chat | browser …
   events: Record<string, StoredEvent[]>;
   context: Record<string, ContextUsageInfo | null>;
   settingsOpen: boolean;
@@ -45,10 +46,11 @@ type Action =
   | { type: 'draftProject'; path: string }
   | { type: 'toast'; text: string | null }
   | { type: 'online'; online: boolean }
+  | { type: 'tab'; tab: string }
   | { type: 'removeTask'; id: string };
 
 const initial: State = {
-  settings: null, models: [], providers: [], projects: [], tasks: [], currentId: 'new', events: {}, context: {},
+  settings: null, models: [], providers: [], projects: [], tasks: [], currentId: 'new', tab: 'chat', events: {}, context: {},
   settingsOpen: false, draftProject: '', toast: null, online: false,
 };
 
@@ -74,7 +76,9 @@ function reducer(s: State, a: Action): State {
     case 'projects':
       return { ...s, projects: a.projects };
     case 'select':
-      return { ...s, currentId: a.id };
+      return { ...s, currentId: a.id, tab: 'chat' };
+    case 'tab':
+      return { ...s, tab: a.tab };
     case 'task': {
       const exists = s.tasks.some((t) => t.id === a.task.id);
       return {
@@ -108,7 +112,8 @@ function reducer(s: State, a: Action): State {
       return { ...s, online: a.online };
     case 'removeTask': {
       const { [a.id]: _removed, ...rest } = s.events;
-      return { ...s, tasks: s.tasks.filter((t) => t.id !== a.id), events: rest, currentId: s.currentId === a.id ? 'new' : s.currentId };
+      const back = s.currentId === a.id;
+      return { ...s, tasks: s.tasks.filter((t) => t.id !== a.id), events: rest, currentId: back ? 'new' : s.currentId, tab: back ? 'chat' : s.tab };
     }
   }
 }
@@ -146,6 +151,8 @@ export interface Actions {
   pickFolder: () => Promise<void>;
   openInExplorer: (path: string) => Promise<void>;
   openSettings: (open: boolean) => void;
+  /** 切顶部标签：chat（对话）/ browser（内置浏览器） */
+  setTab: (tab: string) => void;
   toast: (text: string | null) => void;
 }
 
@@ -183,8 +190,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (id: string) => {
       dispatch({ type: 'select', id });
       history.replaceState(null, '', id === 'new' ? '#/' : `#/task/${id}`);
-      // 切会话，浏览器跟着变：只亮这个会话的浏览器，其它会话的收起（不销毁）
-      void desktop()?.browserFocus(id === 'new' ? null : id).catch(() => undefined);
       if (id === 'new') return;
       try {
         const { task, events, context } = await getTask(id);
@@ -343,6 +348,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           fail(e);
         }
       },
+      setTab: (tab) => dispatch({ type: 'tab', tab }),
       resolveApproval: async (taskId, approvalId, decision, feedback) => {
         try {
           await api('POST', `/api/tasks/${taskId}/approvals/${approvalId}`, { decision, feedback });

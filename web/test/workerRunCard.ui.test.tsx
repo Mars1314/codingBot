@@ -94,11 +94,22 @@ describe('W3 runPhase 状态推导', () => {
     expect(p.stale).toBe(false);
   });
 
-  it('工具名翻译成人话，未知工具也不崩', () => {
-    expect(toolSummary({ name: 'bash', args: { command: 'npm test' } })).toBe('正在运行 npm test');
-    expect(toolSummary({ name: 'grep', args: { pattern: 'TODO' } })).toBe('正在查找 TODO');
-    expect(toolSummary({ name: 'weird_tool', args: {} })).toBe('正在执行 weird_tool');
-    expect(toolSummary({ name: 'read', args: null })).toBe('正在读文件');
+  it('每一步命令上方显示「为什么」，并展示过程说明，不再只看到一串命令', () => {
+    const d = detail({
+      run: run({ status: 'done', endedAt: 1_060_000 }),
+      tools: [
+        tool({ name: 'read', args: { path: 'src/Login.tsx' }, done: true, intent: '先看看登录页现在怎么写的' }),
+        tool({ name: 'bash', args: { command: 'npm test' }, done: true, intent: '改完跑测试确认没弄坏别的' }),
+      ],
+      reports: ['先看看登录页现在怎么写的', '改完跑测试确认没弄坏别的', '## 汇报\n完成'],
+    });
+    render(<WorkerRunCard d={d} />);
+    fireEvent.click(screen.getByRole('button', { name: /改登录页/ }));
+    expect(screen.getAllByText('为什么').length).toBe(2);
+    // 已经作为某一步「为什么」显示过的说明不再在过程说明里重复
+    expect(screen.getAllByText('先看看登录页现在怎么写的')).toHaveLength(1);
+    expect(screen.getAllByText('改完跑测试确认没弄坏别的')).toHaveLength(1);
+    expect(screen.queryByText('过程说明')).toBeNull();
   });
 });
 
@@ -107,10 +118,10 @@ describe('W3 卡片渲染', () => {
 
   it('运行中不展开也能看到实时状态行', () => {
     render(<WorkerRunCard d={detail({ tools: [tool()] })} />);
-    // 状态行在折叠态就存在（与展开后的工具行是两处文案，这里只看状态行那条）
+    // 状态行在折叠态就存在（展开后还有工具行也是同样的文案，这里取靠在状态行里的那条）
     const rows = screen.getAllByText(/正在读 src\/Login\.tsx/);
     expect(rows.length).toBeGreaterThan(0);
-    expect(rows[0].closest('div')?.className).toContain('border-t');
+    expect(rows.some((el) => el.closest('div')?.className?.includes('border-t'))).toBe(true);
   });
 
   it('结束后自动折叠，显示汇报首行摘要', () => {

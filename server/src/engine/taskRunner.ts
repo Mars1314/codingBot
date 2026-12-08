@@ -1354,7 +1354,12 @@ export class TaskRunner {
    * 记进对话时间线，用户刷新页面、换设备回来也能看到「它当时在浏览器里做了什么」。
    * 不属于任何一次模型调用，所以不挂 runId。
    */
-  async recordBrowserAction(a: { kind: 'open' | 'loaded' | 'error' | 'closed'; detail: string; url: string; title?: string }): Promise<void> {
+  async recordBrowserAction(a: {
+    kind: 'open' | 'loaded' | 'error' | 'navigate' | 'closed';
+    detail: string;
+    url: string;
+    title?: string;
+  }): Promise<void> {
     await this.emit({
       t: 'browser_action',
       scope: 'supervisor',

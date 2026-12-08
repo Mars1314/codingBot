@@ -1,18 +1,18 @@
-// 会话浏览器：内置浏览器不再「隐藏窗口截图后销毁」，而是每个会话一个常驻、可切换的浏览器窗口。
+// 会话浏览器：每个会话一个 WebContentsView，直接嵌在主窗口里，不再另开窗口。
 //
 // 几点设计决定：
 //   * 每个会话（任务）一个独立分区 `persist:codingbot-browser-<taskId>`：Cookie、localStorage、登录态互不共享，
 //     同一会话第二次打开还在原来的登录状态。分区名持久化，重启应用后仍然分开。
-//   * 窗口常驻、可复用：同一个会话连续打开多个网址（例如先起本地服务再验证），在同一个窗口里导航；
-//     不重复建窗口，也就不存在「截图完就没了」。
-//   * 同屏只亮一个：切到别的会话时，前一会话的浏览器窗口收起来（不销毁），回到该会话再显示并恢复大小/位置。
-//     这不是「共用浏览器」——只是把各自的窗口错开时间显示，状态各管各的。
+//   * 「打开浏览器」= 切到主窗口的「浏览器」标签页，并把主界面已有的地址栏/步骤条一起亮出来；
+//     用户不会看到任何额外的系统窗口，关掉标签页视图就释放。
+//   * 同屏只亮一个：切到「对话」或别的标签时把视图摘下来（不销毁），回到「浏览器」再挂回去，状态各管各的。
 //   * 只会打开 http/https：file:、javascript: 等一律拒绝，避免把本地文件带进浏览器。
-//     打开新标签/新窗口的请求一律拒绝，避免模型借着页面跳出去开一堆窗口。
-//   * 事件流保存每一步（正在打开/已打开/加载完成/打不开），界面据此实时显示「它在干什么」。
-import { BrowserWindow } from 'electron';
+//     打开新标签/新窗口的请求一律拒绝，避免模型借着页面跳出去开一堆视图。
+//   * 事件流保存每一步（正在打开/已加载/打不开/关闭/用户操作），界面据此实时显示「它在干什么」。
+import { BrowserWindow, WebContentsView } from 'electron';
+import type { Rectangle } from 'electron';
 
-export type SessionBrowserEventKind = 'open' | 'loaded' | 'error' | 'closed';
+export type SessionBrowserEventKind = 'open' | 'loaded' | 'error' | 'navigate' | 'closed';
 
 export interface SessionBrowserEvent {
   seq: number;
@@ -69,24 +69,42 @@ export interface AuditOutcomeInSession {
   consoleErrors: number;
 }
 
+/** 主界面报告给主进程：当前在哪个任务、什么标签、浏览器内容区多大 */
+export interface BrowserSessionState {
+  taskId: string | null;
+  tab: string;
+  bounds: Rectangle;
+}
+
 interface Entry {
-  win: BrowserWindow;
+  view: WebContentsView;
   address: string;
   title: string;
   loading: boolean;
-  timer: NodeJS.Timeout | null;
-  /** 当前正在截图的页面地址：用来判断截图是不是已过期 */
-  expecting: string;
   destroyed: boolean;
   consoleErrors: number;
 }
 
 export type SessionBrowserHooks = {
   onEvent: (e: SessionBrowserEvent) => void;
+  /** 会话浏览器状态变了（加载中/标题/地址/前进后退可用性），通知界面刷新工具栏 */
+  onState?: (s: {
+    taskId: string;
+    active: boolean;
+    url: string;
+    title: string;
+    loading: boolean;
+    canGoBack: boolean;
+    canGoForward: boolean;
+  }) => void;
+  /** 想切到某个任务（用户让模型打开网页时会自动切过去） */
+  focusTask?: (taskId: string) => void;
 };
 
-const MAX_ACTIONS = 40;
+const MAX_ACTIONS = 60;
 const MAX_WAIT_MS = 15_000;
+const MIN_W = 240;
+const MIN_H = 160;
 
 function clamp(v: unknown, def: number, min: number, max: number): number {
   const n = typeof v === 'number' ? v : Number(v);
@@ -126,17 +144,41 @@ export function normalizeHttpUrl(raw: unknown): string {
   return u.href;
 }
 
+/** 地址栏输入：https://a.com、a.com、127.0.0.1:5173/x 都能接受，补齐协议；其它协议拒绝 */
+export function normalizeAddressInput(raw: unknown): string {
+  const text = String(raw ?? '').trim();
+  if (!text) throw Object.assign(new Error('地址不能为空'), { status: 400 });
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text)) return normalizeHttpUrl(text);
+  return normalizeHttpUrl(`https://${text}`);
+}
+
+/** 把内容区夹进主窗口；界面上报的坐标可能因为窗口缩小而越界 */
+function fitBounds(b: unknown): Rectangle | null {
+  if (!b || typeof b !== 'object') return null;
+  const o = b as Record<string, unknown>;
+  const x = clamp(o.x, 0, -2000, 8000);
+  const y = clamp(o.y, 0, -2000, 8000);
+  const width = clamp(o.width, 0, 0, 8000);
+  const height = clamp(o.height, 0, 0, 8000);
+  if (width < MIN_W || height < MIN_H) return null;
+  return { x, y, width, height };
+}
+
 export class SessionBrowserManager {
   private readonly entries = new Map<string, Entry>();
   private readonly actions = new Map<string, SessionBrowserEvent[]>();
-  private activeTask: string | null = null;
   private seq = 0;
-  /** 主界面窗口（区别于会话浏览器窗口）；由主进程在启动时注入 */
+  /** 当前任务 / 当前标签 / 浏览器内容区：由界面每次报告 */
+  private taskId: string | null = null;
+  private tab = 'chat';
+  private bounds: Rectangle | null = null;
+  /** 主界面窗口（浏览器视图挂在它身上）；由主进程在启动时注入 */
   private mainWindowGetter: () => BrowserWindow | null = () => null;
+  private wired = new WeakSet<BrowserWindow>();
 
   constructor(private readonly hooks: SessionBrowserHooks) {}
 
-  /** 主界面窗口的取值函数：浏览器状态要推给界面面板 */
+  /** 主界面窗口的取值函数：浏览器视图要挂到它上面，状态也要推给它 */
   bindMainWindow(getter: () => BrowserWindow | null): void {
     this.mainWindowGetter = getter;
   }
@@ -148,53 +190,113 @@ export class SessionBrowserManager {
 
   has(taskId: string): boolean {
     const e = this.entries.get(taskId);
-    return !!e && !e.destroyed && !e.win.isDestroyed();
+    return !!e && !e.destroyed && !e.view.webContents.isDestroyed();
   }
 
-  /** 只有一个会话有浏览器时，启动就把它显示出来；多个会话时都先收起，等用户或模型操作再亮。 */
-  showOnly(taskId: string | null): void {
-    this.activeTask = taskId;
-    for (const [id, e] of this.entries) {
-      if (e.destroyed || e.win.isDestroyed()) continue;
-      if (id === taskId) {
-        if (!e.win.isVisible()) e.win.show();
-      } else if (e.win.isVisible()) {
-        e.win.hide();
-      }
-    }
-  }
-
+  /** 当前挂着的任务（没有挂任何浏览器视图就是 null） */
   getActive(): string | null {
-    return this.activeTask;
+    const e = this.findMounted();
+    return e ? e.taskId : null;
   }
 
-  /** 截图（主界面标签栏、节流轮询用）。page 为最近一次打开/加载完成时的地址，用来判断画面是否已过期。 */
+  /**
+   * 界面报告自己的布局：当前任务、当前标签、浏览器内容区（窗口内坐标）。
+   * 只有「当前任务 + 浏览器标签 + 有内容区」三者同时成立时才挂视图，否则摘下来。
+   */
+  setScene(scene: Partial<BrowserSessionState>): void {
+    if ('taskId' in scene) this.taskId = typeof scene.taskId === 'string' && scene.taskId && scene.taskId !== 'new' ? scene.taskId : null;
+    if (typeof scene.tab === 'string') this.tab = scene.tab;
+    if ('bounds' in scene) this.bounds = fitBounds(scene.bounds);
+    this.applyScene();
+  }
+
+  getScene(): BrowserSessionState {
+    return { taskId: this.taskId, tab: this.tab, bounds: this.bounds ?? { x: 0, y: 0, width: 0, height: 0 } };
+  }
+
+  /** 只给验收/排查用：视图是否挂进主窗口、渲染是否活跃 */
+  debugState(): unknown {
+    const main = this.mainWindowGetter();
+    if (!main || main.isDestroyed()) return { main: false };
+    const children = main.contentView.children as unknown as WebContentsView[];
+    return {
+      main: true,
+      mainBounds: main.getContentBounds(),
+      children: children.length,
+      views: [...this.entries].map(([taskId, e]) => {
+        let bg = '';
+        try {
+          bg = e.view.webContents.isDestroyed() ? 'destroyed' : 'alive';
+        } catch {
+          bg = 'error';
+        }
+        return {
+          taskId,
+          destroyed: e.destroyed,
+          mounted: children.includes(e.view),
+          visible: (() => {
+            try {
+              return e.view.getVisible();
+            } catch {
+              return null;
+            }
+          })(),
+          bounds: (() => {
+            try {
+              return e.view.getBounds();
+            } catch {
+              return null;
+            }
+          })(),
+          wc: bg,
+        };
+      }),
+    };
+  }
+
+  /** 重新贴一下视图位置（窗口缩放时界面会重报 bounds，这里也能单独调） */
+  refresh(): void {
+    this.applyScene();
+  }
+
+  /** 地址栏「打开」：在指定会话里导航到用户输入的地址 */
+  async navigateInput(taskId: string, raw: string): Promise<OpenOutcome> {
+    const url = normalizeAddressInput(raw);
+    return this.open({ taskId, url, sender: 'user', waitMs: 0 });
+  }
+
+  /** 工具栏按钮：后退 / 前进 / 刷新 / 停止 */
+  control(taskId: string, action: 'back' | 'forward' | 'reload' | 'stop'): { ok: boolean; error?: string } {
+    const e = this.entries.get(taskId);
+    if (!e || e.destroyed || e.view.webContents.isDestroyed()) return { ok: false, error: '这个会话还没有打开过浏览器' };
+    const wc = e.view.webContents;
+    if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+    else if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+    else if (action === 'reload') wc.reload();
+    else if (action === 'stop') wc.stop();
+    this.sendState(taskId);
+    return { ok: true };
+  }
+
+  /** 截图（面板/工具栏用）。内嵌视图直接 capturePage，不需要临时显示窗口。 */
   async capture(taskId: string): Promise<{ png: string; url: string; title: string; loading: boolean; at: number } | null> {
     const e = this.entries.get(taskId);
-    if (!e || e.destroyed || e.win.isDestroyed()) return null;
-    // 窗口收起时 capturePage 不可靠；这时把窗口挪出屏幕外临时显示一帧再藏回去，保证面板上始终有画面
-    const hidden = !e.win.isVisible();
-    let restore: [number, number] | null = null;
-    const wasMinimized = e.win.isMinimized();
-    if (hidden) {
-      restore = e.win.getPosition() as [number, number];
-      e.win.setOpacity(0);
-      if (wasMinimized) e.win.restore();
-      e.win.showInactive();
-    }
+    if (!e || e.destroyed || e.view.webContents.isDestroyed()) return null;
     try {
-      const img = await e.win.webContents.capturePage();
-      return { png: img.toPNG().toString('base64'), url: e.win.webContents.getURL() || e.address, title: e.title, loading: e.loading, at: Date.now() };
-    } finally {
-      if (hidden) {
-        e.win.hide();
-        e.win.setOpacity(1);
-        if (restore) e.win.setPosition(restore[0], restore[1]);
-      }
+      const img = await e.view.webContents.capturePage();
+      return {
+        png: img.toPNG().toString('base64'),
+        url: e.view.webContents.getURL() || e.address,
+        title: e.title,
+        loading: e.loading,
+        at: Date.now(),
+      };
+    } catch {
+      return null;
     }
   }
 
-  /** 关闭某个会话的浏览器（删除任务时调用） */
+  /** 关闭某个会话的浏览器（删除任务或用户点关闭时调用） */
   close(taskId: string): void {
     const e = this.entries.get(taskId);
     if (!e) return;
@@ -202,26 +304,32 @@ export class SessionBrowserManager {
   }
 
   closeAll(): void {
-    for (const e of [...this.entries.values()]) {
-      if (!e.destroyed && !e.win.isDestroyed()) e.win.destroy();
+    const main = this.mainWindowGetter();
+    for (const [id, e] of [...this.entries]) {
+      e.destroyed = true;
+      if (main && !main.isDestroyed()) {
+        try {
+          main.contentView.removeChildView(e.view);
+        } catch {
+          /* 已经摘下来了 */
+        }
+      }
+      if (!e.view.webContents.isDestroyed()) e.view.webContents.close();
+      this.entries.delete(id);
     }
-    this.entries.clear();
   }
 
   /**
-   * 打开网址：有窗口就导航，没有就建一个「可见」的窗口。
+   * 打开网址：切到浏览器标签、在内容区里加载。
    * 返回：最终地址、标题、正文、截图、以及这次产生的操作记录（模型要把步骤告诉用户）。
    */
   async open(opts: OpenOptions): Promise<OpenOutcome> {
     const { taskId } = opts;
     const url = normalizeHttpUrl(opts.url);
-    const width = clamp(opts.width, 1280, 320, 2400);
-    const height = clamp(opts.height, 900, 240, 2400);
-    const waitMs = clamp(opts.waitMs, 800, 0, MAX_WAIT_MS);
+    const waitMs = clamp(opts.waitMs, 0, 0, MAX_WAIT_MS);
     const scope = opts.scope ?? 'supervisor';
     const sender = opts.sender ?? 'agent';
-
-    const e = this.getOrCreate(taskId, width, height);
+    const e = this.getOrCreate(taskId);
     const actions: SessionBrowserEvent[] = [];
     const emit = (kind: SessionBrowserEventKind, detail: string, extra: Partial<SessionBrowserEvent> = {}) => {
       const ev: SessionBrowserEvent = {
@@ -246,11 +354,18 @@ export class SessionBrowserManager {
     };
 
     emit('open', `正在打开 ${url}`);
-    this.showOnly(taskId);
-    this.bringMainToFront();
+    this.taskId = taskId;
+    this.tab = 'browser';
+    this.applyScene();
+    emit('navigate', '切换到浏览器标签');
+    try {
+      this.hooks.focusTask?.(taskId);
+    } catch {
+      /* 界面不在就不管 */
+    }
 
     try {
-      await this.navigate(taskId, e, url, width, height);
+      await this.load(taskId, e, url);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       emit('error', `打不开这个网址：${msg}`);
@@ -259,64 +374,65 @@ export class SessionBrowserManager {
 
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
 
-    const title = e.win.webContents.getTitle() || (await e.win.webContents.executeJavaScript('document.title').catch(() => '')) || '';
+    const wc = e.view.webContents;
+    const title = wc.getTitle() || (await wc.executeJavaScript('document.title').catch(() => '')) || '';
     e.title = String(title);
     const text = String(
-      await e.win.webContents.executeJavaScript('document.body ? document.body.innerText.slice(0, 4000) : ""').catch(() => ''),
+      await wc.executeJavaScript('document.body ? document.body.innerText.slice(0, 4000) : ""').catch(() => ''),
     );
-    const finalUrl = e.win.webContents.getURL() || url;
+    const finalUrl = wc.getURL() || url;
     e.address = finalUrl;
     emit('loaded', `加载完成：${e.title || formatAddress(finalUrl)}`, { url: finalUrl, title: e.title });
 
-    const image = await e.win.webContents.capturePage();
+    const image = await wc.capturePage();
     return { url: finalUrl, title: e.title || finalUrl, text, png: image.toPNG(), actions };
   }
 
   /** 打开评审/自检用的网址，等一下、截一张图，不额外产生操作记录（操作记录由 open 负责）。 */
   async preview(taskId: string, opts: { url: string; width?: number; height?: number; waitMs?: number }): Promise<{ png: Buffer; url: string; title: string }> {
     const url = normalizeHttpUrl(opts.url);
-    const width = clamp(opts.width, 1280, 320, 2400);
-    const height = clamp(opts.height, 900, 240, 2400);
     const waitMs = clamp(opts.waitMs, 800, 0, MAX_WAIT_MS);
-    const e = this.getOrCreate(taskId, width, height);
-    this.showOnly(taskId);
-    await this.navigate(taskId, e, url, width, height);
+    const e = this.getOrCreate(taskId);
+    this.taskId = taskId;
+    this.tab = 'browser';
+    this.applyScene();
+    await this.load(taskId, e, url);
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-    const img = await e.win.webContents.capturePage();
-    return { png: img.toPNG(), url: e.win.webContents.getURL() || url, title: e.title };
+    const img = await e.view.webContents.capturePage();
+    return { png: img.toPNG(), url: e.view.webContents.getURL() || url, title: e.title };
   }
 
-  /** 打开网址后在会话浏览器里跑审计脚本（复用同一个窗口，用户看得到） */
+  /** 打开网址后在会话浏览器里跑审计脚本（复用同一个视图，用户看得到） */
   async inspect(
     taskId: string,
     opts: { url: string; width?: number; height?: number; waitMs?: number; script: string },
   ): Promise<AuditOutcomeInSession> {
     const url = normalizeHttpUrl(opts.url);
-    const width = clamp(opts.width, 1280, 320, 2400);
-    const height = clamp(opts.height, 900, 240, 2400);
     const waitMs = clamp(opts.waitMs, 800, 0, MAX_WAIT_MS);
-    const e = this.getOrCreate(taskId, width, height);
-    this.showOnly(taskId);
-    this.bringMainToFront();
+    const e = this.getOrCreate(taskId);
+    this.taskId = taskId;
+    this.tab = 'browser';
+    this.applyScene();
+    const wc = e.view.webContents;
     e.consoleErrors = 0;
     let loadError = '';
     const onFail = (_ev: unknown, code: number, desc: string, _u: string, isMainFrame: boolean) => {
       if (!isMainFrame || code === -3) return;
       loadError = `${code} ${desc}`;
     };
-    e.win.webContents.on('did-fail-load', onFail);
+    wc.on('did-fail-load', onFail);
     try {
-      await this.navigate(taskId, e, url, width, height);
+      await this.load(taskId, e, url);
       if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-      const raw = (await e.win.webContents.executeJavaScript(opts.script)) as Partial<AuditOutcomeInSession> | undefined;
+      const raw = (await wc.executeJavaScript(opts.script)) as Partial<AuditOutcomeInSession> | undefined;
       const issues = Array.isArray(raw?.issues) ? [...raw.issues] : [];
-      const counts = raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: width };
+      const counts = raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: opts.width ?? 1280 };
       if (!Array.isArray(raw?.issues)) {
         issues.push({ kind: 'audit-failed', detail: '审查脚本没有返回结果（页面可能崩溃或还没渲染），这次审查不算通过' });
       }
       if (loadError) issues.push({ kind: 'load-failed', detail: `页面没打开成功：${loadError}` });
       return {
-        url: e.win.webContents.getURL() || url,
+        url: wc.getURL() || url,
         title: String(raw?.title ?? e.title),
         ok: issues.length === 0,
         issues,
@@ -324,8 +440,70 @@ export class SessionBrowserManager {
         consoleErrors: e.consoleErrors,
       };
     } finally {
-      e.win.webContents.removeListener('did-fail-load', onFail);
+      wc.removeListener('did-fail-load', onFail);
     }
+  }
+
+  private findMounted(): { taskId: string; entry: Entry } | null {
+    const main = this.mainWindowGetter();
+    if (!main || main.isDestroyed()) return null;
+    const children = main.contentView.children as unknown as WebContentsView[];
+    for (const [taskId, entry] of this.entries) {
+      if (entry.destroyed) continue;
+      if (children.includes(entry.view)) return { taskId, entry };
+    }
+    return null;
+  }
+
+  /** 按当前场景挂/摘视图。任何一步出错都降级为「不显示」，不让界面崩。 */
+  private applyScene(): void {
+    const main = this.mainWindowGetter();
+    if (!main || main.isDestroyed()) return;
+    this.wireMain(main);
+    const want = this.taskId && this.tab === 'browser' ? this.entries.get(this.taskId) : undefined;
+    const show = want && !want.destroyed && !want.view.webContents.isDestroyed() && this.bounds ? want : null;
+    const children = main.contentView.children as unknown as WebContentsView[];
+
+    for (const [id, e] of this.entries) {
+      if (e.destroyed) continue;
+      const mounted = children.includes(e.view);
+      const shouldMount = show === e;
+      if (mounted && !shouldMount) {
+        try {
+          main.contentView.removeChildView(e.view);
+        } catch {
+          /* 忽略 */
+        }
+      } else if (!mounted && shouldMount) {
+        try {
+          // z-order 显式放最上层：Windows 上后加的视图未必总在最前
+          main.contentView.addChildView(e.view, main.contentView.children.length);
+        } catch {
+          /* 忽略 */
+        }
+      }
+      if (shouldMount && this.bounds) {
+        try {
+          e.view.setBounds(this.bounds);
+          e.view.setVisible(true);
+        } catch {
+          /* 忽略 */
+        }
+      }
+      this.sendState(id);
+    }
+  }
+
+  /** 主窗口缩放/最大化时，界面重新量一遍内容区再报上来；这里兜底跟随一次 */
+  private wireMain(main: BrowserWindow): void {
+    if (this.wired.has(main)) return;
+    this.wired.add(main);
+    const bump = () => {
+      if (this.bounds) this.applyScene();
+    };
+    main.on('resize', bump);
+    main.on('maximize', bump);
+    main.on('unmaximize', bump);
   }
 
   private record(taskId: string, ev: SessionBrowserEvent): void {
@@ -335,21 +513,13 @@ export class SessionBrowserManager {
     this.actions.set(taskId, list);
   }
 
-  private getOrCreate(taskId: string, width: number, height: number): Entry {
+  private getOrCreate(taskId: string): Entry {
     const existing = this.entries.get(taskId);
-    if (existing && !existing.destroyed && !existing.win.isDestroyed()) return existing;
+    if (existing && !existing.destroyed && !existing.view.webContents.isDestroyed()) return existing;
 
-    const win = new BrowserWindow({
-      width,
-      height,
-      minWidth: 420,
-      minHeight: 320,
-      show: false,
-      title: '码班 内置浏览器',
-      autoHideMenuBar: true,
-      backgroundColor: '#0a0a0a',
-      // 每个会话一个分区：Cookie/登录态互不共享，且同一会话重启后仍在
+    const view = new WebContentsView({
       webPreferences: {
+        // 每个会话一个分区：Cookie/登录态互不共享，且同一会话重启后仍在
         partition: partitionName(taskId),
         nodeIntegration: false,
         contextIsolation: true,
@@ -358,34 +528,36 @@ export class SessionBrowserManager {
         spellcheck: false,
       },
     });
+    // 跟主界面底色一致：网页首帧画出来之前就是这个色，不会闪一块白
+    view.setBackgroundColor('#171717');
     const entry: Entry = {
-      win,
+      view,
       address: '',
       title: '',
       loading: true,
-      timer: null,
-      expecting: '',
       destroyed: false,
       consoleErrors: 0,
     };
     this.entries.set(taskId, entry);
 
+    const wc = view.webContents;
+
     // 不许页面自己弹新窗（模型需要开新页面时再调 browser 工具，这样每一步都看得见）
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    win.webContents.on('will-navigate', (ev, target) => {
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-navigate', (ev, target) => {
       if (!/^https?:\/\//i.test(target)) ev.preventDefault();
     });
-    win.webContents.on('did-start-loading', () => {
+    wc.on('did-start-loading', () => {
       entry.loading = true;
       this.sendState(taskId);
     });
-    win.webContents.on('did-finish-load', () => {
+    wc.on('did-finish-load', () => {
       entry.loading = false;
-      entry.address = win.webContents.getURL() || entry.address;
-      entry.title = win.webContents.getTitle() || entry.title;
+      entry.address = wc.getURL() || entry.address;
+      entry.title = wc.getTitle() || entry.title;
       this.sendState(taskId);
     });
-    win.webContents.on('did-fail-load', (_ev, code, desc, validatedURL, isMainFrame) => {
+    wc.on('did-fail-load', (_ev, code, desc, validatedURL, isMainFrame) => {
       // -3 是「被中止」，通常是页面重定向，不算失败
       if (!isMainFrame || code === -3) return;
       entry.loading = false;
@@ -398,51 +570,40 @@ export class SessionBrowserManager {
         sender: 'agent',
       });
     });
-    win.webContents.on('page-title-updated', (_ev, title) => {
+    wc.on('did-navigate', (_ev, url) => {
+      entry.address = url;
+      this.sendState(taskId);
+    });
+    wc.on('did-navigate-in-page', (_ev, url) => {
+      entry.address = url;
+      this.sendState(taskId);
+    });
+    wc.on('page-title-updated', (_ev, title) => {
       entry.title = title;
       this.sendState(taskId);
     });
-    win.on('focus', () => {
-      // 用户直接点会话浏览器窗口，也认为切到了这个会话
-      if (this.activeTask !== taskId) {
-        const prev = this.activeTask;
-        this.activeTask = taskId;
-        if (prev) this.sendState(prev);
-      }
-      this.activeTask = taskId;
-      this.sendState(taskId);
-    });
-    win.webContents.on('console-message', (...args: unknown[]) => {
+    wc.on('console-message', (...args: unknown[]) => {
       const second = args[1] as unknown;
       const level = typeof second === 'object' && second !== null ? (second as { level?: unknown }).level : second;
       const isError = level === 3 || level === 'error' || String(level).toLowerCase() === 'error';
       if (isError) entry.consoleErrors += 1;
     });
-    win.webContents.on('render-process-gone', () => {
+    wc.on('render-process-gone', () => {
       entry.consoleErrors += 1;
-    });
-    win.on('closed', () => {
-      entry.destroyed = true;
-      if (entry.timer) clearTimeout(entry.timer);
-      entry.timer = null;
-      this.entries.delete(taskId);
-      void this.pushEvent({ kind: 'closed', taskId, url: entry.address, detail: '浏览器窗口已关闭', sender: 'agent' });
     });
     return entry;
   }
 
-  private async navigate(taskId: string, e: Entry, url: string, width: number, height: number): Promise<void> {
-    if (e.win.isDestroyed()) throw new Error('浏览器窗口已经不在了');
-    e.expecting = url;
+  private async load(taskId: string, e: Entry, url: string): Promise<void> {
+    if (e.destroyed || e.view.webContents.isDestroyed()) throw new Error('浏览器已经不在了');
     e.loading = true;
     e.address = url;
+    this.sendState(taskId);
     try {
-      const [cw, ch] = e.win.getContentSize();
-      if (Math.abs(cw - width) > 8 || Math.abs(ch - height) > 8) e.win.setContentSize(width, height);
-      await e.win.loadURL(url);
+      await e.view.webContents.loadURL(url);
     } catch (err) {
-      // 页面自己跳转到别的地址时，loadURL 会以 ERR_ABORTED 失败，但窗口已经在新地址上了，应该算成功
-      const now = e.win.webContents.getURL();
+      // 页面自己跳转到别的地址时，loadURL 会以 ERR_ABORTED 失败，但视图已经在新地址上了，应该算成功
+      const now = e.view.webContents.getURL();
       if (now && now !== url && /^https?:\/\//i.test(now)) {
         e.address = now;
         return;
@@ -465,40 +626,54 @@ export class SessionBrowserManager {
     }
   }
 
-  /** 告诉主界面某个会话的浏览器状态变了（loading/标题/画面），界面对应会话的面板据此刷新 */
+  /** 告诉主界面某个会话的浏览器状态变了（loading/标题/画面/前进后退），工具栏据此刷新 */
   private sendState(taskId: string): void {
     const e = this.entries.get(taskId);
-    if (!e || e.destroyed) return;
     const main = this.mainWindowGetter();
-    if (!main) return;
-    main.webContents.send('browser:state', {
+    if (!e || e.destroyed || !main || main.isDestroyed()) return;
+    const wc = e.view.webContents;
+    const alive = !wc.isDestroyed();
+    let canGoBack = false;
+    let canGoForward = false;
+    try {
+      canGoBack = alive && wc.navigationHistory.canGoBack();
+      canGoForward = alive && wc.navigationHistory.canGoForward();
+    } catch {
+      /* 导航历史还没就绪 */
+    }
+    const state = {
       taskId,
-      active: this.activeTask === taskId,
-      url: e.win.webContents.getURL() || e.address,
+      active: this.taskId === taskId && this.tab === 'browser',
+      url: alive ? wc.getURL() || e.address : e.address,
       title: e.title,
       loading: e.loading,
-      visible: e.win.isVisible(),
-    });
-  }
-
-  /**
-   * 模型要操作浏览器时，把主界面拉到前台并且不抢键盘焦点（方便用户一边看、一边继续输入）。
-   * 主界面被最小化/收进托盘时恢复出来；没有主界面就什么都不做。
-   */
-  private bringMainToFront(): void {
-    const main = this.mainWindowGetter();
-    if (!main || main.isDestroyed()) return;
-    if (main.isMinimized()) main.restore();
-    if (!main.isVisible()) main.showInactive();
-    main.moveTop();
+      canGoBack,
+      canGoForward,
+    };
+    try {
+      this.hooks.onState?.(state);
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      main.webContents.send('browser:state', state);
+    } catch {
+      /* 主界面还没就绪 */
+    }
   }
 
   private destroyEntry(taskId: string, e: Entry, detail: string): void {
     e.destroyed = true;
-    if (e.timer) clearTimeout(e.timer);
-    e.timer = null;
     this.entries.delete(taskId);
-    if (!e.win.isDestroyed()) e.win.destroy();
+    const main = this.mainWindowGetter();
+    if (main && !main.isDestroyed()) {
+      try {
+        main.contentView.removeChildView(e.view);
+      } catch {
+        /* 没挂上 */
+      }
+    }
+    if (!e.view.webContents.isDestroyed()) e.view.webContents.close();
     void this.pushEvent({ kind: 'closed', taskId, url: e.address, detail, sender: 'agent' });
   }
 }

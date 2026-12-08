@@ -79,6 +79,34 @@ select option {
   flex-shrink: 0;
 }
 
+/* ---------- 顶部标签栏 ----------
+   左侧 240px 与侧边栏对齐，并且是拖拽区（原任务头部的留白挪到这里）。
+   右侧留出 150px 给系统的「最小化 / 最大化 / 关闭」按钮，不让标签被压住。 */
+.deadzone {
+  -webkit-app-region: drag;
+}
+
+/* 浏览器工具栏的小按钮：后退 / 前进 / 刷新 / 步骤 */
+.tb-btn {
+  display: inline-flex;
+  height: 28px;
+  width: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--color-fg-subtle);
+}
+.tb-btn:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-fg);
+}
+.tb-btn:disabled {
+  opacity: 0.35;
+}
+
 /* ---------- 动效（尊重"减少动画"的系统设置） ---------- */
 @keyframes msg-in {
   from { opacity: 0; transform: translateY(6px); }

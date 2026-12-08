@@ -1,7 +1,7 @@
 // 会话浏览器里与 Electron 无关的纯函数：分区命名和网址校验。
 // 这里钉死「每个会话一个独立分区、不同会话绝不共用」以及「只允许 http/https」两条底线。
 import { describe, expect, it } from 'vitest';
-import { normalizeHttpUrl, partitionName } from '../src/sessionBrowser';
+import { normalizeAddressInput, normalizeHttpUrl, partitionName } from '../src/sessionBrowser';
 
 describe('partitionName', () => {
   it('每个会话一个独立分区，两个会话不会共用同一份 Cookie', () => {
@@ -33,5 +33,18 @@ describe('normalizeHttpUrl', () => {
     expect(() => normalizeHttpUrl('javascript:alert(1)')).toThrow();
     expect(() => normalizeHttpUrl('')).toThrow();
     expect(() => normalizeHttpUrl('example.com')).toThrow();
+  });
+});
+
+describe('normalizeAddressInput', () => {
+  it('地址栏输入没写协议时补 https，写了 http 就照原样', () => {
+    expect(normalizeAddressInput('example.com/a')).toBe('https://example.com/a');
+    expect(normalizeAddressInput(' http://localhost:3000 ')).toBe('http://localhost:3000/');
+  });
+
+  it('空值和非 http/https 协议一律拒绝', () => {
+    expect(() => normalizeAddressInput('   ')).toThrow();
+    expect(() => normalizeAddressInput('javascript:alert(1)')).toThrow();
+    expect(() => normalizeAddressInput('file:///C:/a.txt')).toThrow();
   });
 });

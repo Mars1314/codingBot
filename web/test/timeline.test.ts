@@ -93,4 +93,21 @@ describe('buildTimeline', () => {
     const events = [ev({ t: 'user', text: 'a' }), ev({ t: 'assistant_delta', scope: 'supervisor', delta: 'b' })];
     expect(buildTimeline(events)).toEqual(buildTimeline(events));
   });
+
+  it('打工每一步之间说的话，会作为下一条工具的目的（intent）挂上去', () => {
+    seq = 0;
+    const { runs } = buildTimeline([
+      ev({ t: 'worker_run', run: run() }),
+      ev({ t: 'assistant_end', scope: 'worker', runId: 'r1', text: '先看看登录页现在怎么写的' }),
+      ev({ t: 'tool_start', scope: 'worker', runId: 'r1', name: 'read', args: { path: 'src/Login.tsx' } }),
+      ev({ t: 'tool_end', scope: 'worker', runId: 'r1', name: 'read', isError: false }),
+      ev({ t: 'assistant_end', scope: 'worker', runId: 'r1', text: '校验放在提交后太晚，把它挪到提交前' }),
+      ev({ t: 'tool_start', scope: 'worker', runId: 'r1', name: 'edit', args: { path: 'src/Login.tsx' } }),
+    ]);
+    const tools = runs.r1.tools;
+    expect(tools.map((t) => t.name)).toEqual(['read', 'edit']);
+    expect(tools[0].intent).toBe('先看看登录页现在怎么写的');
+    expect(tools[1].intent).toBe('校验放在提交后太晚，把它挪到提交前');
+    expect(runs.r1.reports).toEqual(['先看看登录页现在怎么写的', '校验放在提交后太晚，把它挪到提交前']);
+  });
 });

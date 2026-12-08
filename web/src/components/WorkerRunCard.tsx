@@ -26,12 +26,18 @@ function useTick(active: boolean): number {
 /** 预览可能很长且带换行：折叠时压成一行，展开时才按原文显示 */
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
-/** 工具行：图标 + 人话摘要 + 耗时 + 结果预览（默认一行，点击展开全文） */
+/** 工具行：为什么做这一步 + 图标 + 人话摘要 + 耗时 + 结果预览（默认一行，点击展开全文） */
 function ToolLine({ t, now, startedAt }: { t: WorkerTool; now: number; startedAt: number }) {
   const [open, setOpen] = useState(false);
   const dur = toolDuration(t, now, startedAt);
   return (
     <div className="border-b border-line/50 py-1 last:border-0">
+      {t.intent && (
+        <div className="mb-0.5 flex items-start gap-1.5 pl-[18px] text-[11px] leading-snug text-fg-faint">
+          <span className="shrink-0 font-semibold text-brand/80">为什么</span>
+          <span className="min-w-0 whitespace-pre-wrap break-words">{t.intent}</span>
+        </div>
+      )}
       <div className="flex items-center gap-2 text-[12px]">
         <span className={t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}>{t.isError ? '✗' : t.done ? '✓' : '…'}</span>
         <span className="min-w-0 flex-1 truncate text-fg-subtle">{toolSummary(t)}</span>
@@ -72,6 +78,9 @@ export function WorkerRunCard({ d }: { d: RunDetail }) {
   const status = STATUS[run.status] ?? STATUS.done;
   const total = Math.max(0, Math.round(((run.endedAt ?? now) - run.startedAt) / 1000));
   const report = d.reports.length ? d.reports[d.reports.length - 1] : run.summary;
+  // 已经作为某一步「为什么」显示过的说明不再重复；最后一条是汇报，也单列
+  const usedIntents = new Set(d.tools.map((t) => t.intent).filter((x): x is string => !!x));
+  const processNotes = d.reports.slice(0, -1).filter((r) => !usedIntents.has(r.trim()));
   const steps = d.tools.length;
   // 工具步骤会一直往上涨：跑到第 N 步时要看见第 N 步，所以跟着流到底。
   const toolsRef = useFollowBottom<HTMLDivElement>(running && open, [steps]);
@@ -123,6 +132,19 @@ export function WorkerRunCard({ d }: { d: RunDetail }) {
             </div>
           )}
           {d.streaming && <div className="md-pre mb-2 text-[12px] text-fg-subtle">{d.streaming}</div>}
+          {/* 过程说明：打工模型每一步之间说的话，解释它为什么这么做（最后一条是汇报，已单列） */}
+          {!running && processNotes.length > 0 && (
+            <div className="mb-2">
+              <div className="mb-1 text-[11px] text-fg-faint">过程说明</div>
+              <div className="space-y-1 border-l-2 border-line/60 pl-2">
+                {processNotes.map((r, i) => (
+                  <div key={i} className="whitespace-pre-wrap break-words text-[11.5px] text-fg-subtle">
+                    {r.length > 220 ? `${r.slice(0, 220)}…` : r}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {report && (
             <div>
               <div className="mb-1 text-[11px] text-fg-faint">汇报</div>

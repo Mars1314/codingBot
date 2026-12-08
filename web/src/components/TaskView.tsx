@@ -9,7 +9,6 @@ import { Composer } from './Composer';
 import { CopyButton, Markdown } from './Markdown';
 import { PlanList } from './PlanList';
 import { BrowserShot } from './BrowserShot';
-import { SessionBrowserPane } from './SessionBrowserPane';
 import { AuditCard } from './AuditCard';
 import { ContinueBar, RetryBanner } from './RetryBanner';
 import { STATUS_TEXT, StatusDot, money } from './Sidebar';
@@ -608,13 +607,6 @@ export function TaskView() {
           </button>
         )}
       </div>
-
-      <SessionBrowserPane
-        key={task.id}
-        taskId={task.id}
-        actions={browserActions}
-        taskActive={active}
-      />
 
       <div className="px-5 pb-3">
         <div className="mx-auto max-w-[760px]">

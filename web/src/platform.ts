@@ -18,15 +18,31 @@ export interface DesktopApi {
   browserClose(taskId: string): Promise<{ ok: boolean; error?: string }>;
   /** 任务被删：关掉它的浏览器并释放状态 */
   browserDrop(taskId: string): Promise<{ ok: boolean; error?: string }>;
-  /** 把主界面切到某个会话，并让它的浏览器窗口亮出来 */
-  browserShow(taskId: string): Promise<{ ok: boolean; error?: string }>;
+  /** 同步界面布局：当前任务 / 当前标签 / 浏览器内容区（窗口内坐标），主进程据此挂/摘内嵌浏览器视图 */
+  browserScene(scene: {
+    taskId: string | null;
+    tab: string;
+    bounds?: { x: number; y: number; width: number; height: number };
+  }): Promise<{ ok: boolean; error?: string }>;
+  /** 地址栏「打开」：在指定会话里导航（只允许 http/https） */
+  browserNavigate(taskId: string, url: string): Promise<{ ok: boolean; url?: string; title?: string; error?: string }>;
+  /** 工具栏：后退 / 前进 / 刷新 / 停止 */
+  browserControl(taskId: string, action: 'back' | 'forward' | 'reload' | 'stop'): Promise<{ ok: boolean; error?: string }>;
   /** 当前亮着的是哪个会话的浏览器 */
   browserActive(): Promise<{ taskId: string | null }>;
-  /** 主界面切到某个会话：只亮这个会话的浏览器，其它收起（taskId=null 表示全部收起） */
-  browserFocus(taskId: string | null): Promise<{ ok: boolean; taskId: string | null }>;
+  /** 主进程让界面切到某个任务的浏览器标签（模型打开了网页） */
+  onBrowserFocusTask(cb: (taskId: string) => void): () => void;
   /** 浏览器状态变化（加载中 / 标题变了 / 切到了别的会话） */
   onBrowserState(
-    cb: (s: { taskId: string; active: boolean; url: string; title: string; loading: boolean; visible?: boolean }) => void,
+    cb: (s: {
+      taskId: string;
+      active: boolean;
+      url: string;
+      title: string;
+      loading: boolean;
+      canGoBack: boolean;
+      canGoForward: boolean;
+    }) => void,
   ): () => void;
 }
 

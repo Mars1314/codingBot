@@ -10,8 +10,15 @@ export type TimelineItem =
   /** 班头想跑检查，但这个项目没配检查命令 */
   | { kind: 'check_missing'; seq: number; projectPath: string; suggested: string | null }
 | { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
-  /** 会话浏览器的每一步（打开 / 加载完成 / 打不开 / 关闭）：用户看得到它操作浏览器的过程 */
-  | { kind: 'browser_action'; seq: number; action: 'open' | 'loaded' | 'error' | 'closed'; detail: string; url: string; title?: string }
+  /** 会话浏览器的每一步（打开 / 加载完成 / 打不开 / 切换标签 / 关闭）：用户看得到它操作浏览器的过程 */
+  | {
+      kind: 'browser_action';
+      seq: number;
+      action: 'open' | 'loaded' | 'error' | 'navigate' | 'closed';
+      detail: string;
+      url: string;
+      title?: string;
+    }
   | { kind: 'audit'; seq: number; url: string; title?: string; ok: boolean; issues: AuditIssue[]; counts?: AuditCounts; consoleErrors?: number }
   /** 交付审查：不只看做没做，还判该不该这么做、位置对不对 */
   | {
@@ -39,6 +46,8 @@ export interface WorkerTool {
   args: unknown;
   done: boolean;
   isError: boolean;
+  /** 打工模型在这一步之前说的话：为什么要做这一步（把「为什么执行这条命令」讲给用户看） */
+  intent?: string;
   /** 工具耗时（毫秒），来自 tool_end.durationMs */
   durationMs?: number;
   /** 结果摘要，来自 tool_end.preview */
@@ -75,6 +84,8 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
   let openCompaction: Extract<TimelineItem, { kind: 'compaction' }> | null = null;
   const approvals = new Map<string, Extract<TimelineItem, { kind: 'approval' }>>();
   const memories = new Map<string, Extract<TimelineItem, { kind: 'memory' }>>();
+  /** 打工模型最近一条说明；下一条工具开始时就作为它的「目的」贴上去 */
+  const pendingNeed = new Map<string, string>();
 
   const detail = (id: string, fallback?: WorkerRun): RunDetail => {
     if (!runs[id]) {
@@ -159,6 +170,8 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         } else if (e.runId) {
           const d = detail(e.runId);
           if (e.text.trim()) d.reports.push(e.text);
+          // 这段说明很可能是「下一步为什么这么做」，先记下，等下一条工具开始时挂上去
+          if (e.text.trim()) pendingNeed.set(e.runId, e.text.trim());
           d.streaming = '';
         }
         break;
@@ -168,7 +181,10 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
       if (e.name !== 'dispatch_worker' && e.name !== 'run_check' && e.name !== 'inspect_page' && e.name !== 'propose_memory')
         items.push({ kind: 'tool', seq, name: e.name, args: e.args, done: false, isError: false });
         } else if (e.runId) {
-          detail(e.runId).tools.push({ name: e.name, args: e.args, done: false, isError: false, startedAt: ts });
+          const d = detail(e.runId);
+          const need = pendingNeed.get(e.runId);
+          d.tools.push({ name: e.name, args: e.args, done: false, isError: false, startedAt: ts, ...(need ? { intent: need } : {}) });
+          if (need) pendingNeed.delete(e.runId);
         }
         break;
       case 'tool_end':
