@@ -107,6 +107,30 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
     expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: { 'content-type': 'text/plain' }, payload: 'x' })).statusCode).toBeGreaterThanOrEqual(400);
   });
 
+  it('设置：只改部分字段时不会清空自定义 provider（界面保留供应商）', async () => {
+    const cp = {
+      id: 'keep-me',
+      name: '保留的供应商',
+      baseUrl: 'https://example.invalid/v1',
+      api: 'openai-completions',
+      models: [{ id: 'km', name: 'KM', reasoning: false, contextWindow: 128000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }],
+    };
+    expect((await app.inject({ method: 'POST', url: '/api/custom-providers', payload: cp })).statusCode).toBe(201);
+    // 模拟演示脚本：只传班头/工人，不传 customProviders
+    const put = await app.inject({
+      method: 'PUT',
+      url: '/api/settings',
+      payload: { supervisor: ref('anthropic', 'claude-opus-5-5'), worker: ref('deepseek', 'deepseek-flash') },
+    });
+    expect(put.statusCode).toBe(200);
+    const s = json(await app.inject({ method: 'GET', url: '/api/settings' }));
+    expect(s.customProviders.map((p: { id: string }) => p.id)).toContain('keep-me');
+    expect(s.supervisor).toEqual(ref('anthropic', 'claude-opus-5-5'));
+    // 显式传空数组仍然可以清空
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { ...s, customProviders: [] } })).statusCode).toBe(200);
+    expect(json(await app.inject({ method: 'GET', url: '/api/settings' })).customProviders).toEqual([]);
+  });
+
   it('自定义 provider：增、查、模型可见、重名被拒、删除时一并删除密钥', async () => {
     const cp = {
       id: 'my-relay',

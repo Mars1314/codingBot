@@ -8,7 +8,9 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCal
 import { buildApp } from '../src/api/app.js';
 import { Services } from '../src/services.js';
 
-process.env.CODINGBOT_HOME ??= mkdtempSync(path.join(tmpdir(), 'cb-demo-'));
+// 绝不能沿用桌面版传进来的真实 CODINGBOT_HOME：下面 saveSettings 会覆盖用户的真实配置。
+// 演示数据一律写到独立临时目录。
+process.env.CODINGBOT_HOME = mkdtempSync(path.join(tmpdir(), 'cb-demo-'));
 const port = Number(process.env.PORT ?? 3737);
 const svc = await Services.create();
 

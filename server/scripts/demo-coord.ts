@@ -8,7 +8,9 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-work
 import { buildApp } from '../src/api/app.js';
 import { Services } from '../src/services.js';
 
-process.env.CODINGBOT_HOME ??= mkdtempSync(path.join(tmpdir(), 'cb-demo-coord-'));
+// 绝不能沿用桌面版传进来的真实 CODINGBOT_HOME：下面 saveSettings 只写班头/工人，
+// 会把用户配好的 customProviders 整体覆盖成空。演示数据一律写到独立临时目录。
+process.env.CODINGBOT_HOME = mkdtempSync(path.join(tmpdir(), 'cb-demo-coord-'));
 const port = Number(process.env.PORT ?? 3747);
 const svc = await Services.create();
 

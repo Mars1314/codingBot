@@ -66,6 +66,8 @@ export function validateTaskMode(v: unknown): TaskMode {
 export interface ValidateOptions {
   /** 内置 provider 的 id，自定义 provider 不能与之重名 */
   reservedProviderIds?: ReadonlySet<string>;
+  /** 当前生效的设置。保存时省略的字段沿用这里，不会被当成清空。 */
+  current?: Settings;
 }
 
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -188,7 +190,10 @@ export function validateCustomProvider(v: unknown, reserved?: ReadonlySet<string
 /** 校验并补全默认值。未知字段会被丢弃。 */
 export function validateSettings(input: unknown, opts: ValidateOptions = {}): Settings {
   if (!isObject(input)) throw new SettingsError('设置格式不对');
-  const merged = { ...DEFAULT_SETTINGS, ...input } as Record<string, unknown>;
+  // 省略的字段沿用当前设置；只有显式传 null / 空数组才表示清空。
+  // 以前 { ...DEFAULT_SETTINGS, ...input } 会把没传的 customProviders 当成 [],
+  // 任何只改一两个字段的调用都会把用户配好的供应商整体清掉。
+  const merged = { ...DEFAULT_SETTINGS, ...(opts.current ?? {}), ...input } as Record<string, unknown>;
 
   let checkCommand: string | null = null;
   if (merged.checkCommand !== null && merged.checkCommand !== undefined) {
@@ -234,7 +239,7 @@ export class SettingsStore {
   async load(opts: ValidateOptions = {}): Promise<Settings> {
     const raw = await readJson<unknown>(paths.settingsFile(), {});
     try {
-      return validateSettings(raw, opts);
+      return validateSettings(raw, { ...opts, current: undefined });
     } catch (e) {
       if (e instanceof SettingsError) throw new SettingsError(`设置文件 ${paths.settingsFile()} 内容不合法：${e.message}`);
       throw e;
