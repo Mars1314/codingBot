@@ -288,6 +288,8 @@ export type UiEvent =
   | { t: 'context'; usage: ContextUsageInfo }
   | { t: 'memory_proposal'; id: string; text: string }
   | { t: 'memory_resolved'; id: string; accepted: boolean }
+  /** 多任务改同一文件时的协调记录：等待、拦下、要求重读、跨 worktree 重叠提示 */
+  | { t: 'file_coord'; kind: 'wait' | 'acquired' | 'blocked' | 'stale' | 'overlap' | 'busy-read' | 'takeover'; file: string; otherTaskId: string; otherTitle: string; text: string }
   | { t: 'merged'; commit: string; into: string }
   | { t: 'error'; message: string };
 

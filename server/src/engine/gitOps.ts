@@ -62,8 +62,8 @@ export async function headCommit(dir: string): Promise<string | null> {
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
-/** worktree 的根目录（任务的工作目录可能是项目子目录） */
-async function topLevel(dir: string): Promise<string> {
+/** worktree 的根目录（任务的工作目录可能是项目子目录）；git 给的仓库内路径都相对它 */
+export async function worktreeRoot(dir: string): Promise<string> {
   return (await git(dir, ['rev-parse', '--show-toplevel'])).trim();
 }
 
@@ -72,7 +72,7 @@ export async function taskChanges(task: TaskRecord): Promise<ChangesResult> {
   if (task.isolation !== 'worktree') return { available: false, reason: '这个任务直接在原目录里运行，没有隔离，无法单独计算它的改动。', files: [], diff: '', truncated: false };
   const st = await fs.stat(task.workDir).catch(() => null);
   if (!st?.isDirectory()) return { available: false, reason: '任务的 worktree 目录已不存在。', files: [], diff: '', truncated: false };
-  const root = await topLevel(task.workDir);
+  const root = await worktreeRoot(task.workDir);
   const base = task.baseCommit ?? 'HEAD';
 
   const files = new Map<string, ChangedFile>();
@@ -127,7 +127,7 @@ export async function mergeTask(task: TaskRecord): Promise<{ commit: string; int
   if (dirty) throw new GitError(`原项目目录有未提交的改动，请先提交或暂存后再合并：\n${dirty.split('\n').slice(0, 10).join('\n')}`, 409);
 
   // 1) 把 worktree 里的改动提交到任务分支
-  const wt = await topLevel(task.workDir);
+  const wt = await worktreeRoot(task.workDir);
   const ident = await ensureIdentity(wt);
   if ((await git(wt, ['status', '--porcelain'])).trim()) {
     await git(wt, ['add', '-A']);

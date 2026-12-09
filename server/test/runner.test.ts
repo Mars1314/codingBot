@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fauxAssistantMessage, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
@@ -10,7 +11,7 @@ import { paths } from '../src/paths.js';
 import { MemoryStore } from '../src/storage/memoryStore.js';
 import { AttachmentStore } from '../src/storage/attachmentStore.js';
 import { TaskStore } from '../src/storage/taskStore.js';
-import type { ModelRef, StoredEvent } from '../src/types.js';
+import type { ModelRef, StoredEvent, UiEvent } from '../src/types.js';
 import { makeEnv, registerFaux, waitFor } from './engineEnv.js';
 import type { Env } from './engineEnv.js';
 import { sleep } from './helpers.js';
@@ -51,6 +52,20 @@ function scriptHappyPath(sup: Faux, wrk: Faux, file: string, content: string, fi
   ]);
 }
 
+/** 和 scriptHappyPath 一样走完派工 → 检查 → 审查，但工人是用 bash 改文件（绕开 edit / write） */
+function scriptBashPath(sup: Faux, wrk: Faux, file: string, content: string, final: string) {
+  wrk.setResponses([
+    fauxAssistantMessage([fauxToolCall('bash', { command: `echo ${content} > ${file}` })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage(`## 汇报\n- 状态：完成 ${file}`),
+  ]);
+  sup.setResponses([
+    fauxAssistantMessage([dispatchCall(`写 ${file}`, file)], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('run_check', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([reviewCall()], { stopReason: 'toolUse' }),
+    fauxAssistantMessage(final),
+  ]);
+}
+
 describe('TaskRunner / TaskManager（2.6、2.7）', () => {
   let env: Env;
   const dirs: string[] = [];
@@ -58,6 +73,16 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     const d = mkdtempSync(path.join(os.tmpdir(), 'cb-run-'));
     writeFileSync(path.join(d, 'README.md'), '# demo\n');
     dirs.push(d);
+    return d;
+  };
+  const newGitProject = () => {
+    const d = mkdtempSync(path.join(os.tmpdir(), 'cb-run-git-'));
+    dirs.push(d);
+    const g = (...args: string[]) => execFileSync('git', args, { cwd: d, stdio: 'ignore' });
+    g('init', '-q');
+    writeFileSync(path.join(d, 'README.md'), '# demo\n');
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A');
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
     return d;
   };
   const events = (r: TaskRunner, since = 0) => env.store.readEvents(r.task.id, since);
@@ -393,19 +418,95 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     expect(st).toEqual(['queued', 'running', 'idle']);
   }, 60000);
 
-  it('同一个非 git 目录同时只能运行一个任务', async () => {
+  it('同一个非 git 目录可以同时运行两个任务', async () => {
     const shared = newProject();
     const ra = await startSlowTask('慢任务', 'a', shared);
     await waitFor(() => workerStreaming(ra), 20000, 'A 的打工会话开始输出');
-    await registerFaux(env, 'faux-sup-b', 'sb');
-    await registerFaux(env, 'faux-wrk-b', 'wb');
-    await expect(
-      env.manager.create({ prompt: '同目录', projectPath: shared, supervisor: ref('faux-sup-b', 'sb'), worker: ref('faux-wrk-b', 'wb') }),
-    ).rejects.toThrow(/同一目录同时只能运行一个任务/);
-    expect(env.manager.list()).toHaveLength(1);
-    expect(await env.store.list()).toHaveLength(1); // 失败的任务不留痕迹
+    const supB = await registerFaux(env, 'faux-sup-b', 'sb');
+    const wrkB = await registerFaux(env, 'faux-wrk-b', 'wb');
+    scriptHappyPath(supB, wrkB, 'b.txt', 'B', 'B已完成');
+    const rb = await env.manager.create({ prompt: '同目录', projectPath: shared, supervisor: ref('faux-sup-b', 'sb'), worker: ref('faux-wrk-b', 'wb') });
+    await rb.whenIdle();
+    expect(rb.task.status).toBe('idle');
+    expect(readFileSync(path.join(shared, 'b.txt'), 'utf8')).toBe('B');
+    expect(env.manager.list()).toHaveLength(2);
     await ra.abort();
   }, 60000);
+
+  it('git 项目两个任务用 bash 写同一个文件：双方都收到「可能冲突」提示', async () => {
+    const project = newGitProject();
+    const supA = await registerFaux(env, 'faux-sup-a', 'sa');
+    const wrkA = await registerFaux(env, 'faux-wrk-a', 'wa');
+    const supB = await registerFaux(env, 'faux-sup-b', 'sb');
+    const wrkB = await registerFaux(env, 'faux-wrk-b', 'wb');
+    scriptBashPath(supA, wrkA, 'same.txt', 'A', 'A 已完成');
+    scriptBashPath(supB, wrkB, 'same.txt', 'B', 'B 已完成');
+
+    const ra = await env.manager.create({ prompt: '任务A', projectPath: project, supervisor: ref('faux-sup-a', 'sa'), worker: ref('faux-wrk-a', 'wa'), permissionMode: 'full' });
+    const rb = await env.manager.create({ prompt: '任务B', projectPath: project, supervisor: ref('faux-sup-b', 'sb'), worker: ref('faux-wrk-b', 'wb'), permissionMode: 'full' });
+    await Promise.all([ra.whenIdle(), rb.whenIdle()]);
+
+    // 确认真的走了 worktree 隔离：各写各的物理文件，物理上不冲突，只能靠 git 比对发现重叠
+    expect(ra.task.isolation).toBe('worktree');
+    expect(rb.task.isolation).toBe('worktree');
+    expect(ra.task.workDir).not.toBe(rb.task.workDir);
+
+    for (const r of [ra, rb]) {
+      expect(readFileSync(path.join(r.task.workDir, 'same.txt'), 'utf8').trim()).toMatch(/^[AB]$/);
+      const coord = (await events(r))
+        .map((e) => e.event)
+        .filter((e): e is Extract<UiEvent, { t: 'file_coord' }> => e.t === 'file_coord');
+      const overlap = coord.filter((e) => e.kind === 'overlap' && e.file === 'same.txt');
+      expect(overlap).toHaveLength(1);
+      expect(overlap[0].text).toContain('实际改动比对');
+      const other = r === ra ? rb : ra;
+      expect(overlap[0].otherTaskId).toBe(other.task.id);
+      expect(overlap[0].otherTitle).toBe(other.task.title);
+    }
+  }, 120000);
+
+  it('git 仓库子目录当项目时，bash 写同一个文件的重叠仍是 workDir 里的相对路径', async () => {
+    // 项目是仓库里的 pkg/ 子目录：git 报的改动路径相对仓库根（pkg/same.txt），而 workDir 已经是
+    // <worktree>/pkg，所以路径只能换算一次，不然会变成 <worktree>/pkg/pkg/same.txt，和 edit / write
+    // 落到不同的键上，重叠就比对不到了。
+    const repo = newGitProject();
+    const project = path.join(repo, 'pkg');
+    mkdirSync(project);
+    writeFileSync(path.join(project, 'README.md'), '# pkg\n');
+    const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A');
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'pkg');
+
+    const supA = await registerFaux(env, 'faux-sup-a', 'sa');
+    const wrkA = await registerFaux(env, 'faux-wrk-a', 'wa');
+    const supB = await registerFaux(env, 'faux-sup-b', 'sb');
+    const wrkB = await registerFaux(env, 'faux-wrk-b', 'wb');
+    scriptBashPath(supA, wrkA, 'same.txt', 'A', 'A 已完成');
+    scriptBashPath(supB, wrkB, 'same.txt', 'B', 'B 已完成');
+
+    const ra = await env.manager.create({ prompt: '任务A', projectPath: project, supervisor: ref('faux-sup-a', 'sa'), worker: ref('faux-wrk-a', 'wa'), permissionMode: 'full' });
+    const rb = await env.manager.create({ prompt: '任务B', projectPath: project, supervisor: ref('faux-sup-b', 'sb'), worker: ref('faux-wrk-b', 'wb'), permissionMode: 'full' });
+    await Promise.all([ra.whenIdle(), rb.whenIdle()]);
+
+    expect(ra.task.isolation).toBe('worktree');
+    expect(rb.task.isolation).toBe('worktree');
+    expect(path.basename(ra.task.workDir)).toBe('pkg');
+    expect(ra.task.workDir).not.toBe(rb.task.workDir);
+
+    for (const r of [ra, rb]) {
+      expect(readFileSync(path.join(r.task.workDir, 'same.txt'), 'utf8').trim()).toMatch(/^[AB]$/);
+      const coord = (await events(r))
+        .map((e) => e.event)
+        .filter((e): e is Extract<UiEvent, { t: 'file_coord' }> => e.t === 'file_coord');
+      const overlaps = coord.filter((e) => e.kind === 'overlap');
+      expect(overlaps).toHaveLength(1);
+      // 相对路径就是 workDir 里的 same.txt，不能是 pkg/same.txt，也不能是绝对路径
+      expect(overlaps[0].file).toBe('same.txt');
+      expect(overlaps[0].text).toContain('实际改动比对');
+      const other = r === ra ? rb : ra;
+      expect(overlaps[0].otherTaskId).toBe(other.task.id);
+    }
+  }, 120000);
 
   it('模型不可用时创建任务失败，不留下任务；模型可在任务内更换并持久化', async () => {
     await registerFaux(env, 'faux-sup', 's1');

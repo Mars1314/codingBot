@@ -21,7 +21,8 @@ export interface Workspace {
 
 /**
  * isolated（默认）：git 项目建独立 worktree，从最后一次提交开始；
- * inplace：直接在原目录里改，能看到还没提交的改动，但不隔离（同一目录同时只能跑一个任务）。
+ * inplace：直接在原目录里改，能看到还没提交的改动，但不隔离（同一目录可以同时跑多个任务，
+ * 改到同一个文件时由 FileCoordinator 协调）。
  */
 export type WorkspaceChoice = 'isolated' | 'inplace';
 

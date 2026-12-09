@@ -314,6 +314,32 @@ function CompactionNote({ it }: { it: Extract<TimelineItem, { kind: 'compaction'
   return <div className="anim-fade my-2 text-[12px] text-fg-faint">上下文已压缩（{why}）</div>;
 }
 
+const COORD_LABEL: Record<Extract<TimelineItem, { kind: 'coord' }>['coordKind'], string> = {
+  wait: '排队改文件',
+  acquired: '轮到了',
+  blocked: '已拦下',
+  stale: '要求重读',
+  overlap: '可能冲突',
+  'busy-read': '对方在改',
+  takeover: '接手',
+};
+
+/** 多任务改到同一个文件时的协调提示：一行小字，不抢主对话的视觉 */
+function CoordNote({ it }: { it: Extract<TimelineItem, { kind: 'coord' }> }) {
+  const tone = it.coordKind === 'blocked' || it.coordKind === 'stale' ? 'text-warn' : it.coordKind === 'overlap' ? 'text-fg-subtle' : 'text-fg-faint';
+  return (
+    <div className={`anim-fade my-2 flex items-start gap-1.5 text-[12px] ${tone}`} title={it.text}>
+      <span aria-hidden="true" className="shrink-0">
+        ⇆
+      </span>
+      <span className="min-w-0 break-words">
+        <span className="mr-1.5 opacity-80">{COORD_LABEL[it.coordKind]}</span>
+        {it.text}
+      </span>
+    </div>
+  );
+}
+
 function MemoryCard({ it }: { it: Extract<TimelineItem, { kind: 'memory' }> }) {
   const { state, actions } = useApp();
   return (
@@ -474,6 +500,8 @@ export function TaskView() {
                   );
                 case 'compaction':
                   return <CompactionNote key={it.seq} it={it} />;
+                case 'coord':
+                  return <CoordNote key={it.seq} it={it} />;
                 case 'review':
                   return <ReviewCard key={it.seq} it={it} />;
                 case 'memory':

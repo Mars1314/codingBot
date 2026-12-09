@@ -99,6 +99,13 @@ describe('项目笔记：建、读、写、不进 git', () => {
     expect(text.indexOf('加了保存按钮')).toBeGreaterThan(session);
   });
 
+  it('多个任务同时追加纪要不会互相覆盖', async () => {
+    await ensureProjectNotes(project);
+    await Promise.all(Array.from({ length: 10 }, (_, i) => appendNote(project, 'session', `第${i}条`)));
+    const text = readFileSync(notesPath(project), 'utf8');
+    for (let i = 0; i < 10; i++) expect(text).toContain(`第${i}条`);
+  });
+
   it('没有笔记时什么都不注入；太长会截断并说明', async () => {
     expect(notesSection('')).toBe('');
     const long = 'x'.repeat(NOTES_PROMPT_LIMIT + 500);

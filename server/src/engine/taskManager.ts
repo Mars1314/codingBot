@@ -1,12 +1,13 @@
 import { isValidTaskId } from '../paths.js';
 import { projectKey } from '../storage/projectStore.js';
 import type { ModelRef, PermissionMode, TaskMode, TaskRecord } from '../types.js';
-import { DirLocks, TaskRunner } from './taskRunner.js';
+import { TaskRunner } from './taskRunner.js';
 import type { RunnerDeps } from './taskRunner.js';
+import { FileCoordinator } from './fileCoord.js';
 import { removeWorkspace } from './workspace.js';
 import type { WorkspaceChoice } from './workspace.js';
 
-export type ManagerDeps = Omit<RunnerDeps, 'dirLocks'>;
+export type ManagerDeps = Omit<RunnerDeps, 'coord'> & { coord?: FileCoordinator };
 
 /** 管理所有任务。每个任务一个独立的 TaskRunner，彼此不共享可变状态。 */
 export class TaskManager {
@@ -14,7 +15,8 @@ export class TaskManager {
   private readonly deps: RunnerDeps;
 
   constructor(deps: ManagerDeps) {
-    this.deps = { ...deps, dirLocks: new DirLocks() };
+    const coord = deps.coord ?? new FileCoordinator((taskId, ev) => void this.runners.get(taskId)?.notifyCoord(ev));
+    this.deps = { ...deps, coord };
   }
 
   async init(): Promise<void> {
@@ -67,6 +69,7 @@ export class TaskManager {
     await runner.whenIdle();
     runner.dispose();
     this.runners.delete(id);
+    this.deps.coord.forget(id);
     if (removeWorktree) await removeWorkspace(runner.task);
     await this.deps.store.delete(id);
     return true;

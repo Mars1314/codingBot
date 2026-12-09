@@ -88,6 +88,22 @@ describe('buildTimeline', () => {
     expect(both.runs.r1.run.status).toBe('done');
   });
 
+  it('多任务改同一文件的协调记录：相邻重复的只留一条，换了 kind / 文件就单独一条', () => {
+    seq = 0;
+    const { items } = buildTimeline([
+      ev({ t: 'file_coord', kind: 'wait', file: 'src/a.ts', otherTaskId: 't_b', otherTitle: '改登录页', text: '排队第 1 位：改登录页正在改 src/a.ts' }),
+      ev({ t: 'file_coord', kind: 'wait', file: 'src/a.ts', otherTaskId: 't_b', otherTitle: '改登录页', text: '排队第 1 位：改登录页正在改 src/a.ts' }),
+      ev({ t: 'file_coord', kind: 'acquired', file: 'src/a.ts', otherTaskId: 't_b', otherTitle: '改登录页', text: '轮到你了：改 src/a.ts' }),
+      ev({ t: 'file_coord', kind: 'acquired', file: 'src/b.ts', otherTaskId: 't_b', otherTitle: '改登录页', text: '轮到你了：改 src/b.ts' }),
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(['coord', 'coord', 'coord']);
+    expect(items).toMatchObject([
+      { kind: 'coord', coordKind: 'wait', file: 'src/a.ts', otherTitle: '改登录页', text: '排队第 1 位：改登录页正在改 src/a.ts' },
+      { kind: 'coord', coordKind: 'acquired', file: 'src/a.ts' },
+      { kind: 'coord', coordKind: 'acquired', file: 'src/b.ts' },
+    ]);
+  });
+
   it('同样的输入重复构建得到同样的结果（纯函数）', () => {
     seq = 0;
     const events = [ev({ t: 'user', text: 'a' }), ev({ t: 'assistant_delta', scope: 'supervisor', delta: 'b' })];

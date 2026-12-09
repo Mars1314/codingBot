@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import path from 'node:path';
 import { createAgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
 import { paths } from '../paths.js';
 import type { MemoryStore } from '../storage/memoryStore.js';
@@ -8,6 +9,7 @@ import type {
   ApprovalDecision,
   ApprovalInfo,
   AttachmentMeta,
+  ChangesResult,
   ContextUsageInfo,
   ModelRef,
   PermissionMode,
@@ -29,7 +31,7 @@ import { workerBudgetHint } from './promptsWorker.js';
 import { adaptiveThinking, isAdaptiveThinkingError, modelKeyOf, normalizeThinkingPayload } from './thinkingCompat.js';
 import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
-import { mergeTask, taskChanges } from './gitOps.js';
+import { mergeTask, taskChanges, worktreeRoot } from './gitOps.js';
 import { appendNote, ensureProjectNotes, notesSection, readProjectNotes, sessionNote } from '../storage/projectNotes.js';
 import type { ModelService } from './modelService.js';
 import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
@@ -60,29 +62,15 @@ import type { AttachmentStore } from '../storage/attachmentStore.js';
 import { SUPERVISOR_ATTACHMENT_HINT } from './prompts.js';
 import { attachmentPayload, takeAttachments } from './attachmentPayload.js';
 import { createNoteProjectTool, createProposeMemoryTool, createUpdatePlanTool } from './supervisorTools.js';
-
-/** 非 git 目录没有隔离，同一个目录同时只允许一个运行中的任务。 */
-export class DirLocks {
-  private held = new Map<string, string>();
-  tryAcquire(dir: string, taskId: string): boolean {
-    const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
-    const cur = this.held.get(key);
-    if (cur && cur !== taskId) return false;
-    this.held.set(key, taskId);
-    return true;
-  }
-  release(dir: string, taskId: string): void {
-    const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
-    if (this.held.get(key) === taskId) this.held.delete(key);
-  }
-}
+import { resolveToolPath } from './fileCoord.js';
+import type { CoordParticipant, FileCoordinator } from './fileCoord.js';
 
 export interface RunnerDeps {
   store: TaskStore;
   models: ModelService;
   scheduler: Scheduler;
   hub: EventHub;
-  dirLocks: DirLocks;
+  coord: FileCoordinator;
   memory: MemoryStore;
   attachments: AttachmentStore;
   /** 每个项目自己的检查命令存在这里；测试里可以不传，退回全局默认值 */
@@ -411,9 +399,6 @@ export class TaskRunner {
     // HTTP 请求也会一直挂到整轮跑完
     if (this.current) throw new TaskBusyError('这一轮还在跑，等它结束再点继续');
     const t = this.task;
-    if (t.isolation === 'none' && !this.deps.dirLocks.tryAcquire(t.workDir, t.id)) {
-      throw new Error('该目录不是 git 仓库，没有隔离，同一目录同时只能运行一个任务');
-    }
     const where = this.progressSnapshot().orderTitle ?? this.openSteps()[0] ?? '上次的位置';
     this.current = this.run(this.buildResumeBrief(), [], { displayText: `继续（接着做：${where}）` }).finally(() => {
       this.current = null;
@@ -429,9 +414,6 @@ export class TaskRunner {
       const payload = await this.attachmentPayload(attached, text);
       await this.session.steer(payload.text, payload.images);
       return;
-    }
-    if (t.isolation === 'none' && !this.deps.dirLocks.tryAcquire(t.workDir, t.id)) {
-      throw new Error('该目录不是 git 仓库，没有隔离，同一目录同时只能运行一个任务');
     }
     this.current = this.run(text, attached).finally(() => {
       this.current = null;
@@ -593,6 +575,11 @@ export class TaskRunner {
     return r;
   }
 
+  /** 协调器把「别人在改这个文件」之类的记录推到本任务的时间线上 */
+  notifyCoord(ev: UiEvent): void {
+    void this.emit(ev);
+  }
+
   dispose(): void {
     for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', '任务已关闭');
     try {
@@ -723,7 +710,7 @@ export class TaskRunner {
     } finally {
       this.abortCtl = null;
       this.deps.scheduler.release(id);
-      this.deps.dirLocks.release(this.task.workDir, id);
+      this.deps.coord.release(id);
     }
   }
 
@@ -820,6 +807,8 @@ export class TaskRunner {
     this.task.unread = true;
     // 清单不能停在「进行中」：任务结束了就该合上（用户报过做完了清单还在转圈）
     await this.closePlanOnEnd(status === 'idle' ? 'done' : 'stopped');
+    // 收工前按 git 实际改动再比对一次：工单之外顺手改的文件、班头自己用命令行改的文件
+    await this.reportGitChanges();
     // 收工把这一轮写进项目笔记：下一个会话打开项目就知道「之前干了啥」，
     // 不用再从头遍历。这一步由程序做，不指望模型自觉。
     await this.writeSessionNote(status).catch(() => undefined);
@@ -995,7 +984,7 @@ export class TaskRunner {
         t.workDir,
         this.piSettings,
         await this.systemPrompt(basePrompt, SUPERVISOR_MEMORY_HINT),
-        [this.thinkingCompat('supervisor')],
+        [this.fileCoordGate(), this.thinkingCompat('supervisor')],
       ),
       settingsManager: this.piSettings,
       sessionManager,
@@ -1178,6 +1167,72 @@ export class TaskRunner {
     };
   }
 
+  /** 文件协调里的「我」，派工现场和 git 改动比对都用这一套字段（同一个任务就等于同一个人） */
+  private coordMe(): CoordParticipant {
+    return { taskId: this.task.id, title: this.task.title, projectPath: this.task.projectPath, workDir: this.task.workDir };
+  }
+
+  /**
+   * 用 git 查这个 worktree 实际改了哪些文件，和同项目其它任务比对，重叠就给双方推「可能冲突」。
+   * edit / write 走 afterAccess 当场就能发现；bash（sed -i、重定向、脚本生成）没法拦也没法记，
+   * 只能事后按实际改动补上，所以每张工单做完、每轮收工时各扫一次。
+   * 任何失败都吞掉：git 出错不能把任务搞挂。
+   */
+  private async reportGitChanges(ch?: ChangesResult): Promise<void> {
+    if (this.task.isolation !== 'worktree') return;
+    try {
+      const changes = ch ?? (await taskChanges(this.task));
+      if (!changes.available || changes.files.length === 0) return;
+      const root = await worktreeRoot(this.task.workDir);
+      // ch.files[].path 相对仓库根，workDir 可能只是仓库里的一个子目录（项目是仓库子目录时），
+      // 所以先把「相对仓库根」换算成「相对 workDir」再拼成绝对路径交给 coord：它按 workDir
+      // 自己算相对路径，和 edit / write 落到同一个键上。子目录外面的文件换算出来是 '../x'，
+      // 仍是正确的物理路径（logicalKey 会退回物理路径键，不参与比较，见 fileCoord 的说明）。
+      // 两边先取真实路径再算子目录前缀：临时目录在 Windows 上可能是 8.3 短路径、macOS 上是
+      // 符号链接，直接相对化会算成「跑到 workDir 外面」，同一份文件就对不上了。要用 .native
+      // 那一版：JS 版会把传入路径的写法原样带出来（短路径还是短路径），两边写法不一致时
+      // 算出来的前缀是一串 '..'，拼回去就成了别的路径。
+      const prefix = path.relative(realpathSync.native(root), realpathSync.native(this.task.workDir));
+      this.deps.coord.reportChangedFiles(
+        this.coordMe(),
+        changes.files.map((f) => path.join(this.task.workDir, path.relative(prefix, f.path))),
+      );
+    } catch {
+      // 不是 git 仓库、worktree 没了、git 命令失败之类，都不影响任务本身
+    }
+  }
+
+  /**
+   * 文件协调：多个任务改同一项目时，写之前在 FileCoordinator 里登记 / 排队 / 拦下，
+   * 读完之后把「别人也在改这个文件」之类的提示追加给模型。
+   * 必须排在权限审批后面：用户拒绝的修改不必占文件。
+   */
+  private fileCoordGate(): InlineExtensions[number] {
+    const me = () => this.coordMe();
+    return {
+      name: 'codingbot-file-coord',
+      hidden: true,
+      factory: (pi) => {
+        pi.on('tool_call', async (event, ctx) => {
+          if (event.toolName !== 'edit' && event.toolName !== 'write') return undefined;
+          const raw = event.input.path;
+          if (typeof raw !== 'string') return undefined;
+          const abs = resolveToolPath(raw, this.task.workDir);
+          const d = await this.deps.coord.beforeWrite(me(), abs, ctx.signal ?? this.abortCtl?.signal);
+          return d.ok ? undefined : { block: true, reason: d.reason };
+        });
+        pi.on('tool_result', (event) => {
+          if (event.toolName !== 'read' && event.toolName !== 'edit' && event.toolName !== 'write') return undefined;
+          const raw = event.input.path;
+          if (typeof raw !== 'string' || event.isError) return undefined;
+          const abs = resolveToolPath(raw, this.task.workDir);
+          const hint = this.deps.coord.afterAccess(me(), abs, event.toolName === 'read' ? 'read' : 'write');
+          return hint === null ? undefined : { content: [...event.content, { type: 'text' as const, text: '\n' + hint }] };
+        });
+      },
+    };
+  }
+
   /**
    * Claude 新模型的 thinking 格式兼容：思考照发，但换成 adaptive + output_config.effort。
    * 具体原因见 thinkingCompat.ts 顶部注释（上游只认 adaptive / between_tools / 省略）。
@@ -1274,6 +1329,7 @@ export class TaskRunner {
       ] as never,
       resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(`${WORKER_PROMPT}\n\n${QUALITY_BAR}`, WORKER_PERMISSION_HINT), [
         this.permissionGate(runId),
+        this.fileCoordGate(),
         this.thinkingCompat('worker'),
       ]),
       settingsManager: this.piSettings,
@@ -1300,6 +1356,8 @@ export class TaskRunner {
     if (run.status === 'done') {
       try {
         const ch = await taskChanges(this.task);
+        // 复用刚拿到的 ch 比对重叠文件，别再跑一遍 git
+        await this.reportGitChanges(ch);
         if (ch.available && ch.files.length > 0) {
           await this.deps.store.appendChange(this.task.id, {
             ts: Date.now(),

@@ -89,7 +89,7 @@ export function UncommittedDialog({
             <span className="text-fg">隔离开工</span>：在独立的 worktree 里从最后一次提交开始做，工人看不到这些改动，合并回来时可能冲突。
           </p>
           <p>
-            <span className="text-fg">直接在原目录里改</span>：能看到这些改动，但不隔离，工人的修改直接落在你的文件上；同一个目录同时只能跑一个任务。
+            <span className="text-fg">直接在原目录里改</span>：能看到这些改动，但不隔离，工人的修改直接落在你的文件上；同一目录里多个任务改到同一个文件时会自动排队，不会互相覆盖。
           </p>
         </div>
         <div className="flex flex-wrap justify-end gap-2">

@@ -18,7 +18,7 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
   return (
     <button
       type="button"
-      className="rounded px-1.5 py-0.5 text-[11px] text-fg-faint hover:bg-hover hover:text-fg"
+      className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded px-1.5 py-0.5 text-[11px] text-fg-faint hover:bg-hover hover:text-fg"
       onClick={() => {
         void navigator.clipboard?.writeText(text).then(() => {
           setDone(true);

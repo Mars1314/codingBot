@@ -39,6 +39,15 @@ export type TimelineItem =
   | { kind: 'compaction'; seq: number; reason: string; done: boolean; ok?: boolean; error?: string }
   | { kind: 'memory'; seq: number; id: string; text: string; accepted: boolean | null }
   | { kind: 'merged'; seq: number; commit: string; into: string }
+  /** 多任务改同一文件时的协调记录（排队 / 轮到 / 拦下 / 重读 / 重叠 / 对方在改 / 接手） */
+  | {
+      kind: 'coord';
+      seq: number;
+      coordKind: 'wait' | 'acquired' | 'blocked' | 'stale' | 'overlap' | 'busy-read' | 'takeover';
+      file: string;
+      otherTitle: string;
+      text: string;
+    }
   | { kind: 'error'; seq: number; message: string };
 
 export interface WorkerTool {
@@ -268,6 +277,13 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
       case 'merged':
         items.push({ kind: 'merged', seq, commit: e.commit, into: e.into });
         break;
+      case 'file_coord': {
+        // 相邻的同一条协调记录只留一条，避免反复等待把时间线刷屏
+        const prev = items[items.length - 1];
+        if (prev && prev.kind === 'coord' && prev.coordKind === e.kind && prev.file === e.file && prev.otherTitle === e.otherTitle) break;
+        items.push({ kind: 'coord', seq, coordKind: e.kind, file: e.file, otherTitle: e.otherTitle, text: e.text });
+        break;
+      }
       case 'check':
         items.push({ kind: 'check', seq, exitCode: e.exitCode, timedOut: e.timedOut, durationMs: e.durationMs, output: e.output });
         break;

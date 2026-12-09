@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { withLock } from './jsonFile.js';
 
 /**
  * 项目笔记：一个项目一份，存在项目里，所有会话共享。
@@ -116,8 +117,22 @@ export async function readProjectNotes(projectPath: string): Promise<string> {
  * 往某一节里追加一条。
  * 写法：在该节标题后插到下一节标题之前；找不到这一节就补在文件末尾。
  * 这样「会话纪要」永远是按时间顺序往下长，而「决策/坑」也不会把纪要挤散。
+ *
+ * 同一个项目可能有多个任务同时收工：整个读-改-写放进 withLock，
+ * 否则两边各自读到同一份旧内容，后写的会把先写的纪要给盖掉。
  */
 export async function appendNote(projectPath: string, section: NoteSection, text: string): Promise<void> {
+  const key = notesKey(projectPath);
+  await withLock(key, () => appendNoteLocked(projectPath, section, text));
+}
+
+/** 笔记文件的锁 key：同一份文件（Windows 上大小写不敏感）串行 */
+function notesKey(projectPath: string): string {
+  const abs = path.resolve(notesPath(projectPath));
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+async function appendNoteLocked(projectPath: string, section: NoteSection, text: string): Promise<void> {
   await ensureProjectNotes(projectPath);
   const file = notesPath(projectPath);
   const body = text.trim();

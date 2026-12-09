@@ -144,7 +144,7 @@ function toHttp(e: unknown): HttpError {
   if (e instanceof TaskBusyError) return new HttpError(409, e.message);
   if (e instanceof GitError) return new HttpError(e.status, e.message);
   const msg = e instanceof Error ? e.message : String(e);
-  if (msg.includes('同一目录同时只能运行一个任务') || msg.includes('正在排队')) return new HttpError(409, msg);
+  if (msg.includes('正在排队')) return new HttpError(409, msg);
   return bad(msg.slice(0, 500));
 }
 
