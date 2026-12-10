@@ -31,7 +31,23 @@ export interface GuardVerdict {
 
 const MIN = 60_000;
 
-export const DEFAULT_GUARD: GuardPolicy = { stallMs: 8 * MIN, repeatCalls: 4, repeatErrors: 3, compactions: 2 };
+export const DEFAULT_GUARD: GuardPolicy = { stallMs: 6 * MIN, repeatCalls: 4, repeatErrors: 3, compactions: 2 };
+
+/**
+ * 模型静默到该重发的条件。纯函数，方便单测。
+ * 只有「没有工具在跑」（正在等模型）才算静默：长命令跑着不算，否则会把正常工作当卡死。
+ */
+export function shouldKickSilent(o: {
+  openTools: number;
+  idleMs: number;
+  afterMs: number;
+  retries: number;
+  max: number;
+  aborted: boolean;
+  tripped: boolean;
+}): boolean {
+  return !o.aborted && !o.tripped && o.openTools === 0 && o.idleMs >= o.afterMs && o.retries < o.max;
+}
 
 /** 窗口越小越不容忍压缩：小窗口一次压缩就能把一个文件的内容挤出去 */
 export function guardPolicyFor(contextWindow?: number | null): GuardPolicy {
@@ -89,10 +105,22 @@ export class WorkerGuard {
     return this.compactions;
   }
 
-  check(): GuardVerdict | null {
+  /**
+   * 当前还没返回的工具数。卡死只看「工具跑了很久不返回」，模型静默由 dispatchWorker 的
+   * 自动重发处理，不能在这里把整张工单掐掉。
+   */
+  private openTools = 0;
+
+  setOpenTools(n: number): void {
+    this.openTools = Math.max(0, n);
+  }
+
+  check(openTools?: number): GuardVerdict | null {
+    if (openTools !== undefined) this.setOpenTools(openTools);
     const idle = this.now() - this.lastAt;
-    if (idle >= this.policy.stallMs) {
-      return { kind: 'stall', text: `工人已经 ${Math.round(idle / 1000)} 秒没有任何新动作（疑似卡死）` };
+    // 模型本身没动静由 dispatchWorker 的「诊断后自动重发」处理，这里只管工具（例如命令）卡住不返回的情况
+    if (this.openTools > 0 && idle >= this.policy.stallMs) {
+      return { kind: 'stall', text: `工人有工具已经 ${Math.round(idle / 1000)} 秒没有返回（疑似卡死）` };
     }
     const repeat = this.policy.repeatCalls;
     if (this.calls.length >= repeat) {

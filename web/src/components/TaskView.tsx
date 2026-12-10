@@ -18,7 +18,10 @@ import { isUnpriced } from './ModelPicker';
 export const costLabel = (usd: number, unpriced: boolean) => (unpriced ? (usd > 0 ? `${money(usd)}+未定价` : '未定价') : money(usd));
 import { ThinkingBlock, ThinkingIndicator } from './Thinking';
 import { humanSecs } from '../runPhase';
+import { TaskSidePanel } from './TaskSidePanel';
 import { WorkerRunCard } from './WorkerRunCard';
+import { BatchBoard } from './BatchBoard';
+import { useMediaQuery } from '../useMediaQuery';
 
 /**
  * 一条用户消息下面的附件。图片显示缩略图（点开大图，Esc 关闭），其它文件显示卡片（点击下载）。
@@ -196,28 +199,61 @@ function briefArgs(args: unknown): string {
   return s.length > 90 ? `${s.slice(0, 90)}…` : s;
 }
 
-/** 工具调用默认收成一行摘要，可展开看每一步。 */
-function ToolSummary({ tools }: { tools: Array<{ name: string; args: unknown; done: boolean; isError: boolean }> }) {
+/**
+ * 班头连着调的工具收成一组：只有一条时直接一行，多条折成一行人话摘要（读取 3 · 搜索 2），点开展开逐行。
+ * 左边 pl-9 和思考行对齐，整组只占一行高度，不再一步一行把时间线堆满。
+ */
+function ToolGroup({ tools }: { tools: Array<{ name: string; args: unknown; done: boolean; isError: boolean }> }) {
   const [open, setOpen] = useState(false);
+  const running = tools.some((t) => !t.done);
+  const failed = tools.some((t) => t.isError);
+  const mark = failed ? '✗' : running ? '…' : '✓';
+  const markCls = failed ? 'text-err' : running ? 'text-brand' : 'text-ok';
+
+  // 一条工具就这么一项，直接显示，不必折叠
+  if (tools.length === 1) {
+    const t = tools[0];
+    const arg = briefArgs(t.args);
+    return (
+      <div className="my-1 flex min-h-[24px] items-center gap-1.5 pl-9 text-[12px] text-fg-subtle" title={arg || undefined}>
+        <span className={`shrink-0 ${markCls}`}>{mark}</span>
+        <span className="shrink-0">{TOOL_LABEL[t.name] ?? t.name}</span>
+        <span className="min-w-0 truncate font-mono text-[11.5px] text-fg-faint">{arg}</span>
+      </div>
+    );
+  }
+
   const counts = new Map<string, number>();
   for (const t of tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
-  const summary = [...counts.entries()].map(([n, c]) => `${TOOL_LABEL[n] ?? n} ${c} 个`).join('，');
+  const summary = [...counts.entries()].map(([n, c]) => `${TOOL_LABEL[n] ?? n} ${c}`).join(' · ');
+  const lastArg = briefArgs(tools[tools.length - 1].args);
   return (
-    <div className="my-0.5 pl-9 font-mono text-[12px] text-fg-subtle">
-      <button onClick={() => setOpen((v) => !v)} className="flex items-center gap-1 rounded px-1 hover:bg-hover">
-        <span className="text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
-        <span>{summary || '工具调用'}</span>
-        {tools.some((t) => t.isError) && <span className="text-err">· 有失败</span>}
+    <div className="my-1 pl-9 text-[12px] text-fg-subtle">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title={open ? '收起每一步' : '展开每一步'}
+        className="flex min-h-[24px] w-full items-center gap-1.5 rounded px-1 text-left hover:bg-hover"
+      >
+        <span className={`shrink-0 ${markCls}`}>{mark}</span>
+        <span className="max-w-[70%] shrink truncate">{summary}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-faint">{lastArg}</span>
+        <span className="shrink-0 text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
       </button>
       <div className={`collapse ${open ? 'open' : ''}`}>
         <div className="collapse-inner">
-          {tools.map((t, i) => (
-            <div key={i} className="flex items-center gap-2 py-0.5">
-              <span className={t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}>{t.isError ? '✗' : t.done ? '✓' : '…'}</span>
-              <span className="text-fg">{TOOL_LABEL[t.name] ?? t.name}</span>
-              <span className="truncate">{briefArgs(t.args)}</span>
-            </div>
-          ))}
+          {tools.map((t, i) => {
+            const arg = briefArgs(t.args);
+            return (
+              <div key={i} className="flex min-h-[24px] items-center gap-1.5 px-1" title={arg || undefined}>
+                <span className={`shrink-0 ${t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}`}>
+                  {t.isError ? '✗' : t.done ? '✓' : '…'}
+                </span>
+                <span className="shrink-0 text-fg">{TOOL_LABEL[t.name] ?? t.name}</span>
+                <span className="min-w-0 truncate font-mono text-[11.5px] text-fg-faint">{arg}</span>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -226,7 +262,8 @@ function ToolSummary({ tools }: { tools: Array<{ name: string; args: unknown; do
 
 function RunBlock({ d }: { d: RunDetail }) {
   return (
-    <div className="anim-msg">
+    // id 让右侧「工单」列表能滚到这张卡
+    <div id={`run-${d.run.id}`} className="anim-msg">
       {!d.thinkingDone && d.thinking && <ThinkingIndicator label="工人正在思考" />}
       {d.thinkingDone && d.thinking && <ThinkingBlock text={d.thinking} done durationMs={d.thinkingMs} />}
       <WorkerRunCard d={d} />
@@ -382,6 +419,8 @@ export function TaskView() {
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
   const [showChanges, setShowChanges] = useState(false);
+  // ≥1280px 时把清单、工单、花费、工作区收进右侧信息栏；窄屏仍是单列
+  const wide = useMediaQuery('(min-width: 1280px)');
 
   useEffect(() => {
     const el = scroller.current;
@@ -397,28 +436,33 @@ export function TaskView() {
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <div className="drag titlebar-spacer" />
-      <header className="flex items-center gap-3 border-b border-line px-5 py-2.5">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-6">
         <StatusDot status={task.status} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[14px] font-medium">{task.title}</div>
-          <div className="truncate text-[11px] text-fg-faint">
-            {STATUS_TEXT[task.status]} · {task.isolation === 'worktree' ? `独立 worktree（${task.branch}）` : '未隔离，直接使用原目录'} · {task.projectPath}
-          </div>
+        <div className="flex min-w-0 flex-1 items-baseline gap-2" title={task.projectPath}>
+          <span className="min-w-0 truncate text-[14px] font-medium">{task.title}</span>
+          <span className="max-w-[45%] shrink-0 truncate text-[11px] text-fg-faint">
+            {STATUS_TEXT[task.status]} · {task.isolation === 'worktree' ? (task.branch ?? '独立 worktree') : '原目录'}
+          </span>
         </div>
-        <div
-          className="text-right text-[12px] text-fg-subtle"
-          title={anyUnpriced ? '有模型在设置里的单价是 0，它的花费没法估算；到 设置 → 自定义 provider 填上单价' : '按模型返回的用量和模型目录单价估算'}
+        {/* 窄屏没有信息栏，花费就压成一行放头部（明细缩成小灰字跟着，完整说明在 title）；≥1280px 时整块移到信息栏 */}
+        {!wide && (
+          <div
+            className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[12px] text-fg-subtle"
+            title={anyUnpriced ? '有模型在设置里的单价是 0，它的花费没法估算；到 设置 → 自定义 provider 填上单价' : '按模型返回的用量和模型目录单价估算'}
+          >
+            <span>
+              {money(task.cost.supervisor + task.cost.worker)}
+              {anyUnpriced ? '+' : ''}
+            </span>
+            <span className="text-[11px] text-fg-faint">
+              主 {costLabel(task.cost.supervisor, supUnpriced)} · 工 {costLabel(task.cost.worker, wrkUnpriced)}
+            </span>
+          </div>
+        )}
+        <button
+          onClick={() => setShowChanges(true)}
+          className="h-7 shrink-0 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
         >
-          <div>
-            主 {costLabel(task.cost.supervisor, supUnpriced)} · 工 {costLabel(task.cost.worker, wrkUnpriced)}
-          </div>
-          <div className="text-[11px] text-fg-faint">
-            合计 {money(task.cost.supervisor + task.cost.worker)}
-            {anyUnpriced ? '（不含未定价的模型）' : ''}
-          </div>
-        </div>
-        <button onClick={() => setShowChanges(true)} className="rounded-lg border border-line-strong px-2.5 py-1.5 text-[12px] hover:bg-hover">
           改动
         </button>
         {task.isolation === 'worktree' && !task.mergedAt && (
@@ -426,229 +470,250 @@ export function TaskView() {
             onClick={() => {
               if (confirm(`把任务分支合并到原项目的当前分支？\n要求原项目目录没有未提交改动；冲突会自动回滚。`)) void actions.merge();
             }}
-            className="rounded-lg border border-line-strong px-2.5 py-1.5 text-[12px] hover:bg-hover"
+            className="h-7 shrink-0 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
           >
             合并
           </button>
         )}
-        {task.mergedAt && <span className="text-[11px] text-ok">已合并</span>}
-        <button onClick={() => void actions.openInExplorer(task.workDir)} className="rounded-lg px-2 py-1.5 text-[12px] text-fg-subtle hover:bg-hover" title="在资源管理器中打开任务目录">
+        {task.mergedAt && <span className="shrink-0 text-[11px] text-ok">已合并</span>}
+        <button
+          onClick={() => void actions.openInExplorer(task.workDir)}
+          className="h-7 shrink-0 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
+          title="在资源管理器中打开任务目录"
+        >
           打开目录
         </button>
         {active && (
-          <button onClick={() => void actions.abort()} className="rounded-lg border border-line-strong px-3 py-1.5 text-[12px] hover:bg-hover">
+          <button
+            onClick={() => void actions.abort()}
+            className="h-7 shrink-0 rounded-lg border border-err/40 px-2.5 text-[12px] text-err hover:bg-err/10"
+          >
             中止
           </button>
         )}
       </header>
 
-      <div className="relative min-h-0 flex-1">
-        <div
-          ref={scroller}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-            stick.current = near;
-            setAtBottom(near);
-          }}
-          className="h-full overflow-y-auto px-5 py-4"
-        >
-          <div className="mx-auto max-w-[760px]">
-            {items.map((it) => {
-              switch (it.kind) {
-                case 'user':
-                  return (
-                    <div key={it.seq} className="anim-msg my-3 flex flex-col items-end gap-1.5">
-                      <div className="md-pre max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2">{it.text}</div>
-                      {it.attachments && it.attachments.length > 0 && <MessageAttachments attachments={it.attachments} />}
-                    </div>
-                  );
-                case 'sup':
-                  return (
-                    <div key={it.seq} className="anim-msg my-3 flex gap-2">
-                      <span className="mt-0.5 h-5 shrink-0 rounded bg-surface px-1.5 text-[11px] leading-5">主</span>
-                      <div className="min-w-0 flex-1">
-                        <Markdown text={it.text} />
-                        {!it.done && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-subtle align-middle" />}
-                        {it.done && it.text.trim() && (
-                          <div className="mt-0.5 opacity-0 transition-opacity hover:opacity-100">
-                            <CopyButton text={it.text} />
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={scroller}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                stick.current = near;
+                setAtBottom(near);
+              }}
+              className="h-full overflow-y-auto px-6 py-4"
+            >
+              <div className="mx-auto max-w-[920px]">
+                {items.map((it) => {
+                  switch (it.kind) {
+                    case 'user':
+                      return (
+                        <div key={it.seq} className="anim-msg my-2.5 flex flex-col items-end gap-1.5">
+                          <div className="md-pre max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2">{it.text}</div>
+                          {it.attachments && it.attachments.length > 0 && <MessageAttachments attachments={it.attachments} />}
+                        </div>
+                      );
+                    case 'sup':
+                      return (
+                        <div key={it.seq} className="anim-msg my-2.5 flex gap-2">
+                          <span className="mt-0.5 h-5 shrink-0 rounded bg-surface px-1.5 text-[11px] leading-5">主</span>
+                          <div className="min-w-0 flex-1">
+                            <Markdown text={it.text} />
+                            {!it.done && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-subtle align-middle" />}
+                            {it.done && it.text.trim() && (
+                              <div className="mt-0.5 opacity-0 transition-opacity hover:opacity-100">
+                                <CopyButton text={it.text} />
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                case 'thinking':
-                  return <div key={it.seq} className="pl-9"><ThinkingBlock text={it.text} done={it.done} durationMs={it.durationMs} /></div>;
-                case 'tool':
-                  return (
-                    <div key={it.seq} className="my-0.5 pl-9 font-mono text-[12px] text-fg-subtle">
-                      <span className={it.isError ? 'text-err' : it.done ? 'text-ok' : 'text-brand'}>{it.isError ? '✗' : it.done ? '✓' : '…'}</span> {TOOL_LABEL[it.name] ?? it.name} {briefArgs(it.args)}
-                    </div>
-                  );
-                case 'run':
-                  return runs[it.runId] ? <RunBlock key={it.seq} d={runs[it.runId]} /> : null;
-                case 'approval':
-                  return (
-                    <ApprovalCard
-                      key={it.seq}
-                      approval={it.approval}
-                      decision={it.decision}
-                      feedback={it.feedback}
-                      onResolve={(decision, feedback) => void actions.resolveApproval(task.id, it.approval.id, decision, feedback)}
-                    />
-                  );
-                case 'compaction':
-                  return <CompactionNote key={it.seq} it={it} />;
-                case 'coord':
-                  return <CoordNote key={it.seq} it={it} />;
-                case 'review':
-                  return <ReviewCard key={it.seq} it={it} />;
-                case 'memory':
-                  return <MemoryCard key={it.seq} it={it} />;
-                case 'merged':
-                  return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">已合并到 {it.into}（{it.commit.slice(0, 7)}）</div>;
-                case 'check':
-                  return <CheckCard key={it.seq} it={it} />;
-                case 'check_missing':
-                  return <CheckMissingCard key={it.seq} it={it} />;
-                case 'audit':
-                  return (
-                    <div key={it.seq} className="pl-9">
-                      <AuditCard
-                        url={it.url}
-                        {...(it.title ? { title: it.title } : {})}
-                        ok={it.ok}
-                        issues={it.issues}
-                        {...(it.counts ? { counts: it.counts } : {})}
-                        {...(it.consoleErrors ? { consoleErrors: it.consoleErrors } : {})}
-                      />
-                    </div>
-                  );
-                case 'browser_shot':
-                  return (
-                    <BrowserShot
-                      key={it.seq}
-                      taskId={task.id}
-                      url={it.url}
-                      title={it.title}
-                      attachment={it.attachment}
-                      {...(it.text ? { text: it.text } : {})}
-                    />
-                  );
-                case 'error':
-                  return (
-                    <div key={it.seq} className="anim-pop my-3 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[13px] text-err">
-                      {it.message}
-                    </div>
-                  );
-                case 'failover': {
-                  const short = (s: string) => (s.length > 26 ? `${s.slice(0, 26)}…` : s);
-                  return (
-                    <div
-                      key={it.seq}
-                      className="anim-pop my-2 flex items-start gap-2 rounded-xl border border-warn/30 bg-warn/[0.07] px-3 py-2"
-                    >
-                      <span className="mt-[1px] text-[13px] text-warn" aria-hidden>
-                        ⇄
-                      </span>
-                      <div className="min-w-0 text-[12.5px]">
-                        <div className="text-fg">
-                          {it.ok ? '已自动换模型接力完成' : '这个模型调不通，正在换另一个模型顶上'}
-                          <span className="ml-1.5 font-mono text-[11.5px] text-fg-faint">
-                            {short(it.from)} → {short(it.to)}
+                        </div>
+                      );
+                    case 'thinking':
+                      return <div key={it.seq} className="pl-9"><ThinkingBlock text={it.text} done={it.done} durationMs={it.durationMs} /></div>;
+                    case 'tools':
+                      return <ToolGroup key={it.seq} tools={it.tools} />;
+                    case 'run':
+                      return runs[it.runId] ? <RunBlock key={it.seq} d={runs[it.runId]} /> : null;
+                    case 'batch':
+                      return (
+                        <BatchBoard
+                          key={it.seq}
+                          batchId={it.batchId}
+                          title={it.title}
+                          runIds={it.runIds}
+                          runs={runs}
+                          done={it.done}
+                          taskActive={active}
+                        />
+                      );
+                    case 'approval':
+                      return (
+                        <ApprovalCard
+                          key={it.seq}
+                          approval={it.approval}
+                          decision={it.decision}
+                          feedback={it.feedback}
+                          onResolve={(decision, feedback) => void actions.resolveApproval(task.id, it.approval.id, decision, feedback)}
+                        />
+                      );
+                    case 'compaction':
+                      return <CompactionNote key={it.seq} it={it} />;
+                    case 'coord':
+                      return <CoordNote key={it.seq} it={it} />;
+                    case 'review':
+                      return <ReviewCard key={it.seq} it={it} />;
+                    case 'memory':
+                      return <MemoryCard key={it.seq} it={it} />;
+                    case 'merged':
+                      return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">已合并到 {it.into}（{it.commit.slice(0, 7)}）</div>;
+                    case 'check':
+                      return <CheckCard key={it.seq} it={it} />;
+                    case 'check_missing':
+                      return <CheckMissingCard key={it.seq} it={it} />;
+                    case 'audit':
+                      return (
+                        <div key={it.seq} className="pl-9">
+                          <AuditCard
+                            url={it.url}
+                            {...(it.title ? { title: it.title } : {})}
+                            ok={it.ok}
+                            issues={it.issues}
+                            {...(it.counts ? { counts: it.counts } : {})}
+                            {...(it.consoleErrors ? { consoleErrors: it.consoleErrors } : {})}
+                          />
+                        </div>
+                      );
+                    case 'browser_shot':
+                      return (
+                        <BrowserShot
+                          key={it.seq}
+                          taskId={task.id}
+                          url={it.url}
+                          title={it.title}
+                          attachment={it.attachment}
+                          {...(it.text ? { text: it.text } : {})}
+                        />
+                      );
+                    case 'error':
+                      return (
+                        <div key={it.seq} className="anim-pop my-3 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[13px] text-err">
+                          {it.message}
+                        </div>
+                      );
+                    case 'failover': {
+                      const short = (s: string) => (s.length > 26 ? `${s.slice(0, 26)}…` : s);
+                      return (
+                        <div
+                          key={it.seq}
+                          className="anim-pop my-2 flex items-start gap-2 rounded-xl border border-warn/30 bg-warn/[0.07] px-3 py-2"
+                        >
+                          <span className="mt-[1px] text-[13px] text-warn" aria-hidden>
+                            ⇄
                           </span>
-                        </div>
-                        {it.reason && (
-                          <div className="mt-0.5 truncate text-[11.5px] text-fg-faint" title={it.reason}>
-                            {it.reason}
+                          <div className="min-w-0 text-[12.5px]">
+                            <div className="text-fg">
+                              {it.ok ? '已自动换模型接力完成' : '这个模型调不通，正在换另一个模型顶上'}
+                              <span className="ml-1.5 font-mono text-[11.5px] text-fg-faint">
+                                {short(it.from)} → {short(it.to)}
+                              </span>
+                            </div>
+                            {it.reason && (
+                              <div className="mt-0.5 truncate text-[11.5px] text-fg-faint" title={it.reason}>
+                                {it.reason}
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                }
-                case 'diagnosis':
-                  return (
-                    <div key={it.seq} className="anim-pop my-3 overflow-hidden rounded-2xl border border-err/35 bg-err/[0.06]">
-                      <div className="flex items-start gap-2.5 px-3.5 py-3">
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-err/15 text-[12px] font-semibold text-err">
-                          !
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13.5px] font-medium text-fg">{it.title}</div>
-                          {it.detail && (
-                            <div className="mt-1 break-words font-mono text-[11.5px] leading-relaxed text-fg-faint">{it.detail}</div>
-                          )}
                         </div>
-                      </div>
-                      {(it.actions.length > 0 || it.advice.length > 0) && (
-                        <div className="space-y-2.5 border-t border-line bg-black/10 px-3.5 py-2.5 text-[12.5px]">
-                          {it.actions.length > 0 && (
-                            <div>
-                              <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">已经自动做的</div>
-                              <ul className="space-y-1 text-fg-subtle">
-                                {it.actions.map((a, i) => (
-                                  <li key={i} className="flex gap-1.5">
-                                    <span className="text-fg-faint">·</span>
-                                    <span className="min-w-0">{a}</span>
-                                  </li>
-                                ))}
-                              </ul>
+                      );
+                    }
+                    case 'diagnosis':
+                      return (
+                        <div key={it.seq} className="anim-pop my-3 overflow-hidden rounded-2xl border border-err/35 bg-err/[0.06]">
+                          <div className="flex items-start gap-2.5 px-3.5 py-3">
+                            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-err/15 text-[12px] font-semibold text-err">
+                              !
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[13.5px] font-medium text-fg">{it.title}</div>
+                              {it.detail && (
+                                <div className="mt-1 break-words font-mono text-[11.5px] leading-relaxed text-fg-faint">{it.detail}</div>
+                              )}
+                            </div>
+                          </div>
+                          {(it.actions.length > 0 || it.advice.length > 0) && (
+                            <div className="space-y-2.5 border-t border-line bg-black/10 px-3.5 py-2.5 text-[12.5px]">
+                              {it.actions.length > 0 && (
+                                <div>
+                                  <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">已经自动做的</div>
+                                  <ul className="space-y-1 text-fg-subtle">
+                                    {it.actions.map((a, i) => (
+                                      <li key={i} className="flex gap-1.5">
+                                        <span className="text-fg-faint">·</span>
+                                        <span className="min-w-0">{a}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {it.advice.length > 0 && (
+                                <div>
+                                  <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">你可以这样做</div>
+                                  <ul className="space-y-1 text-fg-subtle">
+                                    {it.advice.map((a, i) => (
+                                      <li key={i} className="flex gap-1.5">
+                                        <span className="text-brand">→</span>
+                                        <span className="min-w-0">{a}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
                             </div>
                           )}
-                          {it.advice.length > 0 && (
-                            <div>
-                              <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">你可以这样做</div>
-                              <ul className="space-y-1 text-fg-subtle">
-                                {it.advice.map((a, i) => (
-                                  <li key={i} className="flex gap-1.5">
-                                    <span className="text-brand">→</span>
-                                    <span className="min-w-0">{a}</span>
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
                         </div>
-                      )}
-                    </div>
-                  );
-              }
-            })}
-            {task.status === 'queued' && <div className="my-3 text-[12px] text-warn">已达到并发上限，排队等待中…</div>}
-            {task.status === 'waiting' && <div className="my-3 text-[12px] text-warn">等待你批准某个操作…</div>}
-            {task.status === 'running' && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label="班头正在思考" /></div>}
+                      );
+                  }
+                })}
+                {task.status === 'queued' && <div className="my-3 text-[12px] text-warn">已达到并发上限，排队等待中…</div>}
+                {task.status === 'waiting' && <div className="my-3 text-[12px] text-warn">等待你批准某个操作…</div>}
+                {task.status === 'running' && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label="班头正在思考" /></div>}
+              </div>
+            </div>
+            {!atBottom && (
+              <button
+                onClick={() => {
+                  stick.current = true;
+                  setAtBottom(true);
+                  const el = scroller.current;
+                  if (el) el.scrollTop = el.scrollHeight;
+                }}
+                className="anim-fade absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-line-strong bg-card px-3 py-1 text-[12px] shadow-lg hover:bg-hover"
+              >
+                ↓ 回到最新
+              </button>
+            )}
+          </div>
+
+          <div className="shrink-0 px-6 pb-3">
+            <div className="mx-auto max-w-[920px]">
+              {retry && <RetryBanner retry={retry} onContinue={() => void actions.resume()} />}
+              {!retry && (task.status === 'error' || task.status === 'aborted') && (
+                <ContinueBar
+                  reason={task.status}
+                  where={task.progress?.orderTitle ?? null}
+                  onContinue={() => void actions.resume()}
+                />
+              )}
+              {/* 清单只在一边渲染：宽屏在右侧信息栏里，否则在输入框上方 */}
+              {!wide && plan && plan.length > 0 && <PlanList items={plan} taskActive={active} />}
+              <Composer mode="task" />
+            </div>
           </div>
         </div>
-        {!atBottom && (
-          <button
-            onClick={() => {
-              stick.current = true;
-              setAtBottom(true);
-              const el = scroller.current;
-              if (el) el.scrollTop = el.scrollHeight;
-            }}
-            className="anim-fade absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-line-strong bg-card px-3 py-1 text-[12px] shadow-lg hover:bg-hover"
-          >
-            ↓ 回到最新
-          </button>
-        )}
-      </div>
-
-      <div className="px-5 pb-3">
-        <div className="mx-auto max-w-[760px]">
-          {retry && <RetryBanner retry={retry} onContinue={() => void actions.resume()} />}
-          {!retry && (task.status === 'error' || task.status === 'aborted') && (
-            <ContinueBar
-              reason={task.status}
-              where={task.progress?.orderTitle ?? null}
-              onContinue={() => void actions.resume()}
-            />
-          )}
-          {plan && plan.length > 0 && <PlanList items={plan} taskActive={active} />}
-          <Composer mode="task" />
-        </div>
+        {wide && <TaskSidePanel task={task} plan={plan} runs={runs} active={active} onOpenChanges={() => setShowChanges(true)} />}
       </div>
       {showChanges && <ChangesPanel taskId={task.id} onClose={() => setShowChanges(false)} />}
       {ctx && <span className="hidden">{ctx.contextWindow}</span>}

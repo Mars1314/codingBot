@@ -98,7 +98,9 @@ function Row({ t, active, onOpen }: { t: TaskRecord; active: boolean; onOpen: ()
               className="min-w-0 flex-1 rounded border border-brand bg-app px-1 text-[13px]"
             />
           ) : (
-            <span className="min-w-0 flex-1 truncate text-[13px]">{t.title}</span>
+            <span className="min-w-0 flex-1 truncate text-[13px]" title={t.title}>
+              {t.title}
+            </span>
           )}
           {t.unread && !renaming && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" title="有未读更新" />}
           {!renaming && <span className="shrink-0 text-[11px] text-fg-faint">{ago(t.updatedAt)}</span>}
@@ -109,7 +111,7 @@ function Row({ t, active, onOpen }: { t: TaskRecord; active: boolean; onOpen: ()
             setMenu((v) => !v);
           }}
           title="任务操作"
-          className="mr-1 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-fg-subtle hover:bg-hover group-hover:flex"
+          className="mr-1 hidden min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded text-fg-subtle hover:bg-hover group-hover:flex"
         >
           ⋯
         </button>
@@ -195,7 +197,10 @@ function Group({ title, tasks, defaultShow }: { title: string; tasks: TaskRecord
         <Row key={t.id} t={t} active={state.currentId === t.id} onOpen={() => void actions.select(t.id)} />
       ))}
       {tasks.length > defaultShow && (
-        <button className="px-2.5 py-1 text-[11px] text-fg-subtle hover:text-fg" onClick={() => setMore((v) => !v)}>
+        <button
+          className="inline-flex min-h-[24px] items-center px-2.5 py-1 text-[11px] text-fg-subtle hover:text-fg"
+          onClick={() => setMore((v) => !v)}
+        >
           {more ? '收起' : `显示更多（${tasks.length - defaultShow}）`}
         </button>
       )}
@@ -225,8 +230,7 @@ export function Sidebar() {
 
   return (
     <aside className="flex h-full w-[268px] shrink-0 flex-col bg-sidebar">
-      <div className="drag titlebar-spacer" />
-      <div className="px-3 pb-2">
+      <div className="px-3 pb-2 pt-3">
         <div className="mb-2 flex items-center gap-2 px-1.5 text-[15px] font-semibold">
           <img src="/icon.png" alt="" className="h-6 w-6 shrink-0 rounded-[6px]" />
           码班

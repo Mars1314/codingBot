@@ -116,7 +116,7 @@ describe('时间线里的质量审查', () => {
         issues: [{ kind: 'blank', detail: '页面几乎是空白' }],
       }),
     ]);
-    expect(items.filter((i) => i.kind === 'tool')).toHaveLength(0);
+    expect(items.filter((i) => i.kind === 'tools')).toHaveLength(0);
     const audit = items.find((i) => i.kind === 'audit');
     expect(audit).toBeTruthy();
     if (audit && audit.kind === 'audit') {

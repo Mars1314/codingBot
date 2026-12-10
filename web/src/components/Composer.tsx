@@ -507,7 +507,9 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
         modelAcceptsImages={modelAcceptsImages}
       />
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pb-2 pt-1">
-        <div className="flex min-w-0 flex-1 items-center gap-1">
+        {/* 左侧这组控件不能比内容还窄：min-w-max 让它至少放得下自己。窄到放不下时（如 1280 宽且有右侧信息栏），
+            工具栏换行成两排，而不是压到右边那组按钮上叠成一团 */}
+        <div className="flex min-w-max flex-1 items-center gap-1">
           <input
             ref={fileInput}
             type="file"

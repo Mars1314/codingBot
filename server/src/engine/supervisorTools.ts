@@ -1,6 +1,11 @@
 /**
  * 班头的三个自带小工具：提议记忆、记项目笔记、更新任务清单。
  * 从 TaskRunner 里拆出来：它们只依赖传进来的回调，不碰会话和调度，单独看、单独测都容易。
+ *
+ * 这三个都声明 executionMode: 'parallel'：它们只改内存 / 追加文件，瞬时完成；而 pi 的规则是
+ * 同一批工具调用里只要有一个声明了 sequential，整批都串行（agent-loop 的 hasSequentialToolCall）。
+ * 班头常在同一条回复里既 update_plan 又派工，留 sequential 会把 dispatch_worker 一起拖成串行。
+ * 检查类工具（run_check / inspect_page / browser）仍保持 sequential：检查应该在工单之后跑。
  */
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
@@ -20,7 +25,7 @@ export function createProposeMemoryTool(ctx: { propose: (text: string) => Promis
     label: '提议记忆',
     description: '提议把一条长期的项目约定或用户偏好记下来。用户确认后，以后的任务才会带上它。一次只提一条，用一句话写清楚。',
     parameters: Type.Object({ text: Type.String({ description: '要记住的内容，一句话' }) }),
-    executionMode: 'sequential',
+    executionMode: 'parallel',
     execute: async (_id, params) => {
       const text = params.text.replace(/\s+/g, ' ').trim().slice(0, 300);
       if (!text) return fail('内容为空，没有提交');
@@ -47,7 +52,7 @@ export function createNoteProjectTool(ctx: { projectPath: () => string }) {
       }),
       text: Type.String({ description: '具体内容，一到三句。写事实和做法，不要写感想。' }),
     }),
-    executionMode: 'sequential',
+    executionMode: 'parallel',
     execute: async (_id, params) => {
       const text = String(params.text ?? '').trim().slice(0, 1200);
       if (text.length < 5) return fail('内容太短，没记。');
@@ -100,7 +105,7 @@ export function createUpdatePlanTool(ctx: { onPlan: (items: PlanItem[]) => Promi
         }),
       ),
     }),
-    executionMode: 'sequential',
+    executionMode: 'parallel',
     execute: async (_id, params) => {
       const r = normalizePlan(params.items);
       if ('error' in r) return fail(r.error);

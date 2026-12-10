@@ -4,11 +4,11 @@ import { Type } from 'typebox';
 import type { UiEvent, WorkerRun } from '../types.js';
 import { assistantText, lastAssistantError, progressMark, toolPreview } from './pi.js';
 import type { PiSession } from './pi.js';
-import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery } from './resilience.js';
+import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery, sleepAbortable } from './resilience.js';
 import type { RecoveryPolicy } from './resilience.js';
 import { qualityBars } from './prompts.js';
 import { guardAdvice } from './promptsWorker.js';
-import { WorkerGuard, guardPolicyFor } from './workerGuard.js';
+import { WorkerGuard, guardPolicyFor, shouldKickSilent } from './workerGuard.js';
 import type { GuardPolicy, GuardVerdict } from './workerGuard.js';
 
 export interface DispatchCtx {
@@ -24,8 +24,19 @@ export interface DispatchCtx {
   addWorkerCost: (usd: number) => void;
   /** 打工会话创建后、结束后分别调用，用于让 TaskRunner 在中止时直接停掉它 */
   onWorkerSession?: (s: PiSession | null) => void;
+  /** 这张工单的工人结束了，指名告诉 TaskRunner：并行时它要按会话对象移除，光靠 null 分不清是谁 */
+  onWorkerSessionEnd?: (s: PiSession) => void;
+  /** 同一个任务里最多几张工单同时跑，超出的排队（默认 4） */
+  maxParallel?: number;
   /** 断线自愈参数。测试里设成很小的值，避免真等 */
   recovery?: { policy?: Partial<RecoveryPolicy>; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number };
+  /** 模型静默多久自动重发（同一个会话里重发，不算新工单）。测试里设成几百毫秒 */
+  silentRetry?: { afterMs?: number; max?: number; netPollMs?: number; netCapMs?: number };
+  /**
+   * 自动重发前先诊断模型服务通不通。
+   * reachable=false 时先等网络恢复（不算失败次数）；true 才把请求重发一次。
+   */
+  probe?: () => Promise<{ reachable: boolean; reason: string }>;
   /** 工人的工作目录：用来在派工结束后取真实 diff，供班头按事实验收 */
   workDir?: () => string;
   /** 工作区现状（上次中断留下的改动）：派工时带给工人，避免它把已做的重做一遍 */
@@ -33,6 +44,93 @@ export interface DispatchCtx {
 }
 
 const MAX_SUMMARY = 4000;
+/** 同一个任务里默认最多几张工单同时跑 */
+const DEFAULT_MAX_PARALLEL = 4;
+
+/** 连续失败达到上限：不是工单写坏了，停止重发，交给上层收尾 */
+class ConsecutiveFails extends Error {
+  constructor(public readonly count: number) {
+    super(`打工模型连续 ${count} 次请求都没有成功`);
+    this.name = 'ConsecutiveFails';
+  }
+}
+
+/** 并发名额池。dispatch_worker 和 dispatch_batch 共用同一个，才能一起排在同一个上限里 */
+export type SlotPool = {
+  max: number;
+  /** 拿到名额返回 true；排队期间被中止返回 false */
+  acquire(signal?: AbortSignal, onQueued?: () => void): Promise<boolean>;
+  /** 这张工单结束，把名额让给排队的第一张 */
+  release(): void;
+};
+
+/**
+ * 并发名额计数信号量：同一个 makeDispatchWorker 实例内共享。
+ * 一条回复里可能同时派好几张工单，这里限制同时在跑的张数，超出的排队等名额。
+ * 排队期间 signal 被中止的话立刻退出（返回 false），不会等前面跑完才响应中止。
+ */
+export function createSlotPool(max: number = DEFAULT_MAX_PARALLEL): SlotPool {
+  let active = 0;
+  const queue: Array<{ grant: (ok: boolean) => void; onAbort: () => void }> = [];
+  return {
+    max,
+    acquire(signal?: AbortSignal, onQueued?: () => void): Promise<boolean> {
+      if (signal?.aborted) return Promise.resolve(false);
+      if (active < max) {
+        active++;
+        return Promise.resolve(true);
+      }
+      onQueued?.();
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const entry = {
+          grant: (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', entry.onAbort);
+            if (ok) active++;
+            resolve(ok);
+          },
+          onAbort: () => {
+            const i = queue.indexOf(entry);
+            if (i >= 0) queue.splice(i, 1);
+            entry.grant(false);
+          },
+        };
+        queue.push(entry);
+        signal?.addEventListener('abort', entry.onAbort, { once: true });
+      });
+    },
+    release(): void {
+      if (active > 0) active--;
+      queue.shift()?.grant(true);
+    },
+  };
+}
+
+/** 一张工单的参数结构：dispatch_worker 和 dispatch_batch 的 orders 共用同一份 */
+const ORDER_PARAMS = Type.Object({
+  title: Type.String({ description: '工单标题' }),
+  instructions: Type.String({ description: '具体要做什么' }),
+  files: Type.Array(Type.String(), { description: '允许修改的文件或目录' }),
+  acceptance: Type.String({
+    description: '验收标准：必须是可执行的命令或可观察的结果（例如"npm test 全绿"、"inspect_page issues=0"）。禁止写"功能正常"这类空话。',
+  }),
+  plan: Type.Array(Type.String(), {
+    description:
+      '施工方案：按顺序的步骤，每步写清「动哪个文件、把什么改成什么」。至少 2 步，每步至少 10 字；程序会校验，太含糊直接打回。',
+  }),
+  evidence: Type.String({
+    description:
+      '现场情报：你已读到的现状（文件路径 + 行号 + 关键代码片段、用户原话要点）。工人看不到你和用户的对话，不写就只能猜，猜完必返工。',
+  }),
+  quality: Type.Optional(
+    Type.String({
+      description:
+        '这张工单的质量要求（有界面时必填）：具体到什么样算好，例如"卡片间距统一 12px、底部工具栏不换行、1280 窄屏无横向滚动"。程序还会自动附上通用质量底线。',
+    }),
+  ),
+});
 
 export function buildWorkOrder(p: { title: string; instructions: string; files: string[]; acceptance: string; quality?: string }): string {
   const files = p.files.length > 0 ? p.files.map((f) => `- ${f}`).join('\n') : '（未限定，请只改与工单直接相关的文件）';
@@ -45,252 +143,604 @@ function newRunId(): string {
   return `r_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function makeDispatchWorker(ctx: DispatchCtx) {
+/**
+ * 执行一张工单：派工、看门狗、断线续做、命令记录全在这里。
+ * dispatch_worker 和 dispatch_batch 都走这一条路，行为完全一致。
+ *
+ * batch：这批工单的批次信息，写进 run 供界面并排分组。
+ * opts.runId：批次要提前把 runId 告诉界面，所以支持外部指定。
+ * opts.skipDiff：同一批次的多张工单共用一个工作目录，各自取 diff 会混进别人的改动，
+ *   所以批内跳过，整批跑完再取一次合并 diff。
+ */
+async function runOrder(
+  ctx: DispatchCtx,
+  slots: SlotPool,
+  params: WorkOrderInput,
+  signal: AbortSignal | undefined,
+  batch?: { id: string; index: number },
+  opts?: { runId?: string; skipDiff?: boolean },
+): Promise<{ ok: boolean; text: string; run: WorkerRun; commands: RecordedCommand[] }> {
+  const run: WorkerRun = {
+    id: opts?.runId ?? newRunId(),
+    title: params.title,
+    status: 'running',
+    sessionFile: null,
+    cost: 0,
+    startedAt: Date.now(),
+    endedAt: null,
+    summary: null,
+    ...(batch ? { batchId: batch.id, batchIndex: batch.index } : {}),
+  };
+  // 工人实际跑过的命令和退出码，由程序记录：班头验收看这个，而不是听工人说「测试都过了」
+  const commands: RecordedCommand[] = [];
+  const fail = (text: string) => ({ ok: false, text, run, commands });
+  const publish = () => ctx.onRunUpdate({ ...run });
+  publish();
+
+  // 同时在跑的工单有上限：拿不到名额就排队等（状态仍是 running，只是还没开工），
+  // 排队时先给用户一句话，免得界面上看起来「派了却不跑」
+  const gotSlot = await slots.acquire(signal, () =>
+    ctx.onEvent({
+      t: 'assistant_delta',
+      scope: 'worker',
+      runId: run.id,
+      delta: `\n\n⏳ 同时在跑的工单已达上限 ${slots.max} 张，这张排队等待。\n`,
+    }),
+  );
+  if (!gotSlot) {
+    // 还在排队就被中止了：不进工，直接按中止收尾（没有占名额，所以不 release）
+    run.status = 'aborted';
+    run.summary = '已中止';
+    run.endedAt = Date.now();
+    publish();
+    return fail('工单被用户中止');
+  }
+
+  let worker: PiSession | null = null;
+  let unsubscribe: () => void = () => undefined;
+  let guardTimer: ReturnType<typeof setInterval> | null = null;
+  // 看门狗判定的结果：中断是异步发生的，成功/抛错两条路都得认它
+  const guardState: { verdict: GuardVerdict | null } = { verdict: null };
+  // 中止到达时会话可能还没真正开跑（那时 abort() 对空转会话是空操作），所以除了立刻掐，
+  // 还留一个标记：等工人一动起来，第一件事就是再掐一次
+  let abortRequested = false;
+  let abortPushed = false;
+  const pushAbort = () => {
+    if (!abortRequested || abortPushed || !worker) return;
+    abortPushed = true;
+    void worker.abort();
+  };
+  const onAbort = () => {
+    abortRequested = true;
+    pushAbort();
+  };
+  try {
+    worker = await ctx.createWorkerSession(params.title, run.id);
+    run.sessionFile = worker.sessionFile ?? null;
+    publish();
+    ctx.onWorkerSession?.(worker);
+    // 看门狗：卡死 / 死循环 / 工单太大（上下文被压缩）三种情况要主动掐断，
+    // 别让它一直烧钱或者带着已经失真的记忆继续干。
+    const guard = new WorkerGuard(
+      ctx.guard?.policy ?? guardPolicyFor(ctx.guard?.contextWindow),
+      ctx.guard?.now ?? Date.now,
+      ctx.guard?.contextWindow ?? null,
+    );
+    // 巡检间隔：默认 5 秒；测试用环境变量压到毫秒级，免得白等
+    const tickMs = ctx.guard?.tickMs ?? (Number(process.env.CODINGBOT_GUARD_TICK_MS) || 5000);
+    // 模型静默重发：请求挂住既没输出也没报错时，等 afterMs 就掐掉，先诊断原因再重发，
+    // 而不是干等到看门狗判卡死。连不上模型服务时先等网络恢复，这段时间不算失败次数。
+    const silent = {
+      afterMs: ctx.silentRetry?.afterMs ?? (Number(process.env.CODINGBOT_SILENT_RETRY_MS) || 90_000),
+      max: ctx.silentRetry?.max ?? 5,
+      netPollMs: ctx.silentRetry?.netPollMs ?? 10_000,
+      netCapMs: ctx.silentRetry?.netCapMs ?? 30 * 60_000,
+    };
+    // 用户中止和自动重发要分得清：前者叫停整张工单，后者只是把失败的请求再发一次
+    let silentKick = false;
+    // 连续失败次数：静默重发和断线重试共用。收到一次真实进展（文字/思考/工具结束）就清零，
+    // 这样「连续 N 次」才是真的连续；中途恢复过就不该算到这张工单头上。
+    let consecutiveFails = 0;
+    let lastFailure = { reason: '模型没有响应', diagnosis: '' };
+    // 自动重发期间忽略上一次被掐掉的请求迟到的事件，否则会误判成「已恢复」
+    let ignoreProgress = false;
+    // 发过自己的 retry wait 之后置位，收到第一条真实输出时补一条 recovered
+    let customWaitPending = false;
+    // 还在跑的工具数：有人跑长命令时不算「模型静默」，也不算卡死
+    let openTools = 0;
+    // 是否真的有一个请求在飞：只有这时掐掉才算「卡住的请求」，等网络/退避期间不该再掐
+    let promptInFlight = false;
+    let lastActivity = Date.now();
+    const consecutiveText = () =>
+      `打工模型连续 ${consecutiveFails} 次请求都没有成功（最后一次原因：${lastFailure.reason}；诊断：${lastFailure.diagnosis || '无'}）。这是模型服务的问题，不是工单写得不好，不要拆单重写；可以原样再派一次，或换一个工人模型。`;
+    const failConsecutive = () => {
+      const text = consecutiveText();
+      run.status = 'error';
+      run.summary = text.slice(0, MAX_SUMMARY);
+      return fail(text);
+    };
+    const probeOnce = async (): Promise<{ reachable: boolean; reason: string }> => {
+      if (!ctx.probe) return { reachable: true, reason: '' };
+      try {
+        const r = await ctx.probe();
+        return { reachable: !!r?.reachable, reason: r?.reason || '' };
+      } catch {
+        // 诊断本身坏了不能挡住重发：按能连通处理
+        return { reachable: true, reason: '无法诊断' };
+      }
+    };
+    const emitCustomWait = (reason: string, detail: string) => {
+      customWaitPending = true;
+      ctx.onEvent({
+        t: 'retry',
+        scope: 'worker',
+        runId: run.id,
+        phase: 'wait',
+        attempt: Math.max(1, consecutiveFails),
+        maxAttempts: silent.max,
+        delayMs: 0,
+        retryAt: Date.now(),
+        reason,
+        detail,
+      });
+    };
+    /** 连不上就先等网络，每 netPollMs 诊断一次；等待本身不算失败，超过总上限才算一次 */
+    const waitForNetwork = async (reason: string): Promise<'reachable' | 'aborted' | 'capped'> => {
+      let waited = 0;
+      let why = reason;
+      for (;;) {
+        if (abortRequested || signal?.aborted) return 'aborted';
+        emitCustomWait(`连不上模型服务：${why}，等网络恢复后自动重发`, `诊断：${why}（已等 ${Math.round(waited / 1000)} 秒）`);
+        await sleepAbortable(silent.netPollMs, signal);
+        if (abortRequested || signal?.aborted) return 'aborted';
+        // 诊断等待期间没有请求在飞：刷新活动时间，别让看门狗把它当成「请求卡住」再掐一次
+        lastActivity = Date.now();
+        waited += silent.netPollMs;
+        if (waited >= silent.netCapMs) return 'capped';
+        const d = await probeOnce();
+        if (d.reachable) return 'reachable';
+        why = d.reason || why;
+      }
+    };
+    /** 重发前诊断一次：连不上就等网络（不计失败），能连通说明是请求卡住/流断了 */
+    const diagnose = async (): Promise<{ status: 'reachable' | 'aborted' | 'capped'; reason: string }> => {
+      const d = await probeOnce();
+      if (d.reachable) return { status: 'reachable', reason: d.reason || '能连通' };
+      const net = await waitForNetwork(d.reason || '连接失败');
+      if (net === 'reachable') return { status: 'reachable', reason: `${d.reason || '连接失败'}（等待后已恢复）` };
+      return { status: net, reason: d.reason || '连接失败' };
+    };
+    // 判定成立就立刻掐断：既在巡检里判，也在每个事件后立刻判，
+    // 免得工人在一个巡检间隔里把死循环刷完、跑完了才被看见。
+    const trip = (v: GuardVerdict) => {
+      if (guardState.verdict) return;
+      guardState.verdict = v;
+      ctx.onEvent({ t: 'assistant_delta', scope: 'worker', runId: run.id, delta: `\n\n⚠ ${v.text}，正在中断这个工单。\n` });
+      try {
+        void worker?.abort();
+      } catch {
+        /* ignore */
+      }
+    };
+    guardTimer = setInterval(() => {
+      const v = guard.check(openTools);
+      if (v) {
+        trip(v);
+        return;
+      }
+      // 没有工具在跑却超过 afterMs 没动静：判定为上游请求挂住，掐掉并标记重发
+      const at = Date.now();
+      const kick = shouldKickSilent({
+        openTools,
+        idleMs: at - lastActivity,
+        afterMs: silent.afterMs,
+        retries: consecutiveFails,
+        max: silent.max,
+        aborted: abortRequested || !!signal?.aborted,
+        tripped: !!guardState.verdict,
+      });
+      if (!kick || silentKick) return;
+      // 没有请求在飞（正在退避/等网络）时，掐了也没有意义，反而会让重发计数多算一次
+      if (!promptInFlight) return;
+      silentKick = true;
+      ignoreProgress = true;
+      try {
+        void worker?.abort();
+      } catch {
+        /* ignore */
+      }
+    }, tickMs);
+    guardTimer.unref?.();
+
+    let thinkingStarted = 0;
+    const reporter = makeRetryReporter((e) => ctx.onEvent(e), 'worker', run.id, ctx.recovery?.now);
+    unsubscribe = worker.subscribe((e) => {
+      pushAbort();
+      lastActivity = Date.now();
+      if (e.type === 'tool_execution_start') openTools += 1;
+      else if (e.type === 'tool_execution_end') openTools = Math.max(0, openTools - 1);
+      // 真实进展：文字/思考真正流出来，或一个工具跑完。只有这些才把连续失败清零
+      const realProgress =
+        e.type === 'tool_execution_end' ||
+        (e.type === 'message_update' &&
+          (e.assistantMessageEvent.type === 'text_delta' || e.assistantMessageEvent.type === 'thinking_delta'));
+      const failsBefore = consecutiveFails;
+      if (realProgress && !ignoreProgress) consecutiveFails = 0;
+      // 静默重发后，第一条真正带内容的输出到了才算恢复。上一次请求被掐掉也会产生事件，别把那当成恢复
+      const realOutput =
+        realProgress ||
+        e.type === 'tool_execution_start' ||
+        (e.type === 'message_update' && e.assistantMessageEvent.type === 'thinking_start');
+      if (customWaitPending && realOutput) {
+        customWaitPending = false;
+        ctx.onEvent({
+          t: 'retry',
+          scope: 'worker',
+          runId: run.id,
+          phase: 'recovered',
+          attempt: Math.max(1, failsBefore),
+          reason: '已恢复',
+        });
+      }
+      // 任何动静都算「没卡死」；重复操作 / 反复撞同一个错 / 上下文被压缩交给 guard 判
+      if (e.type === 'message_update' || e.type === 'message_end') guard.touch();
+      else if (e.type === 'tool_execution_start') guard.call(e.toolName, e.args);
+      else if (e.type === 'tool_execution_end') guard.error(e.isError ? toolPreview(e.toolName, e.result) : undefined);
+      else if (e.type === 'compaction_end') guard.compact();
+      const early = guardState.verdict ? null : guard.check(openTools);
+      if (early) trip(early);
+
+      switch (e.type) {
+        case 'message_update': {
+          const a = e.assistantMessageEvent;
+          if (a.type === 'text_delta') {
+            ctx.onEvent({ t: 'assistant_delta', scope: 'worker', runId: run.id, delta: a.delta });
+          } else if (a.type === 'thinking_start') {
+            thinkingStarted = Date.now();
+          } else if (a.type === 'thinking_delta') {
+            ctx.onEvent({ t: 'thinking_delta', scope: 'worker', runId: run.id, delta: a.delta });
+          } else if (a.type === 'thinking_end') {
+            ctx.onEvent({ t: 'thinking_end', scope: 'worker', runId: run.id, text: a.content, durationMs: thinkingStarted ? Date.now() - thinkingStarted : 0 });
+          }
+          break;
+        }
+        case 'message_end':
+          if (e.message.role === 'assistant') {
+            ctx.onEvent({ t: 'assistant_end', scope: 'worker', runId: run.id, text: assistantText(e.message) });
+            const usd = (e.message as { usage?: { cost?: { total?: number } } }).usage?.cost?.total ?? 0;
+            if (usd > 0) {
+              run.cost += usd;
+              ctx.addWorkerCost(usd);
+            }
+          }
+          break;
+        case 'tool_execution_start':
+          if (e.toolName === 'bash') noteCommandStart(commands, e.toolCallId, e.args);
+          ctx.onEvent({ t: 'tool_start', scope: 'worker', runId: run.id, name: e.toolName, args: e.args });
+          break;
+        case 'tool_execution_end':
+          {
+            const preview = toolPreview(e.toolName, e.result);
+            if (e.toolName === 'bash') noteCommandEnd(commands, e.toolCallId, e.result, !!e.isError, preview);
+            ctx.onEvent({
+              t: 'tool_end',
+              scope: 'worker',
+              runId: run.id,
+              name: e.toolName,
+              isError: !!e.isError,
+              ...(preview ? { preview } : {}),
+              ...(typeof e.durationMs === 'number' ? { durationMs: e.durationMs } : {}),
+            });
+            break;
+          }
+        case 'auto_retry_start':
+          // pi 自带的第一层重试：转发给界面，让用户看到倒计时
+          reporter.wait({ attempt: e.attempt, delayMs: e.delayMs, attemptMax: e.maxAttempts, errorMessage: e.errorMessage });
+          break;
+        case 'auto_retry_end':
+          // 失败时什么都不发，由 promptWithRecovery 决定后面还要不要再等
+          if (e.success) reporter.recovered({ attempts: e.attempt });
+          break;
+      }
+    });
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    // 断线续做：pi 自带重试用完后，暂时性错误继续按退避等，恢复后在同一个会话里接着做，
+    // 不让主模型重新派一次工（那会白白消耗派工次数，也丢掉打工会话已经做好的上下文）。
+    // 含糊的工单不带病派工：程序硬拦，比让工人猜着做完再返工便宜得多
+    const bad = validateWorkOrder(params as unknown as WorkOrderInput);
+    if (bad.length > 0) {
+      run.status = 'aborted';
+      run.summary = `工单不合格被打回：${bad.join('；')}`.slice(0, MAX_SUMMARY);
+      return fail(
+        `这张工单不合格，程序直接打回（带病派工只会返工，比你自己干还贵）：\n- ${bad.join('\n- ')}\n\n补齐之后重新派工。`,
+      );
+    }
+    // 上次中断可能已经改了一部分：把现状交给工人，让它接着做而不是重做
+    const existing = await ctx.existingChanges?.().catch(() => '');
+    const firstOrder = buildWorkOrderStructured({
+      ...(params as unknown as WorkOrderInput),
+      ...(existing ? { existingChanges: existing } : {}),
+    });
+    // 中止可能在上面的 await（取工作区现状等）里到达，而那时工人还没开跑：不在这儿拦住，
+    // 它就会自己把这张工单跑到底（并行时更容易撞上这个空隙）
+    if (abortRequested) {
+      run.status = 'aborted';
+      run.summary = '已中止';
+      return fail('工单被用户中止');
+    }
+    let pendingTransient: { reason: string; detail: string } | null = null;
+    const innerSleep = ctx.recovery?.sleep ?? sleepAbortable;
+    // onWait 是同步回调，没法在里面 await 诊断：先把这次失败记下来，真正等待之前再诊断。
+    // 连不上就先等网络（不算失败次数），能连通才算一次重发。
+    const diagSleep = async (ms: number, sig?: AbortSignal) => {
+      const info = pendingTransient;
+      pendingTransient = null;
+      if (!info) return innerSleep(ms, sig);
+      const d = ctx.probe ? await diagnose() : { status: 'reachable' as const, reason: '没有配置诊断' };
+      if (d.status === 'aborted') return;
+      consecutiveFails += 1;
+      lastFailure = { reason: info.reason, diagnosis: d.reason };
+      if (consecutiveFails >= silent.max) throw new ConsecutiveFails(consecutiveFails);
+      if (ctx.probe) {
+        emitCustomWait(
+          d.status === 'capped'
+            ? `连不上模型服务：${d.reason}，等待网络超时，自动重发 第 ${consecutiveFails}/${silent.max} 次`
+            : `模型服务能连通，但请求卡住/流被中断（${d.reason}），自动重发 第 ${consecutiveFails}/${silent.max} 次`,
+          `诊断：${d.reason}`,
+        );
+      } else {
+        reporter.wait({ attempt: consecutiveFails, delayMs: ms, errorMessage: info.detail });
+      }
+      return innerSleep(ms, sig);
+    };
+    const runPrompt = (prompt: () => Promise<void>) =>
+      promptWithRecovery({
+        prompt,
+        resume: () => worker!.prompt(RESUME_NUDGE),
+        lastError: () => lastAssistantError(worker!),
+        progress: () => progressMark(worker!),
+        signal,
+        policy: ctx.recovery?.policy,
+        sleep: diagSleep,
+        ...(ctx.recovery?.now ? { now: ctx.recovery.now } : {}),
+        onWait: (i) => {
+          pendingTransient = { reason: i.reason, detail: i.detail };
+        },
+        onRecovered: (i) => reporter.recovered({ attempts: i.attempts }),
+        onGiveUp: (i) => reporter.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
+      });
+
+    // 连续失败到上限时 promptWithRecovery 会从 sleep/onWait 里抛出这个信号，
+    // 这里接住，统一按「模型服务的问题」收尾。
+    let hitLimit = false;
+    const runPromptSafely = async (prompt: () => Promise<void>) => {
+      try {
+        return await runPrompt(prompt);
+      } catch (e) {
+        if (e instanceof ConsecutiveFails) {
+          hitLimit = true;
+          return { error: e.message, attempts: e.count, cls: null };
+        }
+        throw e;
+      }
+    };
+
+    promptInFlight = true;
+    lastActivity = Date.now();
+    let outcome = await runPromptSafely(() => worker!.prompt(firstOrder));
+    promptInFlight = false;
+    // 模型静默：上一个请求已经被掐掉，这里先诊断原因，再在同一个会话里重发。
+    // 用户中止或看门狗判定出别的问题时不重发，交给下面的中止/失败分支处理。
+    while (silentKick && !abortRequested && !signal?.aborted && !guardState.verdict && !hitLimit) {
+      silentKick = false;
+      const d = await diagnose();
+      if (d.status === 'aborted') break;
+      consecutiveFails += 1;
+      lastFailure = { reason: '模型没有响应（请求卡住或流被中断）', diagnosis: d.reason };
+      if (consecutiveFails >= silent.max) {
+        customWaitPending = false;
+        break;
+      }
+      emitCustomWait(
+        d.status === 'capped'
+          ? `连不上模型服务：${d.reason}，等待网络超时，自动重发 第 ${consecutiveFails}/${silent.max} 次`
+          : `模型服务能连通，但请求卡住/流被中断（${d.reason}），自动重发 第 ${consecutiveFails}/${silent.max} 次`,
+        `诊断：${d.reason}`,
+      );
+      lastActivity = Date.now();
+      ignoreProgress = false;
+      // 诊断等待期间看门狗可能已经标记过一次：这次重发不算新的掐断，清掉标记
+      silentKick = false;
+      promptInFlight = true;
+      outcome = await runPromptSafely(() => worker!.prompt(RESUME_NUDGE));
+      promptInFlight = false;
+    }
+
+    if (signal?.aborted) {
+      run.status = 'aborted';
+      run.summary = '已中止';
+      return fail('工单被用户中止');
+    }
+    if (guardState.verdict) {
+      const v = guardState.verdict;
+      run.status = 'aborted';
+      run.summary = v.text.slice(0, MAX_SUMMARY);
+      return fail(`${v.text}，系统已经中断这个工单。\n\n${guardAdvice(v.kind)}`);
+    }
+    // 连续失败到上限：这是模型服务的问题，不是工单写得不好，别再拆单重写
+    if (hitLimit || consecutiveFails >= silent.max) return failConsecutive();
+    const err = outcome.error;
+    if (err) {
+      run.status = 'error';
+      run.summary = err.slice(0, MAX_SUMMARY);
+      const advice = outcome.cls === 'limited' ? `\n\n${limitedAdvice()}` : '';
+      return fail(
+        `打工模型调用失败（这是模型调用的问题，不是工单本身的问题，可以原样再派一次工单）：${err.slice(0, 500)}${advice}`,
+      );
+    }
+    const summary = (worker.getLastAssistantText() ?? '').trim().slice(0, MAX_SUMMARY);
+    run.status = 'done';
+    run.summary = summary || null;
+    const head = summary || '（打工模型没有给出汇报）';
+    // 批次内跳过逐张 diff：同一个工作目录下多张工单同时改，逐张取会把别人的改动算进来
+    if (opts?.skipDiff) return { ok: true, text: head, run, commands };
+    // 先把事实取出来：班头验收要看它到底改了什么，而不是听它说自己做了什么
+    const changes = await describeActualChanges(ctx.workDir?.() ?? '', 6000);
+    const text = changes
+      ? `${head}\n\n## 实际改动（程序从 git 取的，以此为准，别只看汇报）\n${changes}`
+      : `${head}\n\n（工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准）`;
+    const ran = describeCommands(commands);
+    return { ok: true, text: `${text}\n\n${ran}`, run, commands };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    if (signal?.aborted) {
+      run.status = 'aborted';
+      run.summary = '已中止';
+      return fail('工单被用户中止');
+    }
+    if (guardState.verdict) {
+      const v = guardState.verdict;
+      run.status = 'aborted';
+      run.summary = v.text.slice(0, MAX_SUMMARY);
+      return fail(`${v.text}，系统已经中断这个工单。\n\n${guardAdvice(v.kind)}`);
+    }
+    run.status = 'error';
+    run.summary = message.slice(0, MAX_SUMMARY);
+    return fail(`派工失败：${message.slice(0, 500)}`);
+  } finally {
+    if (guardTimer) clearInterval(guardTimer);
+    signal?.removeEventListener('abort', onAbort);
+    unsubscribe();
+    run.endedAt = Date.now();
+    publish();
+    if (worker) ctx.onWorkerSessionEnd?.(worker);
+    ctx.onWorkerSession?.(null);
+    try {
+      worker?.dispose();
+    } catch {
+      /* ignore */
+    }
+    slots.release();
+  }
+}
+
+/**
+ * 单张派工。shared 是并发名额池：和 dispatch_batch 传同一个对象，才能一起排在同一个上限里。
+ * 不传时自己建一个（单测直接调这个工具时用）。
+ */
+export function makeDispatchWorker(ctx: DispatchCtx, shared?: SlotPool) {
+  const maxParallel = Math.max(1, ctx.maxParallel ?? DEFAULT_MAX_PARALLEL);
+  // 并发名额在这个实例内共享：同一个任务里的多张工单一起抢，最多 maxParallel 张同时跑
+  const slots = shared ?? createSlotPool(maxParallel);
   return defineTool({
     name: 'dispatch_worker',
     label: '派工',
     description:
       '把一个小工单派给打工模型执行，并返回它的汇报。打工模型看不到你和用户的对话，所以工单必须自包含。一个工单只做一件事。' +
       '工人的上下文窗口可能很小：instructions 要具体到「改哪个文件、第一步做什么、验收命令是什么」，别让它在自己摸索中把上下文烧完；工作量明显超过一处改动时，拆成多张工单。',
+    parameters: ORDER_PARAMS,
+    // 一条回复里的多张工单要能同时跑：pi 的规则是同一批工具调用里只要有一个声明了
+    // sequential，整批都串行执行（agent-loop 的 hasSequentialToolCall），
+    // 所以这里必须是 parallel，否则多条 dispatch_worker 只会一张一张跑。
+    executionMode: 'parallel',
+    async execute(_toolCallId, params, signal) {
+      const r = await runOrder(ctx, slots, params as unknown as WorkOrderInput, signal);
+      return { content: [{ type: 'text' as const, text: r.text }], details: {}, ...(r.ok ? {} : { isError: true }) };
+    },
+  });
+}
+
+/** 文件路径归一化：统一分隔符、去掉开头的 ./ 和结尾的 /，转小写 */
+function normPath(p: string): string {
+  return String(p ?? '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+/** a 和 b 是否指向同一个文件，或其中一个是另一个的目录前缀 */
+function pathsOverlap(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/** 找出同一批里改的文件重叠的两张工单（同批次并行会互相覆盖） */
+function findFileOverlaps(orders: WorkOrderInput[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < orders.length; i++) {
+    for (let j = i + 1; j < orders.length; j++) {
+      const a = (orders[i].files ?? []).map(normPath).filter(Boolean);
+      const b = (orders[j].files ?? []).map(normPath).filter(Boolean);
+      const hits = new Set<string>();
+      for (const fa of a) for (const fb of b) if (pathsOverlap(fa, fb)) hits.add(fa === fb ? fa : `${fa} / ${fb}`);
+      if (hits.size > 0) {
+        out.push(`工单 ${i + 1}「${orders[i].title}」与工单 ${j + 1}「${orders[j].title}」改的文件重叠：${[...hits].join('、')}`);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 一次派 2~4 张工单，同时执行，全部做完后返回合并汇报。
+ * 为什么要有它：主模型习惯一条回复只发一个 dispatch_worker，靠「同一条回复里多发几个」来并行
+ * 实际上往往退化成串行；一次调用里 Promise.all 才能保证真的同时跑。
+ */
+export function makeDispatchBatch(ctx: DispatchCtx, shared: SlotPool) {
+  return defineTool({
+    name: 'dispatch_batch',
+    label: '并行派工',
+    description: '一次派出 2~4 张互不依赖、改的文件不重叠的工单，它们同时执行；全部做完后一起返回每张的汇报和合并后的真实改动，你再统一验收。有先后依赖的工单不要放在同一批。',
     parameters: Type.Object({
-      title: Type.String({ description: '工单标题' }),
-      instructions: Type.String({ description: '具体要做什么' }),
-      files: Type.Array(Type.String(), { description: '允许修改的文件或目录' }),
-      acceptance: Type.String({
-        description: '验收标准：必须是可执行的命令或可观察的结果（例如"npm test 全绿"、"inspect_page issues=0"）。禁止写"功能正常"这类空话。',
+      title: Type.String({ description: '这一批整体的目标，一句话说清' }),
+      orders: Type.Array(ORDER_PARAMS, {
+        minItems: 2,
+        maxItems: 4,
+        description: '2~4 张互不依赖、改的文件不重叠的工单',
       }),
-      plan: Type.Array(Type.String(), {
-        description:
-          '施工方案：按顺序的步骤，每步写清「动哪个文件、把什么改成什么」。至少 2 步，每步至少 10 字；程序会校验，太含糊直接打回。',
-      }),
-      evidence: Type.String({
-        description:
-          '现场情报：你已读到的现状（文件路径 + 行号 + 关键代码片段、用户原话要点）。工人看不到你和用户的对话，不写就只能猜，猜完必返工。',
-      }),
-      quality: Type.Optional(
-        Type.String({
-          description:
-            '这张工单的质量要求（有界面时必填）：具体到什么样算好，例如"卡片间距统一 12px、底部工具栏不换行、1280 窄屏无横向滚动"。程序还会自动附上通用质量底线。',
-        }),
-      ),
     }),
-    executionMode: 'sequential',
+    executionMode: 'parallel',
     async execute(_toolCallId, params, signal) {
       const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
-
-      const run: WorkerRun = {
-        id: newRunId(),
-        title: params.title,
-        status: 'running',
-        sessionFile: null,
-        cost: 0,
-        startedAt: Date.now(),
-        endedAt: null,
-        summary: null,
-      };
-      const publish = () => ctx.onRunUpdate({ ...run });
-      publish();
-
-      let worker: PiSession | null = null;
-      let unsubscribe: () => void = () => undefined;
-      let guardTimer: ReturnType<typeof setInterval> | null = null;
-      // 看门狗判定的结果：中断是异步发生的，成功/抛错两条路都得认它
-      const guardState: { verdict: GuardVerdict | null } = { verdict: null };
-      const onAbort = () => {
-        void worker?.abort();
-      };
-      try {
-        worker = await ctx.createWorkerSession(params.title, run.id);
-        run.sessionFile = worker.sessionFile ?? null;
-        publish();
-        ctx.onWorkerSession?.(worker);
-        // 看门狗：卡死 / 死循环 / 工单太大（上下文被压缩）三种情况要主动掐断，
-        // 别让它一直烧钱或者带着已经失真的记忆继续干。
-        const guard = new WorkerGuard(
-          ctx.guard?.policy ?? guardPolicyFor(ctx.guard?.contextWindow),
-          ctx.guard?.now ?? Date.now,
-          ctx.guard?.contextWindow ?? null,
+      const orders = (params.orders ?? []) as unknown as WorkOrderInput[];
+      // 同一批是并行改同一个工作目录的：文件重叠就会互相覆盖，先拦下来
+      const overlaps = findFileOverlaps(orders);
+      if (overlaps.length > 0) {
+        return fail(
+          `这批工单里改的文件重叠，同时执行会互相覆盖，程序直接打回：\n- ${overlaps.join('\n- ')}\n\n把重叠的文件拆到不同批次，或者改成一张一张用 dispatch_worker 派。`,
         );
-        // 巡检间隔：默认 5 秒；测试用环境变量压到毫秒级，免得白等
-        const tickMs = ctx.guard?.tickMs ?? (Number(process.env.CODINGBOT_GUARD_TICK_MS) || 5000);
-        // 判定成立就立刻掐断：既在巡检里判，也在每个事件后立刻判，
-        // 免得工人在一个巡检间隔里把死循环刷完、跑完了才被看见。
-        const trip = (v: GuardVerdict) => {
-          if (guardState.verdict) return;
-          guardState.verdict = v;
-          ctx.onEvent({ t: 'assistant_delta', scope: 'worker', runId: run.id, delta: `\n\n⚠ ${v.text}，正在中断这个工单。\n` });
-          try {
-            void worker?.abort();
-          } catch {
-            /* ignore */
-          }
-        };
-        guardTimer = setInterval(() => {
-          const v = guard.check();
-          if (v) trip(v);
-        }, tickMs);
-        guardTimer.unref?.();
-
-        let thinkingStarted = 0;
-        const reporter = makeRetryReporter((e) => ctx.onEvent(e), 'worker', run.id, ctx.recovery?.now);
-        // 工人实际跑过的命令和退出码，由程序记录：班头验收看这个，而不是听工人说「测试都过了」
-        const commands: RecordedCommand[] = [];
-        unsubscribe = worker.subscribe((e) => {
-          // 任何动静都算「没卡死」；重复操作 / 反复撞同一个错 / 上下文被压缩交给 guard 判
-          if (e.type === 'message_update' || e.type === 'message_end') guard.touch();
-          else if (e.type === 'tool_execution_start') guard.call(e.toolName, e.args);
-          else if (e.type === 'tool_execution_end') guard.error(e.isError ? toolPreview(e.toolName, e.result) : undefined);
-          else if (e.type === 'compaction_end') guard.compact();
-          const early = guardState.verdict ? null : guard.check();
-          if (early) trip(early);
-
-          switch (e.type) {
-            case 'message_update': {
-              const a = e.assistantMessageEvent;
-              if (a.type === 'text_delta') {
-                ctx.onEvent({ t: 'assistant_delta', scope: 'worker', runId: run.id, delta: a.delta });
-              } else if (a.type === 'thinking_start') {
-                thinkingStarted = Date.now();
-              } else if (a.type === 'thinking_delta') {
-                ctx.onEvent({ t: 'thinking_delta', scope: 'worker', runId: run.id, delta: a.delta });
-              } else if (a.type === 'thinking_end') {
-                ctx.onEvent({ t: 'thinking_end', scope: 'worker', runId: run.id, text: a.content, durationMs: thinkingStarted ? Date.now() - thinkingStarted : 0 });
-              }
-              break;
-            }
-            case 'message_end':
-              if (e.message.role === 'assistant') {
-                ctx.onEvent({ t: 'assistant_end', scope: 'worker', runId: run.id, text: assistantText(e.message) });
-                const usd = (e.message as { usage?: { cost?: { total?: number } } }).usage?.cost?.total ?? 0;
-                if (usd > 0) {
-                  run.cost += usd;
-                  ctx.addWorkerCost(usd);
-                }
-              }
-              break;
-            case 'tool_execution_start':
-              if (e.toolName === 'bash') noteCommandStart(commands, e.toolCallId, e.args);
-              ctx.onEvent({ t: 'tool_start', scope: 'worker', runId: run.id, name: e.toolName, args: e.args });
-              break;
-            case 'tool_execution_end':
-              {
-                const preview = toolPreview(e.toolName, e.result);
-                if (e.toolName === 'bash') noteCommandEnd(commands, e.toolCallId, e.result, !!e.isError, preview);
-                ctx.onEvent({
-                  t: 'tool_end',
-                  scope: 'worker',
-                  runId: run.id,
-                  name: e.toolName,
-                  isError: !!e.isError,
-                  ...(preview ? { preview } : {}),
-                  ...(typeof e.durationMs === 'number' ? { durationMs: e.durationMs } : {}),
-                });
-                break;
-              }
-            case 'auto_retry_start':
-              // pi 自带的第一层重试：转发给界面，让用户看到倒计时
-              reporter.wait({ attempt: e.attempt, delayMs: e.delayMs, attemptMax: e.maxAttempts, errorMessage: e.errorMessage });
-              break;
-            case 'auto_retry_end':
-              // 失败时什么都不发，由 promptWithRecovery 决定后面还要不要再等
-              if (e.success) reporter.recovered({ attempts: e.attempt });
-              break;
-          }
-        });
-
-        signal?.addEventListener('abort', onAbort, { once: true });
-        if (signal?.aborted) onAbort();
-        // 断线续做：pi 自带重试用完后，暂时性错误继续按退避等，恢复后在同一个会话里接着做，
-        // 不让主模型重新派一次工（那会白白消耗派工次数，也丢掉打工会话已经做好的上下文）。
-        // 含糊的工单不带病派工：程序硬拦，比让工人猜着做完再返工便宜得多
-        const bad = validateWorkOrder(params as unknown as WorkOrderInput);
-        if (bad.length > 0) {
-          run.status = 'aborted';
-          run.summary = `工单不合格被打回：${bad.join('；')}`.slice(0, MAX_SUMMARY);
-          return fail(
-            `这张工单不合格，程序直接打回（带病派工只会返工，比你自己干还贵）：\n- ${bad.join('\n- ')}\n\n补齐之后重新派工。`,
-          );
-        }
-        // 上次中断可能已经改了一部分：把现状交给工人，让它接着做而不是重做
-        const existing = await ctx.existingChanges?.().catch(() => '');
-        const firstOrder = buildWorkOrderStructured({
-          ...(params as unknown as WorkOrderInput),
-          ...(existing ? { existingChanges: existing } : {}),
-        });
-        const outcome = await promptWithRecovery({
-          prompt: () => worker!.prompt(firstOrder),
-          resume: () => worker!.prompt(RESUME_NUDGE),
-          lastError: () => lastAssistantError(worker!),
-          progress: () => progressMark(worker!),
-          signal,
-          policy: ctx.recovery?.policy,
-          ...(ctx.recovery?.sleep ? { sleep: ctx.recovery.sleep } : {}),
-          ...(ctx.recovery?.now ? { now: ctx.recovery.now } : {}),
-          onWait: (i) => reporter.wait({ attempt: i.attempt, delayMs: i.delayMs, errorMessage: i.detail }),
-          onRecovered: (i) => reporter.recovered({ attempts: i.attempts }),
-          onGiveUp: (i) => reporter.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
-        });
-
-        if (signal?.aborted) {
-          run.status = 'aborted';
-          run.summary = '已中止';
-          return fail('工单被用户中止');
-        }
-        if (guardState.verdict) {
-          const v = guardState.verdict;
-          run.status = 'aborted';
-          run.summary = v.text.slice(0, MAX_SUMMARY);
-          return fail(`${v.text}，系统已经中断这个工单。\n\n${guardAdvice(v.kind)}`);
-        }
-        const err = outcome.error;
-        if (err) {
-          run.status = 'error';
-          run.summary = err.slice(0, MAX_SUMMARY);
-          const advice = outcome.cls === 'limited' ? `\n\n${limitedAdvice()}` : '';
-          return fail(
-            `打工模型调用失败（这是模型调用的问题，不是工单本身的问题，可以原样再派一次工单）：${err.slice(0, 500)}${advice}`,
-          );
-        }
-        const summary = (worker.getLastAssistantText() ?? '').trim().slice(0, MAX_SUMMARY);
-        run.status = 'done';
-        run.summary = summary || null;
-        // 先把事实取出来：班头验收要看它到底改了什么，而不是听它说自己做了什么
-        const changes = await describeActualChanges(ctx.workDir?.() ?? '', 6000);
-        const head = summary || '（打工模型没有给出汇报）';
-        const text = changes
-          ? `${head}\n\n## 实际改动（程序从 git 取的，以此为准，别只看汇报）\n${changes}`
-          : `${head}\n\n（工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准）`;
-        const ran = describeCommands(commands);
-        return { content: [{ type: 'text' as const, text: `${text}\n\n${ran}` }], details: {} };
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        if (signal?.aborted) {
-          run.status = 'aborted';
-          run.summary = '已中止';
-          return fail('工单被用户中止');
-        }
-        if (guardState.verdict) {
-          const v = guardState.verdict;
-          run.status = 'aborted';
-          run.summary = v.text.slice(0, MAX_SUMMARY);
-          return fail(`${v.text}，系统已经中断这个工单。\n\n${guardAdvice(v.kind)}`);
-        }
-        run.status = 'error';
-        run.summary = message.slice(0, MAX_SUMMARY);
-        return fail(`派工失败：${message.slice(0, 500)}`);
-      } finally {
-        if (guardTimer) clearInterval(guardTimer);
-        signal?.removeEventListener('abort', onAbort);
-        unsubscribe();
-        run.endedAt = Date.now();
-        publish();
-        ctx.onWorkerSession?.(null);
-        try {
-          worker?.dispose();
-        } catch {
-          /* ignore */
-        }
       }
+      const batchId = `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      // 先把每张的 runId 定下来：界面要在开跑前就拿到整批的 runIds 并排分组
+      const ids = orders.map(() => newRunId());
+      ctx.onEvent({ t: 'worker_batch', batchId, title: params.title, runIds: ids, status: 'running' });
+      const results = await Promise.all(
+        orders.map((o, i) => runOrder(ctx, shared, o, signal, { id: batchId, index: i }, { skipDiff: true, runId: ids[i] })),
+      );
+      ctx.onEvent({ t: 'worker_batch', batchId, title: params.title, runIds: ids, status: 'done' });
+
+      const passed = results.filter((r) => r.run.status === 'done').length;
+      const failed = results.length - passed;
+      const sections = results.map((r, i) => {
+        const status = r.ok ? '完成' : r.run.status === 'aborted' ? '已中止' : '失败';
+        return `### 工单 ${i + 1}：${orders[i].title}（${status}）\n${r.text}`;
+      });
+      // 整批共用工作目录：逐张 diff 会混进别人的改动，所以全部做完后取一次合并 diff
+      const changes = await describeActualChanges(ctx.workDir?.() ?? '', 8000);
+      const changesText = changes
+        ? `## 实际改动（程序从 git 取的，整批合并，以此为准）\n${changes}`
+        : '## 实际改动（程序从 git 取的，整批合并，以此为准）\n（工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准）';
+      const ran = describeCommands(results.flatMap((r) => r.commands));
+      const text = [
+        `## 并行派工结果：${params.title}（${results.length} 张：${passed} 完成 / ${failed} 失败）`,
+        ...sections,
+        ran,
+        changesText,
+      ].join('\n\n');
+      return { content: [{ type: 'text' as const, text }], details: {} };
     },
   });
 }

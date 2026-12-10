@@ -385,18 +385,30 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     expect(JSON.stringify(await events(r))).not.toContain('中止之后不应该再轮到我');
   }, 60000);
 
-  it('同一条消息里有两个派工：中止第一个后，第二个不会再启动打工会话', async () => {
+  it('同一条消息里有两个派工：两个一起开跑，中止后两个打工都被停掉，之后不再启动新的打工', async () => {
     const sup = await registerFaux(env, 'faux-sup-y', 's');
     const wrk = await registerFaux(env, 'faux-wrk-y', 'w', { tokensPerSecond: 3 });
-    wrk.setResponses([fauxAssistantMessage('这是一段很长的回复，'.repeat(30)), fauxAssistantMessage('第二个工单不应该被执行')]);
-    sup.setResponses([fauxAssistantMessage([dispatchCall('工单一', 'one.txt'), dispatchCall('工单二', 'two.txt')], { stopReason: 'toolUse' })]);
+    // 两条回复都很长：两张工单会一起跑起来，不中止的话要流很久
+    wrk.setResponses([fauxAssistantMessage('这是一段很长的回复，'.repeat(30)), fauxAssistantMessage('这一段同样很长，'.repeat(30))]);
+    sup.setResponses([
+      fauxAssistantMessage([dispatchCall('工单一', 'one.txt'), dispatchCall('工单二', 'two.txt')], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('中止之后不应该再轮到我'),
+    ]);
     const r = await env.manager.create({ prompt: '两个活', projectPath: newProject(), supervisor: ref('faux-sup-y', 's'), worker: ref('faux-wrk-y', 'w') });
-    await waitFor(() => workerStreaming(r), 20000, '第一个打工开始输出');
+    // 并行派工：等到两张工单同时 running，说明它们是一起开跑的
+    await waitFor(() => r.task.workerRuns.filter((x) => x.status === 'running').length === 2, 20000, '两张工单同时在跑');
+    expect(sup.getPendingResponseCount()).toBe(1); // 第一条（派工）已用掉，还剩中止后不该用到的那一条
     await r.abort();
-    await sleep(800);
-    expect(r.task.workerRuns.map((x) => x.title)).toEqual(['工单一']); // 没有出现“工单二”
-    expect(wrk.getPendingResponseCount()).toBe(1); // 第二个打工的回复没有被消耗
+
+    expect(r.task.workerRuns.map((x) => x.title)).toEqual(['工单一', '工单二']); // 两张工单都开跑了
+    expect(r.task.workerRuns.map((x) => x.status)).toEqual(['aborted', 'aborted']); // 两个打工都被停掉
     expect(r.task.status).toBe('aborted');
+
+    // 中止之后：不再启动新的打工，主模型也不会再多调用一轮
+    await sleep(800);
+    expect(r.task.workerRuns.length).toBe(2);
+    expect(sup.getPendingResponseCount()).toBe(1);
+    expect(JSON.stringify(await events(r))).not.toContain('中止之后不应该再轮到我');
   }, 60000);
 
   it('并发上限为 1：第二个任务排队，第一个被中止后自动开始并完成', async () => {

@@ -4,8 +4,11 @@ export type TimelineItem =
   | { kind: 'user'; seq: number; text: string; attachments?: AttachmentMeta[] }
   | { kind: 'sup'; seq: number; text: string; done: boolean }
   | { kind: 'thinking'; seq: number; text: string; done: boolean; durationMs: number; scope: 'supervisor' }
-  | { kind: 'tool'; seq: number; name: string; args: unknown; done: boolean; isError: boolean }
+  /** 班头连续的工具调用合成一组（中间没有别的时间线条目），界面上只占一行 */
+  | { kind: 'tools'; seq: number; tools: Array<{ name: string; args: unknown; done: boolean; isError: boolean }> }
   | { kind: 'run'; seq: number; runId: string }
+  /** 一批并行派出的工单：并排显示成一块看板，里面的工单不再各自单列 */
+  | { kind: 'batch'; seq: number; batchId: string; title: string; runIds: string[]; done: boolean }
   | { kind: 'check'; seq: number; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
   /** 班头想跑检查，但这个项目没配检查命令 */
   | { kind: 'check_missing'; seq: number; projectPath: string; suggested: string | null }
@@ -93,6 +96,8 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
   let openCompaction: Extract<TimelineItem, { kind: 'compaction' }> | null = null;
   const approvals = new Map<string, Extract<TimelineItem, { kind: 'approval' }>>();
   const memories = new Map<string, Extract<TimelineItem, { kind: 'memory' }>>();
+  /** 已出现的并行批次，按 batchId 找；后到的 worker_run 据此判断要不要单列 */
+  const batches = new Map<string, Extract<TimelineItem, { kind: 'batch' }>>();
   /** 打工模型最近一条说明；下一条工具开始时就作为它的「目的」贴上去 */
   const pendingNeed = new Map<string, string>();
 
@@ -186,9 +191,14 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         break;
       case 'tool_start':
         if (e.scope === 'supervisor') {
-          // 派工和检查有各自的卡片，不重复显示
-      if (e.name !== 'dispatch_worker' && e.name !== 'run_check' && e.name !== 'inspect_page' && e.name !== 'propose_memory')
-        items.push({ kind: 'tool', seq, name: e.name, args: e.args, done: false, isError: false });
+          // 派工和检查有各自的卡片；清单在别处显示，更新清单这一行是噪音：都不重复显示
+          if (e.name !== 'dispatch_worker' && e.name !== 'run_check' && e.name !== 'inspect_page' && e.name !== 'propose_memory' && e.name !== 'update_plan') {
+            const tool = { name: e.name, args: e.args, done: false, isError: false };
+            // 连着调的工具合成一组，别一步一行把时间线堆满
+            const last = items[items.length - 1];
+            if (last && last.kind === 'tools') last.tools.push(tool);
+            else items.push({ kind: 'tools', seq, tools: [tool] });
+          }
         } else if (e.runId) {
           const d = detail(e.runId);
           const need = pendingNeed.get(e.runId);
@@ -198,13 +208,15 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         break;
       case 'tool_end':
         if (e.scope === 'supervisor') {
+          // 从最后一组工具往前走，组里倒着找同名未完成的那一项；找不到就什么都不做
           for (let i = items.length - 1; i >= 0; i--) {
             const it = items[i];
-            if (it.kind === 'tool' && it.name === e.name && !it.done) {
-              it.done = true;
-              it.isError = e.isError;
-              break;
-            }
+            if (it.kind !== 'tools') continue;
+            const t = [...it.tools].reverse().find((x) => x.name === e.name && !x.done);
+            if (!t) continue;
+            t.done = true;
+            t.isError = e.isError;
+            break;
           }
         } else if (e.runId) {
           const t = [...detail(e.runId).tools].reverse().find((x) => x.name === e.name && !x.done);
@@ -231,7 +243,34 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         const d = detail(e.run.id, e.run);
         d.run = e.run;
         d.lastEventAt = ts;
-        if (!existed || !items.some((it) => it.kind === 'run' && it.runId === e.run.id)) items.push({ kind: 'run', seq, runId: e.run.id });
+        // 批次内的工单显示在看板里，不再单列成卡；没有收到 worker_batch（旧数据/竞态）时退回原来的行为
+        const inBatch = !!e.run.batchId && batches.has(e.run.batchId);
+        if (!inBatch && (!existed || !items.some((it) => it.kind === 'run' && it.runId === e.run.id))) {
+          items.push({ kind: 'run', seq, runId: e.run.id });
+        }
+        break;
+      }
+      case 'worker_batch': {
+        const existing = batches.get(e.batchId);
+        if (e.status === 'running') {
+          if (existing) {
+            existing.title = e.title;
+            existing.runIds = e.runIds;
+          } else {
+            const it: Extract<TimelineItem, { kind: 'batch' }> = {
+              kind: 'batch',
+              seq,
+              batchId: e.batchId,
+              title: e.title,
+              runIds: e.runIds,
+              done: false,
+            };
+            items.push(it);
+            batches.set(e.batchId, it);
+          }
+        } else if (existing) {
+          existing.done = true;
+        }
         break;
       }
       case 'approval_request': {
