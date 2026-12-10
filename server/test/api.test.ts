@@ -108,6 +108,23 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
   });
 
   it('自定义 provider：增、查、模型可见、重名被拒、删除时一并删除密钥', async () => {
+    const cpKeep = {
+      id: 'keep-me',
+      name: '保留的供应商',
+      baseUrl: 'https://example.invalid/v1',
+      api: 'openai-completions',
+      models: [{ id: 'km', name: 'KM', reasoning: false, contextWindow: 128000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }],
+    };
+    expect((await app.inject({ method: 'POST', url: '/api/custom-providers', payload: cpKeep })).statusCode).toBe(201);
+    // 模拟演示脚本：只传班头/工人，不传 customProviders，供应商不能被清空
+    const putPartial = await app.inject({
+      method: 'PUT',
+      url: '/api/settings',
+      payload: { supervisor: ref('anthropic', 'claude-opus-5-5'), worker: ref('deepseek', 'deepseek-flash') },
+    });
+    expect(putPartial.statusCode).toBe(200);
+    expect(json(await app.inject({ method: 'GET', url: '/api/settings' })).customProviders.map((p: { id: string }) => p.id)).toContain('keep-me');
+
     const cp = {
       id: 'my-relay',
       name: '中转站',

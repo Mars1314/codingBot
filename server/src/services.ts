@@ -57,6 +57,7 @@ export class Services {
     const prevProxy = JSON.stringify(this.settings?.proxy ?? null);
     const saved = await this.settingsStore.save(restoreProxyPassword(input, this.settings), {
       reservedProviderIds: this.models.builtinProviderIds(),
+      current: this.settings,
     });
     this.settings = saved;
     await this.models.apply(saved, await this.secrets.all());
