@@ -97,6 +97,8 @@ export interface WorkerRun {
   batchId?: string;
   /** 批次内序号，从 0 开始 */
   batchIndex?: number;
+  /** 这张工单属于任务清单的第几步（从 1 开始），班头派工时填；用来让清单跟着真实进度走 */
+  step?: number;
 }
 
 export interface TaskRecord {

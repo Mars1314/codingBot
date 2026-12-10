@@ -20,6 +20,11 @@ export interface DispatchCtx {
   guard?: { contextWindow?: number | null; policy?: GuardPolicy; tickMs?: number; now?: () => number };
   /** 每次状态变化都会调用，传入的是快照 */
   onRunUpdate: (run: WorkerRun) => void;
+  /**
+   * 派工结束后给班头补一句清单提醒：没写 step、清单已按派工对齐、这一步的工单进度。
+   * 返回 null 表示不用提醒；怎么拼进工具返回值由调用方决定。
+   */
+  planNote?: (runs: WorkerRun[]) => string | null;
   onEvent: (e: UiEvent) => void;
   addWorkerCost: (usd: number) => void;
   /** 打工会话创建后、结束后分别调用，用于让 TaskRunner 在中止时直接停掉它 */
@@ -130,6 +135,13 @@ const ORDER_PARAMS = Type.Object({
         '这张工单的质量要求（有界面时必填）：具体到什么样算好，例如"卡片间距统一 12px、底部工具栏不换行、1280 窄屏无横向滚动"。程序还会自动附上通用质量底线。',
     }),
   ),
+  step: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      description:
+        '这张工单属于任务清单（update_plan）的第几步，从 1 开始。有清单时必须填：程序据此把清单的「进行中」对到真实在做的那一步，并显示这一步的工单进度。',
+    }),
+  ),
 });
 
 export function buildWorkOrder(p: { title: string; instructions: string; files: string[]; acceptance: string; quality?: string }): string {
@@ -170,6 +182,7 @@ async function runOrder(
     endedAt: null,
     summary: null,
     ...(batch ? { batchId: batch.id, batchIndex: batch.index } : {}),
+    ...(typeof params.step === 'number' ? { step: params.step } : {}),
   };
   // 工人实际跑过的命令和退出码，由程序记录：班头验收看这个，而不是听工人说「测试都过了」
   const commands: RecordedCommand[] = [];
@@ -647,7 +660,9 @@ export function makeDispatchWorker(ctx: DispatchCtx, shared?: SlotPool) {
     executionMode: 'parallel',
     async execute(_toolCallId, params, signal) {
       const r = await runOrder(ctx, slots, params as unknown as WorkOrderInput, signal);
-      return { content: [{ type: 'text' as const, text: r.text }], details: {}, ...(r.ok ? {} : { isError: true }) };
+      const note = ctx.planNote?.([r.run]) ?? null;
+      const text = note ? `${r.text}\n\n${note}` : r.text;
+      return { content: [{ type: 'text' as const, text }], details: {}, ...(r.ok ? {} : { isError: true }) };
     },
   });
 }
@@ -696,6 +711,13 @@ export function makeDispatchBatch(ctx: DispatchCtx, shared: SlotPool) {
     description: '一次派出 2~4 张互不依赖、改的文件不重叠的工单，它们同时执行；全部做完后一起返回每张的汇报和合并后的真实改动，你再统一验收。有先后依赖的工单不要放在同一批。',
     parameters: Type.Object({
       title: Type.String({ description: '这一批整体的目标，一句话说清' }),
+      step: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          description:
+            '这一批工单属于任务清单（update_plan）的第几步，从 1 开始。整批通常同属一步；单张工单自己写了 step 时以它为准。',
+        }),
+      ),
       orders: Type.Array(ORDER_PARAMS, {
         minItems: 2,
         maxItems: 4,
@@ -714,11 +736,15 @@ export function makeDispatchBatch(ctx: DispatchCtx, shared: SlotPool) {
         );
       }
       const batchId = `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      // 整批通常同属清单的一步：顶层 step 下发给每张没自己写 step 的工单
+      const merged = orders.map((o) =>
+        typeof o.step === 'number' ? o : typeof params.step === 'number' ? { ...o, step: params.step } : o,
+      );
       // 先把每张的 runId 定下来：界面要在开跑前就拿到整批的 runIds 并排分组
       const ids = orders.map(() => newRunId());
       ctx.onEvent({ t: 'worker_batch', batchId, title: params.title, runIds: ids, status: 'running' });
       const results = await Promise.all(
-        orders.map((o, i) => runOrder(ctx, shared, o, signal, { id: batchId, index: i }, { skipDiff: true, runId: ids[i] })),
+        merged.map((o, i) => runOrder(ctx, shared, o, signal, { id: batchId, index: i }, { skipDiff: true, runId: ids[i] })),
       );
       ctx.onEvent({ t: 'worker_batch', batchId, title: params.title, runIds: ids, status: 'done' });
 
@@ -740,7 +766,8 @@ export function makeDispatchBatch(ctx: DispatchCtx, shared: SlotPool) {
         ran,
         changesText,
       ].join('\n\n');
-      return { content: [{ type: 'text' as const, text }], details: {} };
+      const note = ctx.planNote?.(results.map((r) => r.run)) ?? null;
+      return { content: [{ type: 'text' as const, text: note ? `${text}\n\n${note}` : text }], details: {} };
     },
   });
 }
@@ -761,6 +788,8 @@ export interface WorkOrderInput {
   evidence?: string;
   /** 工作区里已有的改动（上次中断留下的）：告诉工人先核对、别重做 */
   existingChanges?: string;
+  /** 这张工单属于任务清单的第几步（从 1 开始） */
+  step?: number;
 }
 
 /** 空话清单：这些写法一律打回，让班头改成可执行/可观察的验收 */

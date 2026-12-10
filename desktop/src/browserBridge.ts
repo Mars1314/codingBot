@@ -111,15 +111,17 @@ async function shootStandalone(body: ShotBody): Promise<{ url: string; title: st
 }
 
 async function inspectStandalone(body: ShotBody): Promise<AuditOutcome> {
-  const { url, width } = openOptions(body, 'standalone');
+  const { url, width, height } = openOptions(body, 'standalone');
   const waitMs = num(body.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
   const win = new BrowserWindow({
     show: false,
     width,
-    height: num(body.height, 900, 240, 2400),
+    height,
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
   });
   try {
+    // 内容区必须正好是要求的尺寸，不能把窗口边框算进去
+    win.setContentSize(width, height);
     await win.loadURL(url);
     return await inspectInWindow(win, width, waitMs);
   } finally {
@@ -135,6 +137,16 @@ const AUDIT_SCRIPT = String.raw`(() => {
   const issues = [];
   const de = document.documentElement;
   const vw = de.clientWidth;
+  // 视口窄到不可能正常渲染，说明测量环境没拿到尺寸：先报错，别把每个元素都当成溢出
+  if (vw < 50) {
+    return {
+      url: location.href,
+      title: document.title || '',
+      ok: false,
+      issues: [{ kind: 'bad-viewport', detail: '测量窗口宽度只有 ' + vw + 'px，这次结果不可信（内置浏览器没有拿到尺寸），不算通过也不代表页面有问题' }],
+      counts: { elements: 0, clickable: 0, textLen: 0, viewport: vw },
+    };
+  }
   const vis = (el) => {
     const r = el.getBoundingClientRect();
     const s = getComputedStyle(el);

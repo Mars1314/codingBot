@@ -17,9 +17,16 @@ import { withLock } from './jsonFile.js';
  */
 export const NOTES_DIR = '.maban';
 export const NOTES_FILE = 'NOTES.md';
+/** 可复用脚本放在 <项目根>/.maban/tools：不在 worktree 里，所有任务都能看到 */
+export const TOOLS_DIR = 'tools';
 
 /** 注入系统提示时的上限：笔记再长也不能把上下文吃掉 */
-export const NOTES_PROMPT_LIMIT = 4000;
+export const NOTES_PROMPT_LIMIT = 10000;
+
+/** 概况 / 决策 / 坑 三节合计超过这个长度就截断（保留每节靠后的新内容） */
+const NOTES_FULL_SECTIONS_LIMIT = 6000;
+/** 会话纪要只注入最近几条：更早的读文件 */
+const RECENT_SESSIONS = 6;
 
 export type NoteSection = 'decision' | 'pitfall' | 'session';
 
@@ -31,6 +38,67 @@ const SECTION_TITLE: Record<NoteSection, string> = {
 
 export function notesPath(projectPath: string): string {
   return path.join(projectPath, NOTES_DIR, NOTES_FILE);
+}
+
+/** 可复用脚本的共享目录 */
+export function toolsDir(projectPath: string): string {
+  return path.join(projectPath, NOTES_DIR, TOOLS_DIR);
+}
+
+/**
+ * 工具箱清单：以前任务留下的脚本 + 每个脚本第一行注释当说明。
+ * 让新任务先看有没有现成的，而不是每次从头再写一个。
+ */
+export async function listTools(projectPath: string): Promise<Array<{ file: string; summary: string }>> {
+  const dir = toolsDir(projectPath);
+  let names: string[];
+  try {
+    names = await fs.readdir(dir);
+  } catch {
+    return [];
+  }
+  const tools: Array<{ file: string; summary: string }> = [];
+  for (const name of names.sort()) {
+    if (tools.length >= 30) break;
+    if (name === 'README.md') continue;
+    const file = path.join(dir, name);
+    try {
+      const st = await fs.stat(file);
+      if (!st.isFile()) continue;
+    } catch {
+      continue;
+    }
+    tools.push({ file: name, summary: await toolSummary(file) });
+  }
+  return tools;
+}
+
+/** 取脚本前 2KB 的第一行注释当说明；没有就明说没写 */
+async function toolSummary(file: string): Promise<string> {
+  let text = '';
+  try {
+    const fh = await fs.open(file, 'r');
+    try {
+      const buf = Buffer.alloc(2048);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+      text = buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return '（没写说明）';
+  }
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    // shebang 是给解释器看的，不是说明
+    if (line.startsWith('#!')) continue;
+    const m = line.match(/^(?:\/\/|--|"""|'''|#)\s*(.*)$/);
+    if (!m) continue;
+    const body = m[1].replace(/\s*(?:"""|''')\s*$/, '').trim();
+    return body ? body.slice(0, 120) : '（没写说明）';
+  }
+  return '（没写说明）';
 }
 
 const SKELETON = `# 项目笔记（码班自动维护，只在本机，不进 git）
@@ -164,15 +232,94 @@ async function appendNoteLocked(projectPath: string, section: NoteSection, text:
   await fs.writeFile(file, rebuilt, 'utf8');
 }
 
-/** 给系统提示用的笔记片段（超长就截断，并说明还有多少没显示） */
-export function notesSection(notes: string): string {
+/** 给系统提示用的笔记片段：固定三节 + 最近几次会话 + 工具箱，最新的内容优先保留 */
+export function notesSection(
+  notes: string,
+  opts?: { tools?: Array<{ file: string; summary: string }>; toolsPath?: string },
+): string {
   const text = notes.trim();
   if (!text) return '';
-  const clipped =
-    text.length > NOTES_PROMPT_LIMIT
-      ? `${text.slice(0, NOTES_PROMPT_LIMIT)}\n…（笔记更长，已截断；需要细节可以读 ${NOTES_DIR}/${NOTES_FILE}）`
-      : text;
-  return `\n\n## 这个项目的笔记（以前会话留下的，先看这个，别重复摸索）\n${clipped}`;
+
+  const fullSections = ['项目概况', '关键决策', '踩过的坑'];
+  const sessions = splitNotesSections(text);
+  const kept: string[] = [];
+  for (const section of sessions) {
+    if (section.title === '会话纪要') continue;
+    if (!fullSections.includes(section.title)) continue;
+    const body = section.body.trim();
+    if (body) kept.push(`## ${section.title}\n${body}`);
+  }
+  const sessionBody = sessions.find((s) => s.title === '会话纪要')?.body ?? '';
+  const recent = splitSessions(sessionBody).slice(-RECENT_SESSIONS);
+
+  let body: string;
+  if (kept.length === 0 && recent.length === 0) {
+    // 不是标准结构（人工改过 / 测试数据），整段按原样保留，只做尾部截断
+    body = clipTail(text, NOTES_PROMPT_LIMIT);
+  } else {
+    const parts = clipFullSections(kept);
+    if (recent.length > 0) {
+      parts.push(
+        `## 会话纪要\n（只列最近 ${RECENT_SESSIONS} 次，更早的在 ${NOTES_DIR}/${NOTES_FILE}）\n\n${recent.join('\n\n')}`,
+      );
+    }
+    body = parts.join('\n\n');
+  }
+
+  body = `${body}${toolboxSection(opts)}`;
+  if (body.length > NOTES_PROMPT_LIMIT) body = clipTail(body, NOTES_PROMPT_LIMIT);
+  return `\n\n## 这个项目的笔记（以前会话留下的，先看这个，别重复摸索）\n${body}`;
+}
+
+/** 按 `## ` 标题切节；节内正文原样保留（`### ` 不会误切） */
+function splitNotesSections(notes: string): Array<{ title: string; body: string }> {
+  const sections: Array<{ title: string; body: string[] }> = [];
+  let current: { title: string; body: string[] } | null = null;
+  for (const line of notes.split(/\r?\n/)) {
+    const m = line.match(/^##\s+(.+?)\s*$/);
+    if (m) {
+      if (current) sections.push(current);
+      current = { title: m[1], body: [] };
+    } else if (current) {
+      current.body.push(line);
+    }
+  }
+  if (current) sections.push(current);
+  return sections.map((s) => ({ title: s.title, body: s.body.join('\n') }));
+}
+
+/** 会话纪要按 `### ` 切成一条条 */
+function splitSessions(body: string): string[] {
+  return body
+    .split(/\r?\n(?=###\s+)/)
+    .map((s) => s.trim())
+    .filter((s) => s.startsWith('### '));
+}
+
+/** 三节合计过长时，每节按均摊额度保留靠后的内容（新内容追加在末尾） */
+function clipFullSections(sections: string[]): string[] {
+  const total = sections.reduce((n, s) => n + s.length, 0);
+  if (total <= NOTES_FULL_SECTIONS_LIMIT) return sections;
+  const budget = Math.floor(NOTES_FULL_SECTIONS_LIMIT / sections.length);
+  return sections.map((s) => `…（更早的内容已截断）\n${s.slice(Math.max(0, s.length - budget))}`);
+}
+
+/** 工具箱：有脚本列清单，没有就告诉模型以后往哪放 */
+function toolboxSection(opts?: { tools?: Array<{ file: string; summary: string }>; toolsPath?: string }): string {
+  const tools = opts?.tools ?? [];
+  const toolsPath = opts?.toolsPath;
+  if (tools.length === 0 && !toolsPath) return '';
+  if (tools.length > 0) {
+    const list = tools.map((t) => `- ${t.file}：${t.summary}`).join('\n');
+    return `\n\n### 项目工具箱（${toolsPath}，以前任务留下的可复用脚本，先看这里有没有现成的，别重写）\n${list}`;
+  }
+  return `\n\n### 项目工具箱\n（还没有。写了能复用的脚本请放进 ${toolsPath}，第一行写一句注释说明用途和用法）`;
+}
+
+/** 保留末尾（最新的）内容，前面截断 */
+function clipTail(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return `…（更早的内容已截断；需要细节可以读 ${NOTES_DIR}/${NOTES_FILE}）\n${text.slice(text.length - limit)}`;
 }
 
 /** 收工纪要：由程序生成，不靠模型自觉 */

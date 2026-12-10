@@ -402,45 +402,86 @@ export class SessionBrowserManager {
     return { png: img.toPNG(), url: e.view.webContents.getURL() || url, title: e.title };
   }
 
-  /** 打开网址后在会话浏览器里跑审计脚本（复用同一个视图，用户看得到） */
+  /**
+   * 审查页面：可见视图里照常打开给用户看，但测量放在同分区的隐藏窗口里做。
+   * 视口尺寸由参数决定，不受界面有没有显示浏览器、窗口有没有最小化影响。
+   */
   async inspect(
     taskId: string,
     opts: { url: string; width?: number; height?: number; waitMs?: number; script: string },
   ): Promise<AuditOutcomeInSession> {
     const url = normalizeHttpUrl(opts.url);
+    const width = clamp(opts.width, 1280, 320, 2400);
+    const height = clamp(opts.height, 900, 240, 2400);
     const waitMs = clamp(opts.waitMs, 800, 0, MAX_WAIT_MS);
     const e = this.getOrCreate(taskId);
     this.taskId = taskId;
     this.tab = 'browser';
     this.applyScene();
-    const wc = e.view.webContents;
-    e.consoleErrors = 0;
+    // 用户仍然看得到这次打开的页面；可见视图打不开不影响审查结果
+    try {
+      await this.load(taskId, e, url);
+      await this.pushEvent({
+        kind: 'loaded',
+        taskId,
+        url: e.address || url,
+        detail: `审查页面：${formatAddress(e.address || url)}`,
+        sender: 'agent',
+      });
+    } catch {
+      /* 可见视图只是给用户看的，审查用隐藏窗口 */
+    }
+
+    const win = new BrowserWindow({
+      show: false,
+      width,
+      height,
+      webPreferences: {
+        // 跟会话共用分区：Cookie / 登录态一致
+        partition: partitionName(taskId),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+      },
+    });
+    let consoleErrors = 0;
     let loadError = '';
+    const wc = win.webContents;
+    wc.on('console-message', (...args: unknown[]) => {
+      const second = args[1] as unknown;
+      const level = typeof second === 'object' && second !== null ? (second as { level?: unknown }).level : second;
+      const isError = level === 3 || level === 'error' || String(level).toLowerCase() === 'error';
+      if (isError) consoleErrors += 1;
+    });
     const onFail = (_ev: unknown, code: number, desc: string, _u: string, isMainFrame: boolean) => {
       if (!isMainFrame || code === -3) return;
       loadError = `${code} ${desc}`;
     };
     wc.on('did-fail-load', onFail);
     try {
-      await this.load(taskId, e, url);
+      // 内容区必须正好是要求的尺寸，不能把窗口边框算进去
+      win.setContentSize(width, height);
+      await win.loadURL(url);
       if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
       const raw = (await wc.executeJavaScript(opts.script)) as Partial<AuditOutcomeInSession> | undefined;
       const issues = Array.isArray(raw?.issues) ? [...raw.issues] : [];
-      const counts = raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: opts.width ?? 1280 };
+      const counts = raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: width };
       if (!Array.isArray(raw?.issues)) {
         issues.push({ kind: 'audit-failed', detail: '审查脚本没有返回结果（页面可能崩溃或还没渲染），这次审查不算通过' });
       }
       if (loadError) issues.push({ kind: 'load-failed', detail: `页面没打开成功：${loadError}` });
       return {
         url: wc.getURL() || url,
-        title: String(raw?.title ?? e.title),
+        title: String(raw?.title ?? wc.getTitle()),
         ok: issues.length === 0,
         issues,
         counts,
-        consoleErrors: e.consoleErrors,
+        consoleErrors,
       };
     } finally {
       wc.removeListener('did-fail-load', onFail);
+      if (!win.isDestroyed()) win.destroy();
     }
   }
 
