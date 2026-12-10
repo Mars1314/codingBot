@@ -74,7 +74,27 @@ describe('W3 runPhase 状态推导', () => {
     });
     const p = runPhase(d, 1_002_000);
     expect(p.kind).toBe('retry');
-    expect(phaseText(p, d, 1_002_000)).toBe('网络/上游中断：网络连接中断，第 2 次重试，10 秒后');
+    expect(phaseText(p, d, 1_002_000)).toBe('网络连接中断，第 2 次重试，10 秒后');
+  });
+
+  it('重试等待 → 带上诊断摘要；等待模型超过 30 秒提示会先诊断再重发', () => {
+    const d = detail({
+      retry: {
+        phase: 'wait',
+        attempt: 1,
+        retryAt: 1_005_000,
+        reason: '模型服务能连通，但请求卡住/流被中断（HTTP 200，120ms）',
+        detail: '诊断：HTTP 200，120ms；上一次没有任何输出',
+      },
+    });
+    expect(phaseText(runPhase(d, 1_002_000) as never, d, 1_002_000)).toBe(
+      '模型服务能连通，但请求卡住/流被中断（HTTP 200，120ms），第 1 次重试 · 诊断：HTTP 200，120ms；上一次没有任何输出，3 秒后',
+    );
+
+    const waiting = detail({ lastEventAt: 1_000_000, tools: [tool({ done: true })] });
+    const p = runPhase(waiting, 1_045_000);
+    expect(p.kind).toBe('waiting');
+    expect(p.text).toBe('等待模型响应 45 秒（超过 90 秒无响应会先诊断再自动重发）');
   });
 
   it('等审批优先于工具，且提示等待用户', () => {
@@ -122,6 +142,34 @@ describe('W3 卡片渲染', () => {
     const rows = screen.getAllByText(/正在读 src\/Login\.tsx/);
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.some((el) => el.closest('div')?.className?.includes('border-t'))).toBe(true);
+  });
+
+  it('流式正文限高滚动，不把整段都铺开（一次能涨到几百行）', () => {
+    const long = Array.from({ length: 40 }, (_, i) => `第 ${i} 段：我正在逐个核对构建产物里的接口地址`).join('\n');
+    render(<WorkerRunCard d={detail({ streaming: long, tools: [tool({ done: true })] })} />);
+
+    expect(screen.getByText('正在输出')).toBeTruthy();
+    const box = screen.getByText('正在输出').nextElementSibling as HTMLElement;
+    expect(box.className).toContain('max-h-[120px]');
+    expect(box.className).toContain('overflow-y-auto');
+    // 全文仍在（只是滚动看），不会被截掉
+    expect(box.textContent).toBe(long);
+  });
+
+  it('耗时同一时刻只出现一处：跑着在状态行，跑完在头部', () => {
+    const startedAt = Date.now() - 23_000;
+    // 跑着：状态行里有耗时（23s），头部不再重复
+    render(<WorkerRunCard d={detail({ run: run({ startedAt }), tools: [tool({ done: true })] })} />);
+    expect(screen.getAllByText('23s')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /改登录页/ }).textContent).not.toContain('23s');
+  });
+
+  it('跑完：头部保留总耗时，状态行不再重复', () => {
+    const startedAt = Date.now() - 23_000;
+    render(<WorkerRunCard d={detail({ run: run({ status: 'done', startedAt, endedAt: startedAt + 23_000 }), tools: [tool({ done: true })] })} />);
+    const rows = screen.getAllByText('23s');
+    expect(rows).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /改登录页/ }).textContent).toContain('23s');
   });
 
   it('结束后自动折叠，显示汇报首行摘要', () => {

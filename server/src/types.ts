@@ -93,6 +93,10 @@ export interface WorkerRun {
   startedAt: number;
   endedAt: number | null;
   summary: string | null;
+  /** 批次 id：同一批用 dispatch_batch 派出的工单共用同一个值，界面据此并排分组 */
+  batchId?: string;
+  /** 批次内序号，从 0 开始 */
+  batchIndex?: number;
 }
 
 export interface TaskRecord {
@@ -233,6 +237,8 @@ export type UiEvent =
     }
   | { t: 'plan'; items: PlanItem[] }
   | { t: 'worker_run'; run: WorkerRun }
+  /** 一批并行派出的工单：开始时 status=running，全部结束后 status=done。runIds 按顺序保存整批的 runId */
+  | { t: 'worker_batch'; batchId: string; title: string; runIds: string[]; status: 'running' | 'done' }
   | { t: 'cost'; cost: { supervisor: number; worker: number } }
   | { t: 'check'; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
   /** 班头想跑检查，但这个项目没配检查命令。suggested 是按项目文件猜的建议命令，只是建议，不会自动执行 */

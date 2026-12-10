@@ -15,7 +15,8 @@ export class TaskManager {
   private readonly deps: RunnerDeps;
 
   constructor(deps: ManagerDeps) {
-    const coord = deps.coord ?? new FileCoordinator((taskId, ev) => void this.runners.get(taskId)?.notifyCoord(ev));
+    // 协调器的 id 可能是「任务#工单」（同一任务里的工人各自一个参与者），路由时只取任务 id
+    const coord = deps.coord ?? new FileCoordinator((id, ev) => void this.runners.get(id.split('#')[0])?.notifyCoord(ev));
     this.deps = { ...deps, coord };
   }
 
@@ -70,6 +71,8 @@ export class TaskManager {
     runner.dispose();
     this.runners.delete(id);
     this.deps.coord.forget(id);
+    // 这个任务下每张工单在协调器里都是一个独立参与者，一并清掉
+    for (const r of runner.task.workerRuns) this.deps.coord.forget(`${id}#${r.id}`);
     if (removeWorktree) await removeWorkspace(runner.task);
     await this.deps.store.delete(id);
     return true;

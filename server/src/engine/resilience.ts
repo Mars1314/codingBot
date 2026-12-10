@@ -53,6 +53,14 @@ const TRANSIENT_RULES: RegExp[] = [
   /internal server error/i,
   /bad gateway/i,
   /gateway timeout/i,
+  // 上游中继把流式连接断掉时经常只回一句 upstream SSE stream failed，这类不是工单本身的问题，
+  // 不重试就会白白掐掉整张工单（实测一次会话连撞 4 次）
+  /upstream[_\s-]*(error|sse|stream)/i,
+  /stream[\s_-]*(failed|error|ended|closed|interrupted)/i,
+  /\bSSE\b/i,
+  /premature close/i,
+  /other side closed/i,
+  /UND_ERR/i,
 ];
 
 /**
@@ -109,6 +117,7 @@ export function describeError(message: string): string {
   if (/timeout|timed out|ETIMEDOUT/i.test(m)) return '请求超时';
   if (LIMITED_RULES.some((r) => r.test(m))) return '模型没有给出可显示的回答';
   if (/fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|network error|connection/i.test(m)) return '网络连接中断';
+  if (/upstream|stream|SSE|premature close|other side closed/i.test(m)) return '上游流式连接中断';
   return '其它错误';
 }
 

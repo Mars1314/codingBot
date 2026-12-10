@@ -74,10 +74,6 @@ select option {
 .no-drag {
   -webkit-app-region: no-drag;
 }
-.titlebar-spacer {
-  height: 36px;
-  flex-shrink: 0;
-}
 
 /* ---------- 顶部标签栏 ----------
    左侧 240px 与侧边栏对齐，并且是拖拽区（原任务头部的留白挪到这里）。

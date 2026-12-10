@@ -49,7 +49,7 @@ describe('buildTimeline', () => {
     expect(d.streaming).toBe('');
   });
 
-  it('主模型自己的只读工具显示成一行并标记完成；失败的标记 isError', () => {
+  it('主模型连着调的工具合成一组，每项各自标记完成；失败的标记 isError', () => {
     seq = 0;
     const { items } = buildTimeline([
       ev({ t: 'tool_start', scope: 'supervisor', name: 'read', args: { path: 'a.ts' } }),
@@ -58,9 +58,59 @@ describe('buildTimeline', () => {
       ev({ t: 'tool_end', scope: 'supervisor', name: 'read', isError: false }),
     ]);
     expect(items).toMatchObject([
-      { kind: 'tool', name: 'read', done: true, isError: false },
-      { kind: 'tool', name: 'grep', done: true, isError: true },
+      {
+        kind: 'tools',
+        tools: [
+          { name: 'read', args: { path: 'a.ts' }, done: true, isError: false },
+          { name: 'grep', args: { pattern: 'x' }, done: true, isError: true },
+        ],
+      },
     ]);
+  });
+
+  it('连着读 3 个文件只占一组，组里 3 项都标记完成', () => {
+    seq = 0;
+    const { items } = buildTimeline([
+      ev({ t: 'tool_start', scope: 'supervisor', name: 'read', args: { path: 'a.ts' } }),
+      ev({ t: 'tool_end', scope: 'supervisor', name: 'read', isError: false }),
+      ev({ t: 'tool_start', scope: 'supervisor', name: 'read', args: { path: 'b.ts' } }),
+      ev({ t: 'tool_end', scope: 'supervisor', name: 'read', isError: false }),
+      ev({ t: 'tool_start', scope: 'supervisor', name: 'read', args: { path: 'c.ts' } }),
+      ev({ t: 'tool_end', scope: 'supervisor', name: 'read', isError: false }),
+    ]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      kind: 'tools',
+      tools: [
+        { name: 'read', args: { path: 'a.ts' }, done: true },
+        { name: 'read', args: { path: 'b.ts' }, done: true },
+        { name: 'read', args: { path: 'c.ts' }, done: true },
+      ],
+    });
+  });
+
+  it('中间夹了班头的一句话就分成两组', () => {
+    seq = 0;
+    const { items } = buildTimeline([
+      ev({ t: 'tool_start', scope: 'supervisor', name: 'read', args: { path: 'a.ts' } }),
+      ev({ t: 'tool_end', scope: 'supervisor', name: 'read', isError: false }),
+      ev({ t: 'assistant_end', scope: 'supervisor', text: '再看看搜索' }),
+      ev({ t: 'tool_start', scope: 'supervisor', name: 'grep', args: { pattern: 'x' } }),
+      ev({ t: 'tool_end', scope: 'supervisor', name: 'grep', isError: false }),
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(['tools', 'sup', 'tools']);
+    expect(items[0]).toMatchObject({ kind: 'tools', tools: [{ name: 'read' }] });
+    expect(items[2]).toMatchObject({ kind: 'tools', tools: [{ name: 'grep', done: true }] });
+  });
+
+  it('update_plan 不占时间线（清单在别处显示），对应的 tool_end 也不会出错', () => {
+    seq = 0;
+    const { items } = buildTimeline([
+      ev({ t: 'user', text: '做' }),
+      ev({ t: 'tool_start', scope: 'supervisor', name: 'update_plan', args: { items: [] } }),
+      ev({ t: 'tool_end', scope: 'supervisor', name: 'update_plan', isError: false }),
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(['user']);
   });
 
   it('检查结果和错误各自一条；状态和费用事件不进时间线', () => {
@@ -125,5 +175,44 @@ describe('buildTimeline', () => {
     expect(tools[0].intent).toBe('先看看登录页现在怎么写的');
     expect(tools[1].intent).toBe('校验放在提交后太晚，把它挪到提交前');
     expect(runs.r1.reports).toEqual(['先看看登录页现在怎么写的', '校验放在提交后太晚，把它挪到提交前']);
+  });
+
+  it('一批并行派出的工单只生成一块看板，里面的工单不再单列成卡', () => {
+    seq = 0;
+    const { items, runs } = buildTimeline([
+      ev({ t: 'worker_batch', batchId: 'b1', title: '并行改三个页面', runIds: ['r1', 'r2', 'r3'], status: 'running' }),
+      ev({ t: 'worker_run', run: run({ id: 'r1', title: '改登录页', batchId: 'b1', batchIndex: 0 }) }),
+      ev({ t: 'worker_run', run: run({ id: 'r2', title: '改注册页', batchId: 'b1', batchIndex: 1 }) }),
+      ev({ t: 'worker_run', run: run({ id: 'r3', title: '改找回密码', batchId: 'b1', batchIndex: 2 }) }),
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(['batch']);
+    expect(items[0]).toMatchObject({
+      kind: 'batch',
+      batchId: 'b1',
+      title: '并行改三个页面',
+      runIds: ['r1', 'r2', 'r3'],
+      done: false,
+    });
+    // 三张工单的数据都在，只是显示在看板里不再各自占一条
+    expect(Object.keys(runs).sort()).toEqual(['r1', 'r2', 'r3']);
+    expect(items.filter((i) => i.kind === 'run')).toHaveLength(0);
+  });
+
+  it('批次完成事件把已有的看板标记为已完成', () => {
+    seq = 0;
+    const { items } = buildTimeline([
+      ev({ t: 'worker_batch', batchId: 'b1', title: '并行改三个页面', runIds: ['r1', 'r2'], status: 'running' }),
+      ev({ t: 'worker_run', run: run({ id: 'r1', batchId: 'b1', batchIndex: 0 }) }),
+      ev({ t: 'worker_run', run: run({ id: 'r2', batchId: 'b1', batchIndex: 1 }) }),
+      ev({ t: 'worker_batch', batchId: 'b1', title: '并行改三个页面', runIds: ['r1', 'r2'], status: 'done' }),
+    ]);
+    expect(items.filter((i) => i.kind === 'batch')).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: 'batch', batchId: 'b1', done: true });
+  });
+
+  it('有 batchId 但没收到 worker_batch 时，退回原来的单列工单卡', () => {
+    seq = 0;
+    const { items } = buildTimeline([ev({ t: 'worker_run', run: run({ batchId: 'b1', batchIndex: 0 }) })]);
+    expect(items.map((i) => i.kind)).toEqual(['run']);
   });
 });

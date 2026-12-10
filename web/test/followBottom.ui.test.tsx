@@ -57,7 +57,7 @@ describe('打工卡片的步骤列表跟到底', () => {
   it('卡片展开且还在跑时，列表自动滚到最新一步', () => {
     withStubbedHeights(() => {
       const { container } = render(<WorkerRunCard d={detail('running', 8)} />);
-      const list = container.querySelector('.max-h-\\[220px\\]') as HTMLDivElement;
+      const list = container.querySelector('.max-h-\\[360px\\]') as HTMLDivElement;
       expect(list).toBeTruthy();
       expect(list.scrollTop).toBe(800);
     });
@@ -66,7 +66,7 @@ describe('打工卡片的步骤列表跟到底', () => {
   it('新步骤进来后继续跟到底（用户中途往上翻过也照样跟）', () => {
     withStubbedHeights(() => {
       const { container, rerender } = render(<WorkerRunCard d={detail('running', 8)} />);
-      const list = container.querySelector('.max-h-\\[220px\\]') as HTMLDivElement;
+      const list = container.querySelector('.max-h-\\[360px\\]') as HTMLDivElement;
       list.scrollTop = 0;
       rerender(<WorkerRunCard d={detail('running', 9)} />);
       expect(list.scrollTop).toBe(800);

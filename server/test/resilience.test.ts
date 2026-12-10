@@ -45,6 +45,25 @@ describe('resilience：错误分类（S1a）', () => {
     }
   });
 
+  it('分类：上游流式连接中断是暂时性（含上游中继常回的那串 JSON）', () => {
+    for (const m of [
+      '{"error":{"message":"upstream SSE stream failed","type":"upstream_error"},"type":"error"}',
+      'upstream_error',
+      'upstream stream interrupted',
+      'stream failed',
+      'stream error',
+      'stream ended unexpectedly',
+      'stream closed',
+      'stream interrupted',
+      'unexpected SSE event',
+      'premature close',
+      'other side closed',
+      'UND_ERR_SOCKET',
+    ]) {
+      expect(classifyError(m), m).toBe('transient');
+    }
+  });
+
   it('分类：401、invalid api key、额度不足（包括用 429 返回的 insufficient_quota）是永久性，且排在 429 前面', () => {
     for (const m of [
       'HTTP 401 Unauthorized',
@@ -79,6 +98,11 @@ describe('resilience：错误分类（S1a）', () => {
     expect(describeError('request timeout')).toBe('请求超时');
     expect(describeError('Upstream returned no displayable answer')).toBe('模型没有给出可显示的回答');
     expect(describeError('invalid_api_key')).toBe('密钥无效或没有权限');
+    expect(describeError('{"error":{"message":"upstream SSE stream failed","type":"upstream_error"},"type":"error"}')).toBe(
+      '上游流式连接中断',
+    );
+    expect(describeError('premature close')).toBe('上游流式连接中断');
+    expect(describeError('other side closed')).toBe('上游流式连接中断');
     expect(describeError('weird')).toBe('其它错误');
     expect(limitedAdvice()).toContain('最大输出');
     expect(RESUME_NUDGE).toContain('不要重复已经做完的步骤');

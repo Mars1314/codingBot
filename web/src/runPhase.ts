@@ -61,7 +61,16 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
   // 1) 重试等待（还没 recovered / gave_up）
   if (d.retry && d.retry.phase === 'wait') {
     const left = d.retry.retryAt ? Math.max(0, Math.ceil((d.retry.retryAt - now) / 1000)) : 0;
-    return { kind: 'retry', text: `网络/上游中断：${d.retry.reason}，第 ${d.retry.attempt} 次重试`, countdown: left, stale };
+    // reason 已经是给人看的诊断结论（网络断了 / 能连通但请求卡住），直接展示；
+    // detail 是原始错误或诊断结果，截短接在后面，免得一行被撑爆
+    const detail = (d.retry.detail ?? '').trim();
+    const shortDetail = detail ? ` · ${detail.slice(0, 40)}` : '';
+    return {
+      kind: 'retry',
+      text: `${d.retry.reason}，第 ${d.retry.attempt} 次重试${shortDetail}`,
+      countdown: left,
+      stale,
+    };
   }
 
   // 2) 等审批
@@ -83,8 +92,11 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
     return { kind: 'writing', text: `正在写汇报：${lastLine.slice(0, 40)}`, stale };
   }
 
-  // 6) 其它运行中
-  return { kind: 'waiting', text: '等待模型响应', stale };
+  // 6) 其它运行中：正在等模型响应。把已经等了多少秒写出来，用户才知道是不是卡住了；
+  // 超过 90 秒程序会先诊断原因再自动重发，所以早点把这条规则告诉用户
+  const waited = secs(sinceLast);
+  const resendHint = waited >= 30 ? '（超过 90 秒无响应会先诊断再自动重发）' : '';
+  return { kind: 'waiting', text: `等待模型响应 ${waited} 秒${resendHint}`, stale };
 }
 
 /** 秒数转人话：等了 9 小时就别再写成「34723 秒」 */
@@ -114,8 +126,9 @@ export function phaseText(p: RunPhase, d: RunDetail, now: number): string {
     return `${p.text}，用时 ${durText(total)}`;
   }
   const base = p.kind === 'retry' ? `${p.text}，${p.countdown} 秒后` : p.kind === 'tool' ? `${p.text}（${durText(p.elapsed)}）` : p.text;
-  // 任何运行中的状态卡住了都要说清楚，不能让人以为还在正常干活
-  if (p.stale) {
+  // 任何运行中的状态卡住了都要说清楚，不能让人以为还在正常干活；
+  // 等待模型的状态行本身已经带「等了多少秒」，不再重复「已 N 秒没有新动静」
+  if (p.stale && p.kind !== 'waiting') {
     const silence = secs(Math.max(0, now - (d.lastEventAt || d.run.startedAt)));
     return `${base} · 已 ${humanSecs(silence)}没有新动静`;
   }

@@ -23,8 +23,9 @@ import type {
   UiEvent,
   WorkerRun,
 } from '../types.js';
-import { makeDispatchWorker } from './dispatchWorker.js';
+import { createSlotPool, makeDispatchBatch, makeDispatchWorker } from './dispatchWorker.js';
 import { describeActualChanges } from './dispatchWorker.js';
+import { resolveProxy, testConnectivity } from './network.js';
 import { createBrowserTool } from './browserTool.js';
 import { closePlan } from './planClose.js';
 import { workerBudgetHint } from './promptsWorker.js';
@@ -93,6 +94,7 @@ const SUPERVISOR_TOOLS = [
   'find',
   'ls',
   'dispatch_worker',
+  'dispatch_batch',
   'run_check',
   'inspect_page',
   'review_delivery',
@@ -156,7 +158,8 @@ interface PendingApproval {
 export class TaskRunner {
   private seq: number;
   private session: PiSession | null = null;
-  private currentWorker: PiSession | null = null;
+  /** 正在跑的打工会话。并行派工时同时有好几个，中止 / 关闭要逐个停掉 */
+  private readonly workers = new Set<PiSession>();
   private current: Promise<void> | null = null;
   private evChain: Promise<void> = Promise.resolve();
   private aborting = false;
@@ -439,8 +442,8 @@ export class TaskRunner {
       interruptedReason: '用户中止了这一轮',
       openSteps: this.openSteps(),
     }).catch(() => undefined);
-    // 双保险：主会话中止会通过 signal 级联到打工会话，这里再直接停一次
-    await Promise.allSettled([this.currentWorker?.abort(), this.session?.abort()]);
+    // 双保险：主会话中止会通过 signal 级联到打工会话，这里再逐个直接停一次
+    await Promise.allSettled([...[...this.workers].map((w) => w.abort()), this.session?.abort()]);
     await Promise.race([cur.catch(() => undefined), new Promise((r) => setTimeout(r, ABORT_WAIT_MS))]);
     for (const r of this.task.workerRuns) {
       if (r.status === 'running') {
@@ -587,11 +590,14 @@ export class TaskRunner {
     } catch {
       /* ignore */
     }
-    try {
-      this.currentWorker?.dispose();
-    } catch {
-      /* ignore */
+    for (const w of [...this.workers]) {
+      try {
+        w.dispose();
+      } catch {
+        /* ignore */
+      }
     }
+    this.workers.clear();
     this.session = null;
   }
 
@@ -711,6 +717,8 @@ export class TaskRunner {
       this.abortCtl = null;
       this.deps.scheduler.release(id);
       this.deps.coord.release(id);
+      // 工人占的文件是按「任务#工单」记的，这里逐个清掉，别让下一轮继承上一轮的锁
+      for (const r of this.task.workerRuns) this.deps.coord.release(`${id}#${r.id}`);
     }
   }
 
@@ -906,21 +914,43 @@ export class TaskRunner {
         ? SessionManager.open(file, undefined, t.workDir)
         : SessionManager.create(t.workDir, paths.supervisorSessionsDir(t.id));
 
-    const dispatch = makeDispatchWorker({
-      createWorkerSession: (title, runId) => this.createWorkerSession(title, runId),
+    const dispatchCtx = {
+      createWorkerSession: (title: string, runId: string) => this.createWorkerSession(title, runId),
       // 工人的上下文窗口决定两件事：派工粒度（写在主模型提示里）、压缩几次算「工单太大」
       guard: { contextWindow: this.workerContextWindow() },
       // 工单跑完拿真实 diff 回来：班头验收看事实，不看工人的自我汇报
       workDir: () => t.workDir,
+      // 自动重发前先诊断：连不上模型服务就先等网络，别把网络问题算成工单失败
+      probe: async () => {
+        try {
+          const m = this.deps.models.getUsableModel(this.task.models.worker, '工人') as { baseUrl?: string };
+          if (!m.baseUrl) return { reachable: true, reason: '无法诊断：没有服务地址' };
+          const r = await testConnectivity(m.baseUrl, await resolveProxy(this.deps.getSettings().proxy), 8000);
+          // 收到任何 HTTP 状态码都说明网络是通的（401/404 也算通）
+          return r.status !== null
+            ? { reachable: true, reason: `HTTP ${r.status}，${r.ms}ms` }
+            : { reachable: false, reason: r.error ?? '连接失败' };
+        } catch {
+          // 诊断本身坏了不能挡住重发：按能连通处理
+          return { reachable: true, reason: '无法诊断' };
+        }
+      },
       // 派工时把手头的改动状态交底：上次中断留下的半成品不会被重做一遍
       existingChanges: () => describeActualChanges(t.workDir, 1500),
-      onRunUpdate: (run) => void this.updateRun(run),
-      onEvent: (e) => void this.emit(e),
-      addWorkerCost: (usd) => void this.addCost('worker', usd),
-      onWorkerSession: (s) => {
-        this.currentWorker = s;
+      onRunUpdate: (run: WorkerRun) => void this.updateRun(run),
+      onEvent: (e: UiEvent) => void this.emit(e),
+      addWorkerCost: (usd: number) => void this.addCost('worker', usd),
+      onWorkerSession: (s: PiSession | null) => {
+        if (s) this.workers.add(s);
       },
-    });
+      onWorkerSessionEnd: (s: PiSession) => {
+        this.workers.delete(s);
+      },
+    };
+    // 单张派工和批量派工共用同一个并发名额池：一批 4 张 + 另派 1 张，仍然只跑 maxParallel 张
+    const slots = createSlotPool();
+    const dispatch = makeDispatchWorker(dispatchCtx, slots);
+    const dispatchBatch = makeDispatchBatch(dispatchCtx, slots);
     const runCheck = makeRunCheck({
       workDir: () => t.workDir,
       settings: async () => {
@@ -979,7 +1009,7 @@ export class TaskRunner {
       tools: supervisorToolsFor(this.task.mode),
       customTools: (solo
         ? [runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]
-        : [dispatch, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]) as never,
+        : [dispatch, dispatchBatch, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
@@ -1167,9 +1197,22 @@ export class TaskRunner {
     };
   }
 
-  /** 文件协调里的「我」，派工现场和 git 改动比对都用这一套字段（同一个任务就等于同一个人） */
-  private coordMe(): CoordParticipant {
-    return { taskId: this.task.id, title: this.task.title, projectPath: this.task.projectPath, workDir: this.task.workDir };
+  /**
+   * 文件协调里的「我」，派工现场和 git 改动比对都用这一套字段。
+   * 工人会话要传 runId：同一个任务里的多个工人共用一个 workDir，只有带上工单号才能和
+   * 别的工单 / 班头自己区分开（协调器按 taskId 认「谁」，同一个 taskId 就会被当成同一个人）。
+   */
+  private coordMe(runId?: string): CoordParticipant {
+    if (!runId) {
+      return { taskId: this.task.id, title: this.task.title, projectPath: this.task.projectPath, workDir: this.task.workDir };
+    }
+    const runTitle = this.task.workerRuns.find((r) => r.id === runId)?.title ?? this.task.title;
+    return {
+      taskId: `${this.task.id}#${runId}`,
+      title: `${this.task.title}（工单：${runTitle}）`,
+      projectPath: this.task.projectPath,
+      workDir: this.task.workDir,
+    };
   }
 
   /**
@@ -1207,8 +1250,8 @@ export class TaskRunner {
    * 读完之后把「别人也在改这个文件」之类的提示追加给模型。
    * 必须排在权限审批后面：用户拒绝的修改不必占文件。
    */
-  private fileCoordGate(): InlineExtensions[number] {
-    const me = () => this.coordMe();
+  private fileCoordGate(runId?: string): InlineExtensions[number] {
+    const me = () => this.coordMe(runId);
     return {
       name: 'codingbot-file-coord',
       hidden: true,
@@ -1329,7 +1372,7 @@ export class TaskRunner {
       ] as never,
       resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(`${WORKER_PROMPT}\n\n${QUALITY_BAR}`, WORKER_PERMISSION_HINT), [
         this.permissionGate(runId),
-        this.fileCoordGate(),
+        this.fileCoordGate(runId),
         this.thinkingCompat('worker'),
       ]),
       settingsManager: this.piSettings,
@@ -1352,6 +1395,9 @@ export class TaskRunner {
     };
     await this.save();
     await this.emit({ t: 'worker_run', run });
+    // 这张工单结束了：放掉它占的文件。协调器按 `${taskId}#${runId}` 记工单，
+    // 并行时别的工单还在跑，只能一张一张放
+    if (run.status !== 'running') this.deps.coord.release(`${this.task.id}#${run.id}`);
     // 变更记录：这个工单做完，把它这次改动的摘要记一条（只有隔离 worktree 才算得出来）
     if (run.status === 'done') {
       try {
@@ -1373,20 +1419,8 @@ export class TaskRunner {
         /* 不是 git 仓库、目录没了之类，不影响主流程 */
       }
     }
-    // 工单做完就立刻把清单推进一格：把当前 in_progress 标成 done，下一项标成 in_progress。
-    // 这样用户不用等主模型再调 update_plan 才看到进度变化；模型后续整体替换仍然有效。
-    // 清单已经收尾合上就别再推进：否则又冒出一个「进行中」，界面上永远转圈
-    if (run.status === 'done' && this.plan && !this.planClosed) {
-      const cur = this.plan.findIndex((it) => it.status === 'in_progress');
-      if (cur >= 0) {
-        const next = this.plan.map((it) => ({ ...it }));
-        next[cur].status = 'done';
-        const nxt = next.findIndex((it) => it.status === 'pending');
-        if (nxt >= 0) next[nxt].status = 'in_progress';
-        this.plan = next;
-        await this.emit({ t: 'plan', items: next });
-      }
-    }
+    // 不再按单张工单自动推进清单：一个步骤可能要拆成好几张工单，程序不知道还剩几张；
+    // 什么时候算这一步做完由班头调 update_plan 决定。任务结束时 closePlanOnEnd 仍会收尾，不会留着转圈。
   }
 
   private async addCost(scope: 'supervisor' | 'worker', usd: number): Promise<void> {
@@ -1434,6 +1468,11 @@ export class TaskRunner {
     if ((name === 'edit' || name === 'write') && typeof a.path === 'string') this.roundPaths.add(a.path);
     if (name === 'dispatch_worker' && Array.isArray(a.files)) {
       for (const f of a.files) if (typeof f === 'string') this.roundPaths.add(f);
+    }
+    if (name === 'dispatch_batch' && Array.isArray(a.orders)) {
+      for (const o of a.orders as Array<{ files?: unknown }>) {
+        if (Array.isArray(o?.files)) for (const f of o.files) if (typeof f === 'string') this.roundPaths.add(f);
+      }
     }
     if (name === 'browser' || name === 'inspect_page') this.roundUsedVisualTool = true;
   }

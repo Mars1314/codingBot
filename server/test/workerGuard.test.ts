@@ -11,12 +11,32 @@ describe('工人看门狗', () => {
   it('一直没动静就判卡死', () => {
     const c = clock();
     const g = new WorkerGuard({ ...DEFAULT_GUARD, stallMs: 1000 }, c.now);
+    g.setOpenTools(1);
     c.advance(999);
     expect(g.check()).toBeNull();
     c.advance(2);
     const v = g.check();
     expect(v?.kind).toBe('stall');
-    expect(v?.text).toContain('没有任何新动作');
+    expect(v?.text).toContain('没有返回');
+  });
+
+  it('没有工具在跑时，超过 stallMs 也不算卡死', () => {
+    const c = clock();
+    const g = new WorkerGuard({ ...DEFAULT_GUARD, stallMs: 1000 }, c.now);
+    g.setOpenTools(0);
+    c.advance(1500);
+    expect(g.check()).toBeNull();
+  });
+
+  it('有工具在跑且超过 stallMs 没返回 → 卡死', () => {
+    const c = clock();
+    const g = new WorkerGuard({ ...DEFAULT_GUARD, stallMs: 1000 }, c.now);
+    g.setOpenTools(1);
+    c.advance(1500);
+    const v = g.check();
+    expect(v?.kind).toBe('stall');
+    expect(v?.text).toContain('工人有工具已经');
+    expect(v?.text).toContain('没有返回');
   });
 
   it('有动静就把计时器刷新，不误杀', () => {
