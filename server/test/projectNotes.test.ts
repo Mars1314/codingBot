@@ -6,11 +6,13 @@ import {
   appendNote,
   ensureIgnored,
   ensureProjectNotes,
+  listTools,
   notesPath,
   notesSection,
   NOTES_PROMPT_LIMIT,
   readProjectNotes,
   sessionNote,
+  toolsDir,
 } from '../src/storage/projectNotes.js';
 
 /**
@@ -113,6 +115,55 @@ describe('项目笔记：建、读、写、不进 git', () => {
     expect(injected).toContain('## 这个项目的笔记');
     expect(injected).toContain('已截断');
     expect(injected.length).toBeLessThan(long.length + 200);
+  });
+
+  it('会话纪要只留最近 6 次，踩过的坑照旧完整保留', async () => {
+    await ensureProjectNotes(project);
+    await appendNote(project, 'pitfall', '坑的开头：worktree 里跑 npm i 会重建 node_modules\n坑的结尾：优先复用主仓库的');
+    for (let i = 1; i <= 10; i++) {
+      await appendNote(project, 'session', `### 2026-01-01 10:00 · 第${i}次任务\n- 需求：需求${i}\n- 结果：完成`);
+    }
+
+    const injected = notesSection(await readProjectNotes(project));
+    expect(injected).toContain('第10次任务');
+    expect(injected).not.toContain('第1次任务');
+    expect(injected).toContain('第5次任务');
+    expect(injected).not.toContain('第4次任务');
+    expect(injected).toContain('只列最近 6 次');
+    expect(injected).toContain('坑的开头：worktree 里跑 npm i 会重建 node_modules');
+    expect(injected).toContain('坑的结尾：优先复用主仓库的');
+  });
+
+  it('工具箱只列脚本文件：说明取第一行注释，README 和子目录不算', async () => {
+    const dir = toolsDir(project);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'fetch.py'),
+      '#!/usr/bin/env python\n# 抓 PRD 页面导出数据：python fetch.py <url>\nprint(1)\n',
+      'utf8',
+    );
+    writeFileSync(path.join(dir, 'diff.js'), '// 对比两份 json\nconsole.log(1);\n', 'utf8');
+    writeFileSync(path.join(dir, 'README.md'), '# 工具说明\n', 'utf8');
+    mkdirSync(path.join(dir, 'sub'), { recursive: true });
+
+    const tools = await listTools(project);
+    expect(tools.map((t) => t.file)).toEqual(['diff.js', 'fetch.py']);
+    expect(tools.find((t) => t.file === 'fetch.py')?.summary).toBe('抓 PRD 页面导出数据：python fetch.py <url>');
+    expect(tools.find((t) => t.file === 'diff.js')?.summary).toBe('对比两份 json');
+  });
+
+  it('工具箱清单和空目录提示都写进系统提示', () => {
+    const notes = '## 项目概况\n\nNode + TypeScript\n';
+    const withTools = notesSection(notes, {
+      tools: [{ file: 'fetch.py', summary: '抓 PRD 页面导出数据' }],
+      toolsPath: 'C:/p/.maban/tools',
+    });
+    expect(withTools).toContain('项目工具箱');
+    expect(withTools).toContain('fetch.py：抓 PRD 页面导出数据');
+
+    const empty = notesSection(notes, { tools: [], toolsPath: 'C:/p/.maban/tools' });
+    expect(empty).toContain('还没有');
+    expect(empty).toContain('C:/p/.maban/tools');
   });
 
   it('收工纪要含需求、结果、真实改动、没做完的事', () => {

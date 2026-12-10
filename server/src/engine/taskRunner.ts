@@ -33,7 +33,7 @@ import { adaptiveThinking, isAdaptiveThinkingError, modelKeyOf, normalizeThinkin
 import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
 import { mergeTask, taskChanges, worktreeRoot } from './gitOps.js';
-import { appendNote, ensureProjectNotes, notesSection, readProjectNotes, sessionNote } from '../storage/projectNotes.js';
+import { appendNote, ensureProjectNotes, listTools, notesSection, readProjectNotes, sessionNote, toolsDir } from '../storage/projectNotes.js';
 import type { ModelService } from './modelService.js';
 import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
 import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview } from './pi.js';
@@ -114,6 +114,7 @@ const SUPERVISOR_SOLO_TOOLS = [
   'grep',
   'find',
   'ls',
+  'browser',
   'run_check',
   'inspect_page',
   'review_delivery',
@@ -121,8 +122,6 @@ const SUPERVISOR_SOLO_TOOLS = [
   'note_project',
   'update_plan',
 ];
-/** 打工模型：文件工具 + 内置浏览器（browser 是自定义工具，单独挂） */
-
 /**
  * 按干活模式给班头分配工具。
  * 带队：只读 + 派工 + 验收（改文件交给工人，这是性价比的来源）；
@@ -135,7 +134,11 @@ export function supervisorToolsFor(mode: 'crew' | 'solo' | undefined): string[] 
 import { briefArgs, composeResumeBrief } from './resumeBrief.js';
 export { composeResumeBrief };
 
-const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+/**
+ * 打工模型的工具白名单：browser / inspect_page 是 customTools 挂的自定义工具，
+ * 名字也必须写在这里，否则 pi 会把它们过滤掉，工人就以为没有浏览器。
+ */
+const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'browser', 'inspect_page'];
 const ABORT_WAIT_MS = 15000;
 /**
  * 上游因为「思考参数格式」拒绝后的补做提示。
@@ -170,6 +173,8 @@ export class TaskRunner {
   private plan: PlanItem[] | null = null;
   /** 本轮清单是否已经收尾合上（主模型重新写清单时复位） */
   private planClosed = false;
+  /** 最近一次按派工对齐清单的描述，下一次派工结果里提醒班头；planNote 取走后清空 */
+  private planAlignNote: string | null = null;
   /**
    * 最近一次交付审查。gen = 审查当时的派工次数：
    * 之后又派了工（gen < workerRuns.length）就说明审的不是最新一版交付，要重审。
@@ -871,7 +876,12 @@ export class TaskRunner {
     const memory = await this.deps.memory.get(this.task.projectPath).catch(() => '');
     // 项目笔记：以前会话留下的「这项目什么样、干过什么、踩过什么坑」，让新会话不用从零摸索
     const notes = await readProjectNotes(this.task.projectPath).catch(() => '');
-    return `${base}\n${hint}${memorySection(memory)}${notesSection(notes)}`;
+    // 项目工具箱：以前任务写的可复用脚本，先看有没有现成的，别重写
+    const tools = await listTools(this.task.projectPath).catch(() => []);
+    return `${base}\n${hint}${memorySection(memory)}${notesSection(notes, {
+      tools,
+      toolsPath: toolsDir(this.task.projectPath),
+    })}`;
   }
 
   /** 工人模型的上下文窗口：派工粒度、看门狗的压缩阈值都按它算 */
@@ -937,6 +947,8 @@ export class TaskRunner {
       },
       // 派工时把手头的改动状态交底：上次中断留下的半成品不会被重做一遍
       existingChanges: () => describeActualChanges(t.workDir, 1500),
+      // 清单跟着真实进度走：没写 step 要提醒、对齐结果要告诉班头、这一步的工单进度也要报
+      planNote: (runs: WorkerRun[]) => this.planNote(runs),
       onRunUpdate: (run: WorkerRun) => void this.updateRun(run),
       onEvent: (e: UiEvent) => void this.emit(e),
       addWorkerCost: (usd: number) => void this.addCost('worker', usd),
@@ -1008,7 +1020,21 @@ export class TaskRunner {
       thinkingLevel: ref.thinkingLevel,
       tools: supervisorToolsFor(this.task.mode),
       customTools: (solo
-        ? [runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]
+        ? [
+            // 单干模式班头自己带手脚，验收也要能开浏览器实测，不能只靠 inspect_page
+            createBrowserTool({
+              taskId: () => t.id,
+              saveShot: (taskId, png, name) => this.saveBrowserShot(taskId, png, name),
+              onEvent: (e: UiEvent) => void this.emit(e),
+              scope: () => ({ scope: 'supervisor' as const }),
+            }),
+            runCheck,
+            pageAudit,
+            reviewTool,
+            proposeMemory,
+            noteProject,
+            updatePlan,
+          ]
         : [dispatch, dispatchBatch, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
@@ -1342,6 +1368,12 @@ export class TaskRunner {
     return result;
   }
 
+  /** 内置浏览器的截图存成任务附件；工人和单干班头共用 */
+  private async saveBrowserShot(taskId: string, png: Buffer, name: string): Promise<AttachmentMeta> {
+    const staged = await this.deps.attachments.saveToStaging(png, name);
+    return (await this.deps.attachments.moveToTask(taskId, staged.id)) ?? staged;
+  }
+
   private async createWorkerSession(_title: string, runId: string): Promise<PiSession> {
     const t = this.task;
     const ref = t.models.worker;
@@ -1356,10 +1388,7 @@ export class TaskRunner {
       customTools: [
         createBrowserTool({
           taskId: () => t.id,
-          saveShot: async (taskId: string, png: Buffer, name: string) => {
-            const staged = await this.deps.attachments.saveToStaging(png, name);
-            return (await this.deps.attachments.moveToTask(taskId, staged.id)) ?? staged;
-          },
+          saveShot: (taskId, png, name) => this.saveBrowserShot(taskId, png, name),
           onEvent: (e: UiEvent) => void this.emit(e),
           scope: () => ({ scope: 'worker' as const, runId }),
         }),
@@ -1419,8 +1448,81 @@ export class TaskRunner {
         /* 不是 git 仓库、目录没了之类，不影响主流程 */
       }
     }
-    // 不再按单张工单自动推进清单：一个步骤可能要拆成好几张工单，程序不知道还剩几张；
-    // 什么时候算这一步做完由班头调 update_plan 决定。任务结束时 closePlanOnEnd 仍会收尾，不会留着转圈。
+    // 清单跟着真实进度走：班头开始做哪一步，就把清单的「进行中」对到那一步；
+    // 之前那一步的工单都成功了才收成 done，否则退回待办。单张工单做完仍不自动标 done：
+    // 一个步骤可能要拆成好几张工单，程序不知道还剩几张，什么时候算做完由班头验收后 update_plan 决定。
+    if (run.status === 'running' && typeof run.step === 'number' && this.plan && !this.planClosed) {
+      await this.alignPlanTo(run.step);
+    }
+  }
+
+  /**
+   * 把清单的「进行中」对到班头真实在做的那一步（run.step，从 1 开始）。
+   * - 目标步骤：标为 in_progress（之前被标成 done 又派工，说明在返工，退回 in_progress）。
+   * - 其它 in_progress 的步骤：还有工单在跑就保留（允许两步并行）；工单都成功了就标 done；
+   *   工单有失败 / 中止，或者这一步根本没派过工，就退回 pending——不能挂着一个假的「进行中」。
+   * 有变化才发 plan 事件，并记下描述，等下次派工结果里提醒班头核对。
+   */
+  private async alignPlanTo(step: number): Promise<void> {
+    if (!this.plan) return;
+    const idx = step - 1;
+    if (idx < 0 || idx >= this.plan.length) return;
+    const next = this.plan.map((it) => ({ ...it }));
+    const notes: string[] = [];
+    const runs = this.task.workerRuns;
+    for (let j = 0; j < next.length; j++) {
+      if (j === idx) {
+        // 目标步骤：班头开始做这一步了，别的状态都让位（包括之前标成 done 的返工）
+        if (next[j].status !== 'in_progress') {
+          next[j] = { ...next[j], status: 'in_progress' };
+          notes.push(`第 ${j + 1} 步「${next[j].text}」标为进行中`);
+        }
+        continue;
+      }
+      if (next[j].status !== 'in_progress') continue;
+      const stepRuns = runs.filter((r) => r.step === j + 1);
+      // 两步并行是允许的：这一步还有工单在跑就别动
+      if (stepRuns.some((r) => r.status === 'running')) continue;
+      if (stepRuns.length > 0 && stepRuns.every((r) => r.status === 'done')) {
+        next[j] = { ...next[j], status: 'done' };
+        notes.push(`第 ${j + 1} 步「${next[j].text}」的工单都成功了，标为完成`);
+      } else {
+        next[j] = { ...next[j], status: 'pending' };
+        notes.push(`第 ${j + 1} 步「${next[j].text}」没有标完成，已退回待办`);
+      }
+    }
+    if (notes.length === 0) return;
+    this.plan = next;
+    this.planAlignNote = notes.join('；');
+    await this.emit({ t: 'plan', items: next }).catch(() => undefined);
+  }
+
+  /** 派工结束后给班头补一句清单提醒；没有清单 / 无需提醒时返回 null */
+  private planNote(runs: WorkerRun[]): string | null {
+    if (!this.plan || runs.length === 0) return null;
+    if (runs.some((r) => typeof r.step !== 'number')) {
+      const active = this.plan.findIndex((it) => it.status === 'in_progress');
+      const current = active >= 0 ? `第 ${active + 1} 步「${this.plan[active].text}」` : '没有进行中的步骤';
+      return `【清单】这次派工没写 step，清单没法对到真实进度。当前清单「进行中」是${current}。下次派工请填 step；如果进度变了，现在就调用 update_plan 改正。`;
+    }
+    const parts: string[] = [];
+    if (this.planAlignNote) {
+      parts.push(`【清单】已按派工对齐：${this.planAlignNote}。如果这和实际不符，用 update_plan 改正。`);
+      this.planAlignNote = null;
+    }
+    const step = runs[runs.length - 1].step;
+    if (typeof step === 'number') {
+      const stepRuns = this.task.workerRuns.filter((r) => r.step === step);
+      if (stepRuns.length > 0) {
+        const done = stepRuns.filter((r) => r.status === 'done').length;
+        const failed = stepRuns.filter((r) => r.status === 'error' || r.status === 'aborted').length;
+        const running = stepRuns.filter((r) => r.status === 'running').length;
+        parts.push(
+          `第 ${step} 步的工单：${done} 完成 / ${failed} 未成功 / ${running} 进行中。这一步全部做完、你验收后，记得用 update_plan 把它标 done。`,
+        );
+      }
+    }
+    return parts.length > 0 ? parts.join('\n') : null;
   }
 
   private async addCost(scope: 'supervisor' | 'worker', usd: number): Promise<void> {
