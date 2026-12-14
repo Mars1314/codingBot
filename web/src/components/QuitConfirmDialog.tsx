@@ -5,7 +5,7 @@ import { desktop } from '../platform';
  * 关闭确认弹窗：关闭(X) 统一走这里，二次确认后再决定「最小化到托盘 / 退出 / 取消」。
  * 风格与设置弹窗一致（同一套遮罩、圆角卡片、按钮）。网页版没有桌面接口，不渲染。
  */
-export function QuitConfirmDialog() {
+export function QuitConfirmDialog({ onOpenChange }: { onOpenChange?: (open: boolean) => void } = {}) {
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(0);
 
@@ -15,23 +15,29 @@ export function QuitConfirmDialog() {
     return d.onQuitPrompt((info) => {
       setBusy(info.busy);
       setVisible(true);
+      onOpenChange?.(true);
     });
-  }, []);
+  }, [onOpenChange]);
+
+  const decide = (d: 'tray' | 'quit' | 'cancel') => {
+    setVisible(false);
+    onOpenChange?.(false);
+    void desktop()?.quitDecision(d);
+  };
+  const cancel = () => decide('cancel');
 
   useEffect(() => {
     if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') cancel();
+      if (e.key === 'Escape') {
+        setVisible(false);
+        onOpenChange?.(false);
+        void desktop()?.quitDecision('cancel');
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
-
-  const decide = (d: 'tray' | 'quit' | 'cancel') => {
-    setVisible(false);
-    void desktop()?.quitDecision(d);
-  };
-  const cancel = () => decide('cancel');
+  }, [visible, onOpenChange]);
 
   if (!visible) return null;
 

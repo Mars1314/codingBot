@@ -215,8 +215,21 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const [busy, setBusy] = useState(false);
   const [manual, setManual] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const attachmentsRef = useRef<PendingAttachment[]>([]);
+  attachmentsRef.current = attachments;
+  const uploadControllersRef = useRef(new Map<string, AbortController>());
   const fileInput = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    return () => {
+      for (const c of uploadControllersRef.current.values()) c.abort();
+      uploadControllersRef.current.clear();
+      for (const a of attachmentsRef.current) {
+        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+      }
+    };
+  }, []);
 
   // 首页：默认值取自全局设置，用户在这里改动只影响将要创建的任务
   useEffect(() => {
@@ -245,50 +258,58 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const addFiles = (files: FileList | File[]) => {
     const list = Array.from(files);
     if (list.length === 0) return;
-    setAttachments((cur) => {
-      const room = MAX_ATTACHMENTS - cur.length;
-      if (room <= 0) {
-        actions.toast(`每条消息最多 ${MAX_ATTACHMENTS} 个附件`);
-        return cur;
+    const cur = attachmentsRef.current;
+    const room = MAX_ATTACHMENTS - cur.length;
+    if (room <= 0) {
+      actions.toast(`每条消息最多 ${MAX_ATTACHMENTS} 个附件`);
+      return;
+    }
+    const accepted = list.slice(0, room);
+    if (list.length > room) actions.toast(`每条消息最多 ${MAX_ATTACHMENTS} 个附件，多余的已忽略`);
+    const next: PendingAttachment[] = [];
+    for (const f of accepted) {
+      const why = checkSize(f);
+      if (why) {
+        actions.toast(why);
+        continue;
       }
-      const accepted = list.slice(0, room);
-      if (list.length > room) actions.toast(`每条消息最多 ${MAX_ATTACHMENTS} 个附件，多余的已忽略`);
-      const next: PendingAttachment[] = [];
-      for (const f of accepted) {
-        const why = checkSize(f);
-        if (why) {
-          actions.toast(why);
-          continue;
-        }
-        next.push({
-          localId: `l_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-          name: f.name,
-          progress: 0,
-          status: 'uploading',
-          file: f,
-          ...(guessIsImage(f) ? { previewUrl: URL.createObjectURL(f) } : {}),
-        });
-      }
-      // 新加进去的立刻开始上传
-      for (const it of next) void doUpload(it.localId, it.file);
-      return [...cur, ...next];
-    });
+      next.push({
+        localId: `l_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        name: f.name,
+        progress: 0,
+        status: 'uploading',
+        file: f,
+        ...(guessIsImage(f) ? { previewUrl: URL.createObjectURL(f) } : {}),
+      });
+    }
+    if (next.length === 0) return;
+    setAttachments((prev) => [...prev, ...next]);
+    for (const it of next) void doUpload(it.localId, it.file);
   };
 
   const doUpload = async (localId: string, file: File) => {
+    const ctl = new AbortController();
+    uploadControllersRef.current.set(localId, ctl);
     try {
-      const meta = await uploadAttachment(file, (pct) =>
-        setAttachments((cur) => cur.map((x) => (x.localId === localId ? { ...x, progress: pct } : x))),
+      const meta = await uploadAttachment(
+        file,
+        (pct) => setAttachments((cur) => cur.map((x) => (x.localId === localId ? { ...x, progress: pct } : x))),
+        ctl.signal,
       );
       setAttachments((cur) => cur.map((x) => (x.localId === localId ? { ...x, meta, status: 'done', progress: 100 } : x)));
     } catch (e) {
+      if (ctl.signal.aborted) return;
       setAttachments((cur) =>
         cur.map((x) => (x.localId === localId ? { ...x, status: 'error', error: e instanceof Error ? e.message : String(e) } : x)),
       );
+    } finally {
+      uploadControllersRef.current.delete(localId);
     }
   };
 
   const removeAttachment = (localId: string) => {
+    uploadControllersRef.current.get(localId)?.abort();
+    uploadControllersRef.current.delete(localId);
     setAttachments((cur) => {
       const it = cur.find((x) => x.localId === localId);
       if (it?.previewUrl) URL.revokeObjectURL(it.previewUrl);
@@ -561,7 +582,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
             <button
               type="button"
               onClick={() => void submit()}
-              disabled={!text.trim() || busy || queued}
+              disabled={!text.trim() || busy || queued || !canSend}
               className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-fg text-[14px] font-bold text-app disabled:bg-surface disabled:text-fg-faint"
               title="发送"
             >

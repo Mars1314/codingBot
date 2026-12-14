@@ -278,6 +278,41 @@ export class SessionBrowserManager {
     return { ok: true };
   }
 
+  /** 轻量状态（不截屏，给工具栏与顶部标签指示灯用） */
+  getState(taskId: string): {
+    ok: boolean;
+    open: boolean;
+    url: string;
+    title: string;
+    loading: boolean;
+    canGoBack: boolean;
+    canGoForward: boolean;
+    error?: string;
+  } {
+    const e = this.entries.get(taskId);
+    if (!e || e.destroyed || e.view.webContents.isDestroyed()) {
+      return { ok: false, open: false, url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: '这个会话还没有打开过浏览器' };
+    }
+    const wc = e.view.webContents;
+    let canGoBack = false;
+    let canGoForward = false;
+    try {
+      canGoBack = wc.navigationHistory.canGoBack();
+      canGoForward = wc.navigationHistory.canGoForward();
+    } catch {
+      /* 忽略 */
+    }
+    return {
+      ok: true,
+      open: true,
+      url: wc.getURL() || e.address,
+      title: e.title,
+      loading: e.loading,
+      canGoBack,
+      canGoForward,
+    };
+  }
+
   /** 截图（面板/工具栏用）。内嵌视图直接 capturePage，不需要临时显示窗口。 */
   async capture(taskId: string): Promise<{ png: string; url: string; title: string; loading: boolean; at: number } | null> {
     const e = this.entries.get(taskId);
@@ -298,6 +333,7 @@ export class SessionBrowserManager {
 
   /** 关闭某个会话的浏览器（删除任务或用户点关闭时调用） */
   close(taskId: string): void {
+    this.actions.delete(taskId);
     const e = this.entries.get(taskId);
     if (!e) return;
     this.destroyEntry(taskId, e, '已关闭这个会话的浏览器');
@@ -448,6 +484,15 @@ export class SessionBrowserManager {
     let consoleErrors = 0;
     let loadError = '';
     const wc = win.webContents;
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-navigate', (ev, target) => {
+      try {
+        const u = new URL(target);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') ev.preventDefault();
+      } catch {
+        ev.preventDefault();
+      }
+    });
     wc.on('console-message', (...args: unknown[]) => {
       const second = args[1] as unknown;
       const level = typeof second === 'object' && second !== null ? (second as { level?: unknown }).level : second;
@@ -462,7 +507,15 @@ export class SessionBrowserManager {
     try {
       // 内容区必须正好是要求的尺寸，不能把窗口边框算进去
       win.setContentSize(width, height);
-      await win.loadURL(url);
+      let loadTimer: NodeJS.Timeout | null = null;
+      await Promise.race([
+        win.loadURL(url),
+        new Promise<never>((_res, rej) => {
+          loadTimer = setTimeout(() => rej(new Error('页面加载超时（60 秒）')), 60_000);
+        }),
+      ]).finally(() => {
+        if (loadTimer) clearTimeout(loadTimer);
+      });
       if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
       const raw = (await wc.executeJavaScript(opts.script)) as Partial<AuditOutcomeInSession> | undefined;
       const issues = Array.isArray(raw?.issues) ? [...raw.issues] : [];
@@ -515,6 +568,7 @@ export class SessionBrowserManager {
         } catch {
           /* 忽略 */
         }
+        this.sendState(id);
       } else if (!mounted && shouldMount) {
         try {
           // z-order 显式放最上层：Windows 上后加的视图未必总在最前
@@ -522,6 +576,7 @@ export class SessionBrowserManager {
         } catch {
           /* 忽略 */
         }
+        this.sendState(id);
       }
       if (shouldMount && this.bounds) {
         try {
@@ -531,7 +586,6 @@ export class SessionBrowserManager {
           /* 忽略 */
         }
       }
-      this.sendState(id);
     }
   }
 
@@ -556,7 +610,22 @@ export class SessionBrowserManager {
 
   private getOrCreate(taskId: string): Entry {
     const existing = this.entries.get(taskId);
-    if (existing && !existing.destroyed && !existing.view.webContents.isDestroyed()) return existing;
+    if (existing && !existing.destroyed && !existing.view.webContents.isDestroyed()) {
+      // LRU：把最近使用的视图移到 Map 尾部
+      this.entries.delete(taskId);
+      this.entries.set(taskId, existing);
+      return existing;
+    }
+    // 控制常驻 Chromium 视图上限（最多 5 个），超出的自动回收最久未用的非当前会话
+    const MAX_LIVE_VIEWS = 5;
+    if (this.entries.size >= MAX_LIVE_VIEWS) {
+      for (const [oldId, oldEntry] of this.entries) {
+        if (oldId !== taskId && oldId !== this.taskId) {
+          this.destroyEntry(oldId, oldEntry, '长时间未切换，已释放后台页面内存');
+          break;
+        }
+      }
+    }
 
     const view = new WebContentsView({
       webPreferences: {
@@ -631,6 +700,8 @@ export class SessionBrowserManager {
     });
     wc.on('render-process-gone', () => {
       entry.consoleErrors += 1;
+      entry.loading = false;
+      this.sendState(taskId);
     });
     return entry;
   }

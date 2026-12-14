@@ -1,6 +1,7 @@
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, Notification, session, shell, Tray, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
-import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import type { WriteStream } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isAllowedOpenPath, isExternalHttpUrl, isTrustedSender } from './security.js';
@@ -21,20 +22,25 @@ const DATA_DIR = process.env.CODINGBOT_HOME ?? path.join(os.homedir(), '.codingb
 const LOG_DIR = path.join(DATA_DIR, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'server.log');
 const SELF_TEST = process.argv.find((a) => a.startsWith('--self-test='))?.slice('--self-test='.length);
-const SHOTS_DIR = process.argv.find((a) => a.startsWith('--shots='))?.slice('--shots='.length);
+const SHOTS_DIR = !app.isPackaged ? process.argv.find((a) => a.startsWith('--shots='))?.slice('--shots='.length) : undefined;
 /** 验收用：用灌进去的会话把浏览器嵌进主界面截图（不会真去调用模型） */
-const EMBED_SHOT = process.argv.find((a) => a.startsWith('--embed-shot='))?.slice('--embed-shot='.length);
+const EMBED_SHOT = !app.isPackaged ? process.argv.find((a) => a.startsWith('--embed-shot='))?.slice('--embed-shot='.length) : undefined;
 
 const BG = '#0a0a0a';
 let win: BrowserWindow | null = null;
 let server: UtilityProcess | null = null;
 let port: number | null = null;
 let quitting = false;
+let cleanedUp = false;
 let logTail = '';
+let logStream: WriteStream | null = null;
+let logBytes = 0;
 let startTimer: NodeJS.Timeout | null = null;
+let startInFlight: Promise<void> | null = null;
 let tray: Tray | null = null;
 
-if (!app.requestSingleInstanceLock()) {
+const gotSingleLock = app.requestSingleInstanceLock();
+if (!gotSingleLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -46,18 +52,41 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 // ------------------------------------------------------------------ 日志
-function initLog() {
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+function openLogStream() {
   mkdirSync(LOG_DIR, { recursive: true });
   try {
-    if (statSync(LOG_FILE).size > 5 * 1024 * 1024) writeFileSync(LOG_FILE, '');
+    const st = statSync(LOG_FILE);
+    if (st.size > MAX_LOG_BYTES) {
+      writeFileSync(LOG_FILE, '');
+      logBytes = 0;
+    } else {
+      logBytes = st.size;
+    }
   } catch {
-    /* 第一次运行 */
+    logBytes = 0;
   }
+  logStream = createWriteStream(LOG_FILE, { flags: 'a', encoding: 'utf8' });
+}
+function initLog() {
+  openLogStream();
 }
 function log(text: string) {
   logTail = (logTail + text).slice(-6000);
+  if (!logStream) return;
+  logBytes += Buffer.byteLength(text, 'utf8');
+  if (logBytes > MAX_LOG_BYTES) {
+    try {
+      logStream.end();
+      writeFileSync(LOG_FILE, '');
+      logBytes = Buffer.byteLength(text, 'utf8');
+      logStream = createWriteStream(LOG_FILE, { flags: 'a', encoding: 'utf8' });
+    } catch {
+      /* 忽略轮转失败 */
+    }
+  }
   try {
-    appendFileSync(LOG_FILE, text);
+    logStream.write(text);
   } catch {
     /* 日志写不进去不影响运行 */
   }
@@ -112,66 +141,103 @@ async function ensureBrowserBridge(): Promise<void> {
   }
 }
 
-async function startServer() {
-  await ensureBrowserBridge();
-  port = null;
-  log(`\n===== ${new Date().toISOString()} 启动服务 =====\n`);
-  if (!existsSync(SERVER_ENTRY)) {
-    showError(`找不到服务程序：${SERVER_ENTRY}。开发模式下请先运行 npm run build -w server。`);
-    return;
-  }
-  void win?.loadFile(path.join(STATIC_DIR, 'loading.html'));
-  // 后端是 Node，不读系统代理：这里用 Chromium 解析一次（含 PAC 脚本），交给后端在「跟随系统」时使用
-  const systemProxy = await session.defaultSession.resolveProxy('https://api.anthropic.com').catch(() => null);
-  const child = utilityProcess.fork(SERVER_ENTRY, [], {
-  serviceName: '码班 服务',
-    stdio: 'pipe',
-    env: {
-      ...process.env,
-      PORT: '0',
-      CODINGBOT_HOME: DATA_DIR,
-      CODINGBOT_WEB_DIR: WEB_DIR,
-      ...(systemProxy !== null ? { CODINGBOT_SYSTEM_PROXY: systemProxy } : {}),
-      ...(browserBridge ? { CODINGBOT_BROWSER_BRIDGE: browserBridge.baseUrl, CODINGBOT_BROWSER_TOKEN: browserBridge.token } : {}),
-    },
-  });
-  server = child;
-  child.stdout?.on('data', (d: Buffer) => log(d.toString()));
-  child.stderr?.on('data', (d: Buffer) => log(d.toString()));
-  child.on('message', (m: { type?: string; port?: number; message?: string }) => {
-    if (m?.type === 'ready' && typeof m.port === 'number') {
-      if (startTimer) clearTimeout(startTimer);
-      port = m.port;
-      void win?.loadURL(`http://127.0.0.1:${port}/`);
-    } else if (m?.type === 'fatal') {
-      showError(m.message ?? '服务启动失败');
-    }
-  });
-  child.on('exit', (code) => {
-    if (server === child) server = null;
+async function startServer(): Promise<void> {
+  if (startInFlight) return startInFlight;
+  startInFlight = (async () => {
     port = null;
-    if (!quitting) showError(`服务意外退出（退出码 ${code}）。`);
+    log(`\n===== ${new Date().toISOString()} 启动服务 =====\n`);
+    if (!existsSync(SERVER_ENTRY)) {
+      showError(`找不到服务程序：${SERVER_ENTRY}。开发模式下请先运行 npm run build -w server。`);
+      return;
+    }
+    void win?.loadFile(path.join(STATIC_DIR, 'loading.html'));
+    // 并行启动内置浏览器桥与解析系统代理（代理加 2 秒超时，避免 WPAD/PAC 卡住冷启动）
+    const [, systemProxy] = await Promise.all([
+      ensureBrowserBridge(),
+      Promise.race([
+        session.defaultSession.resolveProxy('https://api.anthropic.com').catch(() => null),
+        new Promise<null>((r) => setTimeout(() => r(null), 2000)),
+      ]),
+    ]);
+    const child = utilityProcess.fork(SERVER_ENTRY, [], {
+      serviceName: '码班 服务',
+      stdio: 'pipe',
+      env: {
+        ...process.env,
+        PORT: '0',
+        CODINGBOT_HOME: DATA_DIR,
+        CODINGBOT_WEB_DIR: WEB_DIR,
+        ...(systemProxy !== null ? { CODINGBOT_SYSTEM_PROXY: systemProxy } : {}),
+        ...(browserBridge ? { CODINGBOT_BROWSER_BRIDGE: browserBridge.baseUrl, CODINGBOT_BROWSER_TOKEN: browserBridge.token } : {}),
+      },
+    });
+    server = child;
+    child.stdout?.on('data', (d: Buffer) => log(d.toString()));
+    child.stderr?.on('data', (d: Buffer) => log(d.toString()));
+    child.on('message', (m: { type?: string; port?: number; message?: string }) => {
+      if (server !== child) return;
+      if (m?.type === 'ready' && typeof m.port === 'number') {
+        if (startTimer) {
+          clearTimeout(startTimer);
+          startTimer = null;
+        }
+        port = m.port;
+        void win?.loadURL(`http://127.0.0.1:${port}/`);
+      } else if (m?.type === 'fatal') {
+        if (startTimer) {
+          clearTimeout(startTimer);
+          startTimer = null;
+        }
+        showError(m.message ?? '服务启动失败');
+      }
+    });
+    child.on('exit', (code) => {
+      if (server !== child) return;
+      server = null;
+      port = null;
+      if (startTimer) {
+        clearTimeout(startTimer);
+        startTimer = null;
+      }
+      if (!quitting) showError(`服务意外退出（退出码 ${code}）。`);
+    });
+    if (startTimer) clearTimeout(startTimer);
+    startTimer = setTimeout(() => {
+      if (port === null && server === child) showError('服务 30 秒内没有启动完成。');
+    }, 30000);
+  })().finally(() => {
+    startInFlight = null;
   });
-  if (startTimer) clearTimeout(startTimer);
-  startTimer = setTimeout(() => {
-    if (port === null && server === child) showError('服务 30 秒内没有启动完成。');
-  }, 30000);
+  return startInFlight;
 }
 
 function stopServer(): Promise<void> {
   const child = server;
   if (!child) return Promise.resolve();
   return new Promise((resolve) => {
-    const done = () => resolve();
+    let settled = false;
+    let killTimer: NodeJS.Timeout | null = null;
+    let forceTimer: NodeJS.Timeout | null = null;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (forceTimer) clearTimeout(forceTimer);
+      resolve();
+    };
     child.once('exit', done);
     try {
       child.postMessage({ type: 'shutdown' }); // 让服务先中止任务、保存状态
     } catch {
       /* 已退出 */
     }
-    setTimeout(() => {
-      child.kill();
-      setTimeout(done, 500);
+    killTimer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* 已退出 */
+      }
+      forceTimer = setTimeout(done, 500);
     }, 5000);
   });
 }
@@ -258,6 +324,15 @@ function registerIpc() {
     }),
   );
   // 会话浏览器：面板轮询取截图 / 用户在面板里关闭 / 主界面切到某个会话
+  ipcMain.handle(
+    'browser:state',
+    guard((_e, rawId: unknown) => {
+      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      const taskId = String(rawId ?? '').trim();
+      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      return browsers.getState(taskId);
+    }),
+  );
   ipcMain.handle(
     'browser:snapshot',
     guard(async (_e, rawId: unknown) => {
@@ -380,6 +455,12 @@ function createWindow() {
     if (input.type === 'keyDown' && input.key === 'F12' && !app.isPackaged) win?.webContents.toggleDevTools();
   });
 
+  win.webContents.on('render-process-gone', (_e, details) => {
+    log(`主界面渲染进程异常退出：${details.reason}\n`);
+    if (quitting || !win || win.isDestroyed()) return;
+    if (port !== null) void win.loadURL(`http://127.0.0.1:${port}/`);
+    else showError(`界面渲染进程意外退出（${details.reason}）`);
+  });
   win.on('close', (e) => {
     if (quitting) return;
     e.preventDefault();
@@ -410,6 +491,8 @@ function showMainWindow() {
 async function requestQuitConfirm() {
   if (!win) return;
   showMainWindow();
+  // 先摘下原生浏览器视图，避免挡住应用内退出确认弹窗
+  browsers?.setScene({ taskId: null, tab: 'chat' });
   const busy = await busyTaskCount();
   const url = win.webContents.getURL();
   if (port !== null && url.startsWith(`http://127.0.0.1:${port}/`)) {
@@ -428,11 +511,35 @@ async function requestQuitConfirm() {
   if (r.response === 0) void doQuit();
 }
 
+function cleanupSyncAndHandles(): void {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  const handle = browserBridge;
+  browserBridge = null;
+  browsers?.closeAll();
+  browsers = null;
+  tray?.destroy();
+  tray = null;
+  try {
+    rmSync(path.join(DATA_DIR, 'browser-bridge.json'), { force: true });
+  } catch {
+    /* 忽略 */
+  }
+  if (handle) void handle.close();
+  try {
+    logStream?.end();
+  } catch {
+    /* 忽略 */
+  }
+  logStream = null;
+}
+
 async function doQuit() {
   if (quitting) return;
   quitting = true;
   await stopServer();
-  app.exit(0);
+  cleanupSyncAndHandles();
+  app.quit();
 }
 
 /** 系统托盘：关闭/最小化后从托盘恢复，右键可退出。 */
@@ -683,36 +790,27 @@ async function runEmbedShot(dir: string) {
 }
 
 
-app.whenReady().then(() => {
-  app.setAppUserModelId('com.codingbot.desktop');
-  Menu.setApplicationMenu(null);
-  initLog();
-  registerIpc();
-  createWindow();
-  createTray();
-  void startServer();
-  if (SELF_TEST) void runSelfTest(SELF_TEST);
-  else if (SHOTS_DIR) void runShots(SHOTS_DIR);
-  else if (EMBED_SHOT) void runEmbedShot(EMBED_SHOT);
-});
+if (gotSingleLock) {
+  app.whenReady().then(() => {
+    app.setAppUserModelId('com.codingbot.desktop');
+    Menu.setApplicationMenu(null);
+    initLog();
+    registerIpc();
+    createWindow();
+    createTray();
+    void startServer();
+    if (SELF_TEST) void runSelfTest(SELF_TEST);
+    else if (SHOTS_DIR) void runShots(SHOTS_DIR);
+    else if (EMBED_SHOT) void runEmbedShot(EMBED_SHOT);
+  });
 
-// 退出时收掉内置浏览器桥，并删掉发现文件，避免留下能连的端口
-app.on('will-quit', () => {
-  const handle = browserBridge;
-  browserBridge = null;
-  browsers?.closeAll();
-  browsers = null;
-  tray?.destroy();
-  tray = null;
-  try {
-    writeFileSync(path.join(DATA_DIR, 'browser-bridge.json'), JSON.stringify({ baseUrl: '', token: '' }), 'utf8');
-  } catch {
-    /* 忽略 */
-  }
-  if (handle) void handle.close();
-});
+  // 退出时收掉内置浏览器桥，并删掉发现文件，避免留下能连的端口
+  app.on('will-quit', () => {
+    cleanupSyncAndHandles();
+  });
 
-app.on('window-all-closed', () => {
-  if (!quitting) return;
-  app.quit();
-});
+  app.on('window-all-closed', () => {
+    if (!quitting) return;
+    app.quit();
+  });
+}

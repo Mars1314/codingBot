@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AttachmentMeta } from '../types';
 
 /**
@@ -19,6 +19,14 @@ export function BrowserShot({
   text?: string;
 }) {
   const [zoom, setZoom] = useState(false);
+  useEffect(() => {
+    if (!zoom) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoom(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [zoom]);
   const src = `/api/tasks/${taskId}/attachments/${attachment.id}`;
 
   return (

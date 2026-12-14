@@ -42,6 +42,8 @@ export interface DispatchCtx {
    * reachable=false 时先等网络恢复（不算失败次数）；true 才把请求重发一次。
    */
   probe?: () => Promise<{ reachable: boolean; reason: string }>;
+  /** 工人遇到自适应思考格式报错时，记住该模型并允许重跑一次 */
+  onWorkerAdaptiveThinkingError?: (errorMessage: string) => boolean;
   /** 工人的工作目录：用来在派工结束后取真实 diff，供班头按事实验收 */
   workDir?: () => string;
   /** 工作区现状（上次中断留下的改动）：派工时带给工人，避免它把已做的重做一遍 */
@@ -571,7 +573,7 @@ async function runOrder(
       promptInFlight = false;
     }
 
-    if (signal?.aborted) {
+    if (signal?.aborted || abortRequested) {
       run.status = 'aborted';
       run.summary = '已中止';
       return fail('工单被用户中止');
@@ -584,7 +586,14 @@ async function runOrder(
     }
     // 连续失败到上限：这是模型服务的问题，不是工单写得不好，别再拆单重写
     if (hitLimit || consecutiveFails >= silent.max) return failConsecutive();
-    const err = outcome.error;
+    let err = outcome.error;
+    if (err && ctx.onWorkerAdaptiveThinkingError?.(err)) {
+      lastActivity = Date.now();
+      promptInFlight = true;
+      outcome = await runPromptSafely(() => worker!.prompt('思考参数已按模型要求切到自适应格式，请继续执行这张工单。'));
+      promptInFlight = false;
+      err = outcome.error;
+    }
     if (err) {
       run.status = 'error';
       run.summary = err.slice(0, MAX_SUMMARY);
@@ -659,7 +668,14 @@ export function makeDispatchWorker(ctx: DispatchCtx, shared?: SlotPool) {
     // 所以这里必须是 parallel，否则多条 dispatch_worker 只会一张一张跑。
     executionMode: 'parallel',
     async execute(_toolCallId, params, signal) {
-      const r = await runOrder(ctx, slots, params as unknown as WorkOrderInput, signal);
+      const input = params as unknown as WorkOrderInput;
+      const bad = validateWorkOrder(input);
+      if (bad.length > 0) {
+        const text = `这张工单不合格，程序直接打回（带病派工只会返工，比你自己干还贵）：\n- ${bad.join('\n- ')}\n\n补齐之后重新派工。`;
+        const note = ctx.planNote?.([]) ?? null;
+        return { content: [{ type: 'text' as const, text: note ? `${text}\n\n${note}` : text }], details: {}, isError: true };
+      }
+      const r = await runOrder(ctx, slots, input, signal);
       const note = ctx.planNote?.([r.run]) ?? null;
       const text = note ? `${r.text}\n\n${note}` : r.text;
       return { content: [{ type: 'text' as const, text }], details: {}, ...(r.ok ? {} : { isError: true }) };
@@ -728,6 +744,15 @@ export function makeDispatchBatch(ctx: DispatchCtx, shared: SlotPool) {
     async execute(_toolCallId, params, signal) {
       const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
       const orders = (params.orders ?? []) as unknown as WorkOrderInput[];
+      const invalid = orders
+        .map((o, i) => ({ i, title: o.title, bad: validateWorkOrder(o) }))
+        .filter((x) => x.bad.length > 0);
+      if (invalid.length > 0) {
+        const detail = invalid
+          .map((x) => `工单 ${x.i + 1}「${x.title}」：\n  - ${x.bad.join('\n  - ')}`)
+          .join('\n');
+        return fail(`这批里有工单不合格，程序直接打回：\n${detail}\n\n补齐之后重新派工。`);
+      }
       // 同一批是并行改同一个工作目录的：文件重叠就会互相覆盖，先拦下来
       const overlaps = findFileOverlaps(orders);
       if (overlaps.length > 0) {
@@ -867,7 +892,7 @@ export async function describeActualChanges(dir: string, maxChars = 6000): Promi
     new Promise<string>((resolve) => {
       execFile(
         'git',
-        ['-C', dir, ...args],
+        ['-c', 'core.quotepath=false', '-C', dir, ...args],
         { windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
         (err, stdout) => resolve(err ? '' : String(stdout)),
       );

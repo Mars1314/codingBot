@@ -2,7 +2,19 @@ import type { ApprovalInfo, PermissionMode } from '../types.js';
 
 export type ToolKind = 'read' | 'edit' | 'bash' | 'other';
 
-const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
+const READ_TOOLS = new Set([
+  'read',
+  'grep',
+  'find',
+  'ls',
+  // 班头内部只读/记录类安全工具，在 solo 模式下也无需弹审批
+  'update_plan',
+  'review_delivery',
+  'propose_memory',
+  'note_project',
+  'run_check',
+  'inspect_page',
+]);
 const EDIT_TOOLS = new Set(['edit', 'write']);
 const BASH_TOOLS = new Set(['bash', 'powershell']);
 

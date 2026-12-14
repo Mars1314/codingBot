@@ -25,6 +25,11 @@ contextBridge.exposeInMainWorld('codingbot', {
     ipcRenderer.on('app:openTask', listener);
     return () => ipcRenderer.removeListener('app:openTask', listener);
   },
+  /** 某个会话浏览器的轻量状态（不截屏） */
+  browserState: (
+    taskId: string,
+  ): Promise<{ ok: boolean; open?: boolean; url?: string; title?: string; loading?: boolean; canGoBack?: boolean; canGoForward?: boolean; error?: string }> =>
+    ipcRenderer.invoke('browser:state', taskId),
   /** 某个会话浏览器的实时画面（面板轮询用） */
   browserSnapshot: (
     taskId: string,

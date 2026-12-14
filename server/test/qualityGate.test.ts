@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,7 +113,8 @@ describe('工具真的挂上了（不是只写在文档里）', () => {
     expect(src).toContain("scope: () => ({ scope: 'worker' as const, runId })");
   });
 
-  it('打工的系统提示里带上了质量底线', () => {
-    expect(src).toContain('QUALITY_BAR');
+  it('工单下发时带上了质量底线（系统提示不重复塞两份）', () => {
+    const dwSrc = readFileSync(path.resolve(import.meta.dirname, '../src/engine/dispatchWorker.ts'), 'utf8');
+    expect(dwSrc).toContain('qualityBars(');
   });
 });

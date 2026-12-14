@@ -64,14 +64,21 @@ const components: Components = {
   img: ({ alt }) => <span className="text-fg-faint">[图片：{alt || '未命名'}]</span>,
 };
 
+const REMARK_PLUGINS = [remarkGfm];
+const REHYPE_PLUGINS = [[rehypeHighlight, { detect: false, ignoreMissing: true }] as [typeof rehypeHighlight, { detect: boolean; ignoreMissing: boolean }]];
+
 /**
  * 不使用 rehype-raw，所以模型输出里的 <script>、<iframe>、onerror 等原始 HTML 只会被当成文字显示。
- * 语法高亮的语言找不到时静默忽略，不报错。
+ * 语法高亮的语言找不到时静默忽略，不报错；流式输出阶段暂缓语法高亮，结束后再高亮以减少卡顿。
  */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]} components={components}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={streaming ? undefined : REHYPE_PLUGINS}
+        components={components}
+      >
         {text}
       </ReactMarkdown>
     </div>

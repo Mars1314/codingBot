@@ -14,6 +14,7 @@
 | 文件 | 内容 |
 |---|---|
 | [REVIEW-and-todo.md](REVIEW-and-todo.md) | 总工审查：发现的问题、修了哪些、还剩什么、给执行 AI 的任务书（R1–R8） |
+| [mcp-guide.md](mcp-guide.md) | 码班 MCP 使用指南：将 Antigravity / Claude / Cursor 等外部工具接入码班当班头 |
 | [01-product.md](01-product.md) | 产品定义：做什么、为什么、怎么管住便宜模型 |
 | [open-questions.md](open-questions.md) | 需要用户拍板或实现时必须验证的问题 |
 | [eval/](eval/) | 可靠性验证：方案、任务集、混沌断网结果、小任务集结果 |

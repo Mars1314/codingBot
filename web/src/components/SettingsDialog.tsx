@@ -738,10 +738,7 @@ function MemoryTab() {
               <button
                 key={p.path}
                 className="rounded-full border border-line px-2.5 py-1 text-[11px] hover:bg-hover"
-                onClick={() => {
-                  setCur(p.path);
-                  setText('');
-                }}
+                onClick={() => void open(p.path)}
               >
                 ＋ {p.name}
               </button>
@@ -756,6 +753,13 @@ function MemoryTab() {
 export function SettingsDialog() {
   const { state, actions } = useApp();
   const [tab, setTab] = useState<Tab>('models');
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') actions.openSettings(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [actions]);
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && actions.openSettings(false)}>
       <div className="flex max-h-full w-full max-w-[760px] flex-col rounded-2xl border border-line-strong bg-card shadow-2xl">

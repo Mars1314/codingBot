@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import type { UiEvent } from '../types.js';
@@ -72,12 +73,15 @@ export function makeRunCheck(ctx: RunCheckCtx) {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let buf = '';
-      const onData = (d: Buffer) => {
-        buf += d.toString('utf8');
+      const decOut = new StringDecoder('utf8');
+      const decErr = new StringDecoder('utf8');
+      const appendText = (s: string) => {
+        if (!s) return;
+        buf += s;
         if (buf.length > KEEP_BYTES) buf = buf.slice(-KEEP_BYTES);
       };
-      child.stdout?.on('data', onData);
-      child.stderr?.on('data', onData);
+      child.stdout?.on('data', (d: Buffer) => appendText(decOut.write(d)));
+      child.stderr?.on('data', (d: Buffer) => appendText(decErr.write(d)));
 
       let timedOut = false;
       let aborted = false;

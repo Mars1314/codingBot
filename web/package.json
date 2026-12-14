@@ -1,6 +1,6 @@
 {
   "name": "codingbot-web",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,6 @@
     "test": "vitest --run"
   },
   "dependencies": {
-    "highlight.js": "^10.7.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
@@ -27,6 +26,7 @@
     "jsdom": "^29.1.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.4.0"
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
   }
 }

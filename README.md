@@ -4,7 +4,7 @@
 
 仓库目录名和数据目录仍叫 `codingBot` / `.codingbot`，这是改名前的历史原因；改数据目录会让已有用户的任务和设置找不到，所以保留。
 
-文档入口：[docs/README.md](docs/README.md)。
+文档入口：[docs/README.md](docs/README.md) · 外部工具接入：[MCP 使用指南](docs/mcp-guide.md)。
 
 ## 下载
 

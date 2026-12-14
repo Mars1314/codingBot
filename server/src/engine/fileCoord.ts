@@ -162,9 +162,23 @@ export class FileCoordinator {
     let lock = this.liveLock(phys, p.taskId);
     if (lock) {
       const holder = lock.taskId;
-      // 对方正在等我手里的文件：再等就是互相干等到超时
-      const theirs = this.waiting.get(holder);
-      if (theirs && this.liveLock(theirs, holder)?.taskId === p.taskId) {
+      // 对方（或等待链上的某个节点）正在等我手里的文件：再等就是互相干等到超时
+      const visited = new Set<string>([p.taskId]);
+      let curHolder: string | undefined = holder;
+      let cycle = false;
+      while (curHolder && !visited.has(curHolder)) {
+        visited.add(curHolder);
+        const w = this.waiting.get(curHolder);
+        if (!w) break;
+        const nextLock = this.liveLock(w, curHolder);
+        if (!nextLock) break;
+        if (nextLock.taskId === p.taskId) {
+          cycle = true;
+          break;
+        }
+        curHolder = nextLock.taskId;
+      }
+      if (cycle) {
         const reason = `文件 ${file} 正被任务「${this.title(holder)}」修改，而它也在等你正在改的文件，双方互相等待。这次修改已拦下：先把你手上这一处改完、做别的部分，稍后再改 ${file}。`;
         this.emit(p.taskId, 'blocked', file, holder, `互相等待，已拦下对 ${file} 的修改`);
         return { ok: false, reason };
@@ -295,7 +309,7 @@ export class FileCoordinator {
     this.waiting.delete(taskId);
   }
 
-  /** 任务删除：把它的记录全清掉 */
+  /** 任务或工单结束：把它的记录全清掉 */
   forget(taskId: string): void {
     this.release(taskId);
     this.seen.delete(taskId);
@@ -303,6 +317,12 @@ export class FileCoordinator {
     for (const [k, who] of this.touched) {
       who.delete(taskId);
       if (who.size === 0) this.touched.delete(k);
+    }
+    for (const k of this.overlapShown) {
+      const pair = k.split('\u0000')[0];
+      if (pair === taskId || pair.startsWith(`${taskId}|`) || pair.endsWith(`|${taskId}`)) {
+        this.overlapShown.delete(k);
+      }
     }
     this.titles.delete(taskId);
   }

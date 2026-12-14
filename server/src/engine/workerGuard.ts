@@ -87,10 +87,13 @@ export class WorkerGuard {
     if (this.calls.length > KEEP) this.calls.shift();
   }
 
-  /** 记一次工具报错（同样的错反复撞也是死循环） */
+  /** 记一次工具报错（成功时传 undefined 清空连续错误计数，避免非连续误杀） */
   error(preview: string | undefined): void {
     this.touch();
-    if (!preview) return;
+    if (!preview) {
+      this.errors.length = 0;
+      return;
+    }
     this.errors.push(preview.replace(/\s+/g, ' ').trim().slice(0, 120));
     if (this.errors.length > KEEP) this.errors.shift();
   }

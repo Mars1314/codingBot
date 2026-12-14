@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../store';
-import type { TimelineItem } from '../timeline';
-import { buildTimeline } from '../timeline';
 import { desktop, isDesktop } from '../platform';
 import { BrowserSteps } from './BrowserSteps';
 import type { ActionKind, StepItem } from './BrowserSteps';
@@ -30,18 +28,19 @@ export function BrowserTab() {
   const taskId = state.currentId;
   const events = state.events[taskId];
   const actions = useMemo(() => {
-    const { items } = buildTimeline(events ?? []);
-    return items
-      .filter((it): it is Extract<TimelineItem, { kind: 'browser_action' }> => it.kind === 'browser_action')
-      .map(
-        (it): StepItem => ({
-          seq: it.seq,
-          kind: it.action as ActionKind,
-          detail: it.detail,
-          url: it.url,
-          ...(it.title ? { title: it.title } : {}),
-        }),
-      );
+    const out: StepItem[] = [];
+    for (const ev of events ?? []) {
+      if (ev.event.t === 'browser_action') {
+        out.push({
+          seq: ev.seq,
+          kind: ev.event.kind as ActionKind,
+          detail: ev.event.detail,
+          url: ev.event.url,
+          ...(ev.event.title ? { title: ev.event.title } : {}),
+        });
+      }
+    }
+    return out;
   }, [events]);
   const [bar, setBar] = useState<BarState>(EMPTY);
   const [input, setInput] = useState('');
@@ -52,8 +51,12 @@ export function BrowserTab() {
   const desktopEnv = isDesktop();
   const latest = actions[actions.length - 1];
 
-  // 工具栏状态：主进程推送（加载中 / 标题 / 前进后退），首次进来主动取一次截图状态
+  // 工具栏状态：主进程推送（加载中 / 标题 / 前进后退），首次进来主动取一次轻量状态（不截屏）
   useEffect(() => {
+    setBar(EMPTY);
+    setInput('');
+    setEditing(false);
+    setHint(null);
     const d = desktop();
     if (!d || taskId === 'new') return;
     let alive = true;
@@ -61,15 +64,25 @@ export function BrowserTab() {
       if (!alive || s.taskId !== taskId) return;
       setBar((b) => ({ ...b, ...s }));
     });
-    void d.browserSnapshot(taskId).then((r) => {
-      if (!alive) return;
-      if (r.ok) {
-        setBar((b) => ({ ...b, url: r.url ?? b.url, title: r.title ?? b.title, loading: r.loading === true }));
-        setHint(null);
-      } else if (r.error) {
-        setHint(r.error);
-      }
-    }).catch(() => undefined);
+    const read = d.browserState ? d.browserState(taskId) : d.browserSnapshot(taskId);
+    void read
+      .then((r) => {
+        if (!alive) return;
+        if (r.ok) {
+          setBar((b) => ({
+            ...b,
+            url: r.url ?? b.url,
+            title: r.title ?? b.title,
+            loading: r.loading === true,
+            canGoBack: 'canGoBack' in r && r.canGoBack === true,
+            canGoForward: 'canGoForward' in r && r.canGoForward === true,
+          }));
+          setHint(null);
+        } else if (r.error) {
+          setHint(r.error);
+        }
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
       off();
@@ -194,7 +207,7 @@ export function BrowserTab() {
       {/* 网页内容区：主进程的 WebContentsView 会贴在这块占位上 */}
       <div className="relative min-h-0 flex-1 overflow-hidden rounded-b-xl">
         <div ref={stage} className="absolute inset-0 bg-[#171717]" />
-        {(!desktopEnv || latest === undefined) && (
+        {(!desktopEnv || (!bar.url && latest === undefined)) && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8 text-center text-[13px] leading-relaxed text-fg-subtle">
             {!desktopEnv ? (
               '网页版没有内置浏览器；桌面版里打开网页会直接显示在这里。'

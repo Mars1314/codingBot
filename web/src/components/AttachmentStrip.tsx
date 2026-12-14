@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AttachmentMeta } from '../types';
 
 /** 与后端保持一致的限制 */
@@ -120,6 +120,14 @@ export function AttachmentStrip({
 }) {
   const preview = useRef<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
+  useEffect(() => {
+    if (!zoom) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoom(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [zoom]);
   if (items.length === 0) return null;
 
   preview.current = zoom;

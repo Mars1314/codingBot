@@ -42,6 +42,7 @@ type Action =
   | { type: 'task'; task: TaskRecord; events: StoredEvent[]; context?: ContextUsageInfo | null }
   | { type: 'taskPatch'; task: TaskRecord }
   | { type: 'event'; ev: StoredEvent }
+  | { type: 'events'; batch: StoredEvent[] }
   | { type: 'settingsOpen'; open: boolean }
   | { type: 'draftProject'; path: string }
   | { type: 'toast'; text: string | null }
@@ -67,6 +68,77 @@ function patchTask(t: TaskRecord, ev: StoredEvent): TaskRecord {
   return t;
 }
 
+const MAX_CACHED_EVENT_TASKS = 6;
+
+function appendEv(list: StoredEvent[], ev: StoredEvent): StoredEvent[] {
+  const last = list.length > 0 ? list[list.length - 1] : null;
+  if (last && ev.seq <= last.seq) return list;
+  const e = ev.event;
+  if (
+    last &&
+    (e.t === 'assistant_delta' || e.t === 'thinking_delta') &&
+    last.event.t === e.t &&
+    last.event.scope === e.scope &&
+    last.event.runId === e.runId
+  ) {
+    const next = list.slice();
+    next[next.length - 1] = {
+      ...ev,
+      event: { ...last.event, delta: last.event.delta + e.delta } as StoredEvent['event'],
+    };
+    return next;
+  }
+  return [...list, ev];
+}
+
+function pruneEvents(
+  events: Record<string, StoredEvent[]>,
+  keepIds: string[],
+): Record<string, StoredEvent[]> {
+  const keys = Object.keys(events);
+  if (keys.length <= MAX_CACHED_EVENT_TASKS) return events;
+  const keep = new Set(keepIds.filter(Boolean));
+  const out: Record<string, StoredEvent[]> = {};
+  // 优先保留最近使用的任务和当前任务
+  for (const k of keys) {
+    if (keep.has(k) || Object.keys(out).length < MAX_CACHED_EVENT_TASKS) {
+      out[k] = events[k];
+    }
+  }
+  return out;
+}
+
+function applyBatch(s: State, batch: StoredEvent[]): State {
+  if (batch.length === 0) return s;
+  let nextEvents = s.events;
+  let nextContext = s.context;
+  let nextTasks = s.tasks;
+  const touchedTasks = new Map<string, StoredEvent[]>();
+
+  for (const ev of batch) {
+    const curList = touchedTasks.get(ev.taskId) ?? nextEvents[ev.taskId] ?? [];
+    const updated = appendEv(curList, ev);
+    if (updated === curList) continue;
+    touchedTasks.set(ev.taskId, updated);
+    if (ev.event.t === 'context') {
+      if (nextContext === s.context) nextContext = { ...s.context };
+      nextContext[ev.taskId] = ev.event.usage;
+    }
+    const idx = nextTasks.findIndex((t) => t.id === ev.taskId);
+    if (idx >= 0) {
+      const patched = patchTask(nextTasks[idx], ev);
+      if (patched !== nextTasks[idx]) {
+        if (nextTasks === s.tasks) nextTasks = s.tasks.slice();
+        nextTasks[idx] = patched;
+      }
+    }
+  }
+  if (touchedTasks.size === 0) return s;
+  nextEvents = { ...s.events };
+  for (const [id, list] of touchedTasks) nextEvents[id] = list;
+  return { ...s, events: nextEvents, context: nextContext, tasks: nextTasks };
+}
+
 function reducer(s: State, a: Action): State {
   switch (a.type) {
     case 'loaded':
@@ -81,27 +153,24 @@ function reducer(s: State, a: Action): State {
       return { ...s, tab: a.tab };
     case 'task': {
       const exists = s.tasks.some((t) => t.id === a.task.id);
+      const prev = s.events[a.task.id] ?? [];
+      const maxSnap = a.events.length ? a.events[a.events.length - 1].seq : 0;
+      const tail = prev.filter((e) => e.seq > maxSnap);
+      const merged = tail.length > 0 ? [...a.events, ...tail] : a.events;
+      const nextEvents = pruneEvents({ ...s.events, [a.task.id]: merged }, [a.task.id, s.currentId]);
       return {
         ...s,
         tasks: exists ? s.tasks.map((t) => (t.id === a.task.id ? a.task : t)) : [a.task, ...s.tasks],
-        events: { ...s.events, [a.task.id]: a.events },
+        events: nextEvents,
         context: a.context === undefined ? s.context : { ...s.context, [a.task.id]: a.context },
       };
     }
     case 'taskPatch':
       return { ...s, tasks: s.tasks.map((t) => (t.id === a.task.id ? a.task : t)) };
-    case 'event': {
-      const list = s.events[a.ev.taskId] ?? [];
-      const last = list.length ? list[list.length - 1].seq : 0;
-      if (a.ev.seq <= last) return s; // 重复或乱序，丢弃
-      const ctx = a.ev.event.t === 'context' ? { ...s.context, [a.ev.taskId]: a.ev.event.usage } : s.context;
-      return {
-        ...s,
-        events: { ...s.events, [a.ev.taskId]: [...list, a.ev] },
-        context: ctx,
-        tasks: s.tasks.map((t) => (t.id === a.ev.taskId ? patchTask(t, a.ev) : t)),
-      };
-    }
+    case 'event':
+      return applyBatch(s, [a.ev]);
+    case 'events':
+      return applyBatch(s, a.batch);
     case 'settingsOpen':
       return { ...s, settingsOpen: a.open };
     case 'draftProject':
@@ -169,10 +238,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const stateRef = useRef(state);
   stateRef.current = state;
   const socketRef = useRef<TaskSocket | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectSeqRef = useRef(0);
+  const selectAbortRef = useRef<AbortController | null>(null);
+  const evQueueRef = useRef<StoredEvent[]>([]);
+  const evTimerRef = useRef<number | null>(null);
 
   const toast = useCallback((text: string | null) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
     dispatch({ type: 'toast', text });
-    if (text) setTimeout(() => dispatch({ type: 'toast', text: null }), 4500);
+    if (text) {
+      toastTimerRef.current = setTimeout(() => {
+        toastTimerRef.current = null;
+        dispatch({ type: 'toast', text: null });
+      }, 4500);
+    }
   }, []);
   const fail = useCallback((e: unknown) => toast(e instanceof Error ? e.message : String(e)), [toast]);
 
@@ -188,21 +271,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const select = useCallback(
     async (id: string) => {
+      const reqSeq = ++selectSeqRef.current;
+      selectAbortRef.current?.abort();
+      selectAbortRef.current = null;
       dispatch({ type: 'select', id });
       history.replaceState(null, '', id === 'new' ? '#/' : `#/task/${id}`);
-      if (id === 'new') return;
+      if (id === 'new') {
+        socketRef.current?.unsubscribe();
+        return;
+      }
+      const ctl = new AbortController();
+      selectAbortRef.current = ctl;
       try {
-        const { task, events, context } = await getTask(id);
+        const { task, events, context } = await getTask(id, { signal: ctl.signal });
+        if (selectSeqRef.current !== reqSeq) return;
         dispatch({ type: 'task', task, events, context });
         // 刚拿到的历史还没渲染进 state，所以 since 要同时参考它，否则首次订阅会让服务端把全部历史再发一遍
         const known = events.length ? events[events.length - 1].seq : 0;
         socketRef.current?.subscribe(id, () => Math.max(known, lastSeq(id)));
         if (task.unread) {
           const updated = await api<TaskRecord>('PATCH', `/api/tasks/${id}`, { unread: false });
-          dispatch({ type: 'taskPatch', task: updated });
+          if (selectSeqRef.current === reqSeq) dispatch({ type: 'taskPatch', task: updated });
         }
       } catch (e) {
-        fail(e);
+        if (e instanceof DOMException && e.name === 'AbortError') return;
+        if (selectSeqRef.current === reqSeq) fail(e);
       }
     },
     [fail],
@@ -227,9 +320,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const flushEvents = () => {
+      evTimerRef.current = null;
+      const batch = evQueueRef.current;
+      if (batch.length === 0) return;
+      evQueueRef.current = [];
+      dispatch({ type: 'events', batch });
+    };
     socketRef.current = new TaskSocket(
-      (ev) => dispatch({ type: 'event', ev }),
-      (online) => dispatch({ type: 'online', online }),
+      (ev) => {
+        evQueueRef.current.push(ev);
+        if (evTimerRef.current === null) {
+          evTimerRef.current = window.setTimeout(flushEvents, 16);
+        }
+      },
+      (online) => {
+        dispatch({ type: 'online', online });
+        if (online) {
+          getTasks()
+            .then((tasks) => {
+              maybeNotify(tasks);
+              dispatch({ type: 'tasks', tasks });
+            })
+            .catch(() => undefined);
+        }
+      },
     );
     // 刷新页面后回到原来的位置：#/task/<id> 或 #/settings
     reload()
@@ -240,6 +355,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       })
       .catch(fail);
     const timer = setInterval(() => {
+      if (document.hidden) return;
       getTasks()
         .then((tasks) => {
           maybeNotify(tasks);
@@ -249,14 +365,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }, 3000);
     const offOpen = desktop()?.onOpenTask((id) => void selectRef.current(id));
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'n') {
         e.preventDefault();
         void selectRef.current('new');
+      } else if (k === ',') {
+        e.preventDefault();
+        dispatch({ type: 'settingsOpen', open: true });
+      } else if (k === '1') {
+        e.preventDefault();
+        dispatch({ type: 'tab', tab: 'chat' });
+      } else if (k === '2' && stateRef.current.currentId !== 'new') {
+        e.preventDefault();
+        dispatch({ type: 'tab', tab: 'browser' });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => {
       clearInterval(timer);
+      if (evTimerRef.current !== null) {
+        clearTimeout(evTimerRef.current);
+        evTimerRef.current = null;
+      }
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      selectAbortRef.current?.abort();
       window.removeEventListener('keydown', onKey);
       offOpen?.();
       socketRef.current?.close();
@@ -340,6 +476,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       removeTask: async (id, removeWorktree) => {
         try {
           await api('DELETE', `/api/tasks/${id}?removeWorktree=${removeWorktree}`);
+          socketRef.current?.unsubscribe(id);
           // 任务删了，它的浏览器分区也不能留着继续跑
           void desktop()?.browserDrop(id).catch(() => undefined);
           dispatch({ type: 'removeTask', id });
@@ -399,5 +536,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [reload, select, fail, toast],
   );
 
-  return <Ctx.Provider value={{ state, actions }}>{children}</Ctx.Provider>;
+  const value = useMemo(() => ({ state, actions }), [state, actions]);
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

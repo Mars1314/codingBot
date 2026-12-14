@@ -3,7 +3,7 @@
 // `UNKNOWN: unknown error, open ...maban.exe`（asar integrity 写入），复现 4 次；
 // 同一个写入单独跑却能成功，说明是它自己留下的文件句柄。这里改成确定性流程：
 //   拷贝 electron → 改 exe 名 → 打 app.asar → 写图标/版本 → 交给 electron-builder 只出 NSIS。
-import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -30,10 +30,20 @@ const to = path.join(out, 'maban.exe');
 if (!existsSync(from)) throw new Error(`electron.exe 不存在：${from}`);
 renameSync(from, to);
 
+// 只保留中英文界面语言包，省掉 ~45 MB 用不到的 Chromium 多语言资源
+const localesDir = path.join(out, 'locales');
+if (existsSync(localesDir)) {
+  const keep = new Set(['zh-CN.pak', 'en-US.pak']);
+  for (const name of readdirSync(localesDir)) {
+    if (!keep.has(name)) rmSync(path.join(localesDir, name), { force: true });
+  }
+}
+rmSync(path.join(out, 'resources', 'default_app.asar'), { force: true });
+
 // app.asar：整个 stage（dist / static / web / server / node_modules / package.json）
 const asarPath = path.join(out, 'resources', 'app.asar');
 rmSync(asarPath, { force: true });
-await asar.createPackageWithOptions(stage, asarPath, { unpack: '*.node' });
+await asar.createPackageWithOptions(stage, asarPath, { unpack: '**/*.{node,wasm}' });
 
 console.log('win-unpacked 组装完成:', out);
 console.log('exe:', to);

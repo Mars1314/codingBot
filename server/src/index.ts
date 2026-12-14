@@ -1,6 +1,7 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { buildApp } from './api/app.js';
 import { acquireDataDirLock } from './lock.js';
-import { dataDir } from './paths.js';
+import { dataDir, paths } from './paths.js';
 import { Services } from './services.js';
 
 const HOST = '127.0.0.1'; // 只监听本机
@@ -27,6 +28,17 @@ async function main() {
   await app.listen({ host: HOST, port: PORT });
   const addr = app.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : PORT;
+  const serverFile = paths.serverFile();
+  try {
+    mkdirSync(dataDir(), { recursive: true });
+    writeFileSync(
+      serverFile,
+      JSON.stringify({ pid: process.pid, port, baseUrl: `http://${HOST}:${port}`, startedAt: Date.now() }, null, 2),
+      'utf8',
+    );
+  } catch {
+    /* 发现文件写失败不影响服务本身 */
+  }
   console.log(`codingBot 已启动：http://${HOST}:${port}  数据目录：${dataDir()}`);
   tell({ type: 'ready', port });
 
@@ -35,6 +47,12 @@ async function main() {
     if (closing) return;
     closing = true;
     console.log('正在关闭…');
+    try {
+      const cur = JSON.parse(readFileSync(serverFile, 'utf8')) as { pid?: number };
+      if (cur.pid === process.pid) rmSync(serverFile, { force: true });
+    } catch {
+      /* 忽略 */
+    }
     await svc.shutdown().catch(() => undefined);
     await app.close().catch(() => undefined);
     process.exit(0);

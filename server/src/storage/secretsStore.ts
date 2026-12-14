@@ -1,4 +1,3 @@
-import { promises as fs } from 'node:fs';
 import { paths } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
@@ -50,8 +49,7 @@ export class SecretsStore {
     await withLock(paths.secretsFile(), async () => {
       const cur = await this.all();
       cur[id] = k;
-      await writeJsonAtomic(paths.secretsFile(), cur);
-      await fs.chmod(paths.secretsFile(), 0o600).catch(() => undefined);
+      await writeJsonAtomic(paths.secretsFile(), cur, { mode: 0o600 });
     });
   }
 
@@ -61,7 +59,7 @@ export class SecretsStore {
       const cur = await this.all();
       if (!(id in cur)) return false;
       delete cur[id];
-      await writeJsonAtomic(paths.secretsFile(), cur);
+      await writeJsonAtomic(paths.secretsFile(), cur, { mode: 0o600 });
       return true;
     });
   }

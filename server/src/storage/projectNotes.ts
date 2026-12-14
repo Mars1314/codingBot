@@ -200,6 +200,17 @@ function notesKey(projectPath: string): string {
   return process.platform === 'win32' ? abs.toLowerCase() : abs;
 }
 
+async function writeTextAtomic(file: string, text: string): Promise<void> {
+  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  await fs.writeFile(tmp, text, 'utf8');
+  try {
+    await fs.rename(tmp, file);
+  } catch (e) {
+    await fs.rm(tmp, { force: true });
+    throw e;
+  }
+}
+
 async function appendNoteLocked(projectPath: string, section: NoteSection, text: string): Promise<void> {
   await ensureProjectNotes(projectPath);
   const file = notesPath(projectPath);
@@ -213,7 +224,7 @@ async function appendNoteLocked(projectPath: string, section: NoteSection, text:
   const start = lines.findIndex((l) => l.trim() === title);
   if (start === -1) {
     const joined = current.endsWith('\n') ? current : `${current}\n`;
-    await fs.writeFile(file, `${joined}\n${title}\n\n${entry}`, 'utf8');
+    await writeTextAtomic(file, `${joined}\n${title}\n\n${entry}`);
     return;
   }
   // 找下一节标题（或文件末尾）
@@ -229,16 +240,17 @@ async function appendNoteLocked(projectPath: string, section: NoteSection, text:
   const after = lines.slice(end);
   const nextMiddle = middle ? `${middle}\n\n${entry}` : `\n${entry}`;
   const rebuilt = [...before, ...nextMiddle.split('\n'), ...after].join('\n');
-  await fs.writeFile(file, rebuilt, 'utf8');
+  await writeTextAtomic(file, rebuilt);
 }
 
 /** 给系统提示用的笔记片段：固定三节 + 最近几次会话 + 工具箱，最新的内容优先保留 */
 export function notesSection(
   notes: string,
-  opts?: { tools?: Array<{ file: string; summary: string }>; toolsPath?: string },
+  opts?: { tools?: Array<{ file: string; summary: string }>; toolsPath?: string; includeSessions?: boolean; limit?: number },
 ): string {
   const text = notes.trim();
   if (!text) return '';
+  const limit = opts?.limit ?? NOTES_PROMPT_LIMIT;
 
   const fullSections = ['项目概况', '关键决策', '踩过的坑'];
   const sessions = splitNotesSections(text);
@@ -249,13 +261,13 @@ export function notesSection(
     const body = section.body.trim();
     if (body) kept.push(`## ${section.title}\n${body}`);
   }
-  const sessionBody = sessions.find((s) => s.title === '会话纪要')?.body ?? '';
-  const recent = splitSessions(sessionBody).slice(-RECENT_SESSIONS);
+  const sessionBody = opts?.includeSessions === false ? '' : (sessions.find((s) => s.title === '会话纪要')?.body ?? '');
+  const recent = sessionBody ? splitSessions(sessionBody).slice(-RECENT_SESSIONS) : [];
 
   let body: string;
   if (kept.length === 0 && recent.length === 0) {
     // 不是标准结构（人工改过 / 测试数据），整段按原样保留，只做尾部截断
-    body = clipTail(text, NOTES_PROMPT_LIMIT);
+    body = clipTail(text, limit);
   } else {
     const parts = clipFullSections(kept);
     if (recent.length > 0) {
@@ -267,7 +279,7 @@ export function notesSection(
   }
 
   body = `${body}${toolboxSection(opts)}`;
-  if (body.length > NOTES_PROMPT_LIMIT) body = clipTail(body, NOTES_PROMPT_LIMIT);
+  if (body.length > limit) body = clipTail(body, limit);
   return `\n\n## 这个项目的笔记（以前会话留下的，先看这个，别重复摸索）\n${body}`;
 }
 

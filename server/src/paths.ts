@@ -31,6 +31,7 @@ function assertAttachmentId(id: string): string {
 export const paths = {
   settingsFile: () => path.join(dataDir(), 'settings.json'),
   secretsFile: () => path.join(dataDir(), 'secrets.json'),
+  serverFile: () => path.join(dataDir(), 'server.json'),
   piAgentDir: () => path.join(dataDir(), 'pi-agent'),
   tasksDir: () => path.join(dataDir(), 'tasks'),
   taskDir: (id: string) => path.join(dataDir(), 'tasks', assertTaskId(id)),

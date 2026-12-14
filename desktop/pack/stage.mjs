@@ -1,7 +1,7 @@
 // 组装打包用的 app 目录：dist/ static/ server/ web/ + package.json + 生产依赖
 // 用法：node stage.mjs [输出目录]   （先在仓库根目录 npm run build）
 import { execSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,4 +25,22 @@ cpSync(path.join(root, 'web/dist'), path.join(out, 'web'), { recursive: true });
 cpSync(path.join(root, 'server/dist'), path.join(out, 'server'), { recursive: true });
 writeFileSync(path.join(out, 'server/package.json'), JSON.stringify({ type: 'module' }));
 execSync('npm install --omit=dev --no-audit --no-fund', { cwd: out, stdio: 'inherit' });
+
+// 裁剪运行时不需要的 .d.ts / .map / @types，减小 app.asar 体积
+function pruneNodeModules(dir) {
+  if (!existsSync(dir)) return;
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      if (ent.name === '@types') {
+        rmSync(p, { recursive: true, force: true });
+      } else {
+        pruneNodeModules(p);
+      }
+    } else if (ent.isFile() && /\.(d\.ts|d\.mts|d\.cts|map)$/i.test(ent.name)) {
+      rmSync(p, { force: true });
+    }
+  }
+}
+pruneNodeModules(path.join(out, 'node_modules'));
 console.log('staged ->', out);

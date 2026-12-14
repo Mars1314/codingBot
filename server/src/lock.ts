@@ -48,7 +48,7 @@ function processCreateTimeMs(pid: number): number | null {
       const out = execFileSync(
         'powershell',
         ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 3000 },
       ).trim();
       const fileTime = Number(out);
       if (!Number.isFinite(fileTime) || fileTime <= 0) return null;
@@ -57,6 +57,7 @@ function processCreateTimeMs(pid: number): number | null {
     const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
     }).trim();
     const t = Date.parse(out);
     return Number.isFinite(t) ? t : null;
@@ -76,13 +77,21 @@ function processCreateTimeMs(pid: number): number | null {
  *   - 创建时间早于本次开机 → 是上个开机周期的旧记录，老进程肯定没了；
  *   - 创建时间明显晚于记录时间 → 是后来复用了同一 pid 的新进程，不是原持有者。
  */
-function isSameLiveProcess(pid: number, startedAt: number): boolean {
+function isSameLiveProcess(pid: number, startedAt: number, cache?: Map<string, number | null>): boolean {
   if (!isAlive(pid)) return false;
   if (!startedAt) return true;
-  const created = processCreateTimeMs(pid);
-  if (created === null) return true;
+  // 先比记录里的 startedAt 与本次开机时间：如果锁是在上次开机周期写下的，老进程不可能还活着
   const boot = Date.now() - os.uptime() * 1000;
-  if (created < boot) return false;
+  if (startedAt < boot - 5_000) return false;
+  const key = `${pid}:${startedAt}`;
+  let created: number | null;
+  if (cache && cache.has(key)) {
+    created = cache.get(key) ?? null;
+  } else {
+    created = processCreateTimeMs(pid);
+    cache?.set(key, created);
+  }
+  if (created === null) return true;
   return created <= startedAt + 60_000;
 }
 
@@ -95,6 +104,7 @@ export async function acquireDataDirLock(dir: string, waitMs = 5000): Promise<()
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'server.lock');
   const deadline = Date.now() + waitMs;
+  const createCache = new Map<string, number | null>();
   for (;;) {
     try {
       const fd = openSync(file, 'wx');
@@ -119,7 +129,7 @@ export async function acquireDataDirLock(dir: string, waitMs = 5000): Promise<()
     }
     const pid = readHolder(file);
     const startedAt = readStartedAt(file);
-    if (pid && pid !== process.pid && isSameLiveProcess(pid, startedAt)) {
+    if (pid && pid !== process.pid && isSameLiveProcess(pid, startedAt, createCache)) {
       if (Date.now() >= deadline) throw new DataDirInUseError(pid, dir);
       await new Promise((r) => setTimeout(r, 250));
       continue;

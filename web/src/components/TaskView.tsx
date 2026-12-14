@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../store';
 import { buildTimeline, latestPlan, supervisorRetry } from '../timeline';
 import type { RunDetail, TimelineItem } from '../timeline';
 import type { AttachmentMeta } from '../types';
 import { ApprovalCard } from './ApprovalCard';
-import { ChangesPanel } from './ChangesPanel';
 import { Composer } from './Composer';
 import { CopyButton, Markdown } from './Markdown';
 import { PlanList } from './PlanList';
@@ -22,6 +21,8 @@ import { TaskSidePanel } from './TaskSidePanel';
 import { WorkerRunCard } from './WorkerRunCard';
 import { BatchBoard } from './BatchBoard';
 import { useMediaQuery } from '../useMediaQuery';
+
+const ChangesPanel = lazy(() => import('./ChangesPanel').then((m) => ({ default: m.ChangesPanel })));
 
 /**
  * 一条用户消息下面的附件。图片显示缩略图（点开大图，Esc 关闭），其它文件显示卡片（点击下载）。
@@ -407,20 +408,17 @@ export function TaskView() {
   // 清单与主模型重试都直接从事件流里取，不引入额外状态，刷新/重连后仍然一致
   const plan = useMemo(() => latestPlan(events ?? []), [events]);
   const retry = useMemo(() => supervisorRetry(events ?? []), [events]);
-  // 本会话浏览器做过什么：用户要能看到「它打开了哪个页面、加载完成没有」
-  const browserActions = useMemo(
-    () =>
-      items
-        .filter((it): it is Extract<TimelineItem, { kind: 'browser_action' }> => it.kind === 'browser_action')
-        .map((it) => ({ seq: it.seq, kind: it.action, detail: it.detail, url: it.url, ...(it.title ? { title: it.title } : {}) })),
-    [items],
-  );
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
   const [showChanges, setShowChanges] = useState(false);
   // ≥1280px 时把清单、工单、花费、工作区收进右侧信息栏；窄屏仍是单列
   const wide = useMediaQuery('(min-width: 1280px)');
+
+  useEffect(() => {
+    stick.current = true;
+    setAtBottom(true);
+  }, [state.currentId]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -518,13 +516,13 @@ export function TaskView() {
                       );
                     case 'sup':
                       return (
-                        <div key={it.seq} className="anim-msg my-2.5 flex gap-2">
+                        <div key={it.seq} className="anim-msg group my-2.5 flex gap-2">
                           <span className="mt-0.5 h-5 shrink-0 rounded bg-surface px-1.5 text-[11px] leading-5">主</span>
                           <div className="min-w-0 flex-1">
-                            <Markdown text={it.text} />
+                            <Markdown text={it.text} streaming={!it.done} />
                             {!it.done && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-subtle align-middle" />}
                             {it.done && it.text.trim() && (
-                              <div className="mt-0.5 opacity-0 transition-opacity hover:opacity-100">
+                              <div className="mt-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                                 <CopyButton text={it.text} />
                               </div>
                             )}
@@ -709,13 +707,17 @@ export function TaskView() {
               )}
               {/* 清单只在一边渲染：宽屏在右侧信息栏里，否则在输入框上方 */}
               {!wide && plan && plan.length > 0 && <PlanList items={plan} taskActive={active} />}
-              <Composer mode="task" />
+              <Composer key={task.id} mode="task" />
             </div>
           </div>
         </div>
         {wide && <TaskSidePanel task={task} plan={plan} runs={runs} active={active} onOpenChanges={() => setShowChanges(true)} />}
       </div>
-      {showChanges && <ChangesPanel taskId={task.id} onClose={() => setShowChanges(false)} />}
+      {showChanges && (
+        <Suspense fallback={null}>
+          <ChangesPanel taskId={task.id} onClose={() => setShowChanges(false)} />
+        </Suspense>
+      )}
       {ctx && <span className="hidden">{ctx.contextWindow}</span>}
     </div>
   );

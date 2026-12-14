@@ -31,9 +31,22 @@ export class ProjectStore {
     return v && typeof v === 'object' ? v : {};
   }
 
-  async list(): Promise<string[]> {
-    const v = await this.read();
+  private extractRecent(v: ProjectsFile): string[] {
     return Array.isArray(v.recent) ? v.recent.filter((x): x is string => typeof x === 'string') : [];
+  }
+
+  private extractChecks(v: ProjectsFile): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (v.checks && typeof v.checks === 'object') {
+      for (const [k, c] of Object.entries(v.checks as Record<string, unknown>)) {
+        if (typeof c === 'string' && c.trim()) out[k] = c;
+      }
+    }
+    return out;
+  }
+
+  async list(): Promise<string[]> {
+    return this.extractRecent(await this.read());
   }
 
   /** 放到最前面；目录必须存在 */
@@ -43,7 +56,7 @@ export class ProjectStore {
     if (!st?.isDirectory()) throw new Error(`目录不存在：${p}`);
     await withLock(file(), async () => {
       const v = await this.read();
-      const cur = (await this.list()).filter((x) => projectKey(x) !== projectKey(abs));
+      const cur = this.extractRecent(v).filter((x) => projectKey(x) !== projectKey(abs));
       await writeJsonAtomic(file(), { ...v, recent: [abs, ...cur].slice(0, MAX_RECENT) });
     });
     return abs;
@@ -52,21 +65,14 @@ export class ProjectStore {
   async remove(p: string): Promise<void> {
     await withLock(file(), async () => {
       const v = await this.read();
-      const cur = (await this.list()).filter((x) => projectKey(x) !== projectKey(p));
+      const cur = this.extractRecent(v).filter((x) => projectKey(x) !== projectKey(p));
       await writeJsonAtomic(file(), { ...v, recent: cur });
     });
   }
 
   /** 所有项目的检查命令，键是 projectKey */
   async checks(): Promise<Record<string, string>> {
-    const v = await this.read();
-    const out: Record<string, string> = {};
-    if (v.checks && typeof v.checks === 'object') {
-      for (const [k, c] of Object.entries(v.checks as Record<string, unknown>)) {
-        if (typeof c === 'string' && c.trim()) out[k] = c;
-      }
-    }
-    return out;
+    return this.extractChecks(await this.read());
   }
 
   /** 这个项目自己的检查命令；没配返回 null（调用方再退回全局默认值） */
@@ -84,7 +90,7 @@ export class ProjectStore {
     if (!st?.isDirectory()) throw new ProjectCheckError(`目录不存在：${p}`);
     await withLock(file(), async () => {
       const v = await this.read();
-      const checks = { ...(await this.checks()) };
+      const checks = { ...this.extractChecks(v) };
       if (c) checks[projectKey(abs)] = c;
       else delete checks[projectKey(abs)];
       await writeJsonAtomic(file(), { ...v, checks });

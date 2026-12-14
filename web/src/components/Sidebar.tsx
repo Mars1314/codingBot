@@ -211,11 +211,17 @@ function Group({ title, tasks, defaultShow }: { title: string; tasks: TaskRecord
 export function Sidebar() {
   const { state, actions } = useApp();
   const [q, setQ] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
 
+  const archivedCount = useMemo(() => state.tasks.filter((t) => t.archived).length, [state.tasks]);
   const visible = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return state.tasks.filter((t) => !t.archived && (!s || t.title.toLowerCase().includes(s)));
-  }, [state.tasks, q]);
+    return state.tasks.filter(
+      (t) =>
+        (showArchived ? t.archived : !t.archived) &&
+        (!s || t.title.toLowerCase().includes(s) || projectName(t.projectPath || '').toLowerCase().includes(s)),
+    );
+  }, [state.tasks, q, showArchived]);
 
   const pinned = visible.filter((t) => t.pinned);
   const rest = visible.filter((t) => !t.pinned);
@@ -269,6 +275,17 @@ export function Sidebar() {
           ⚙ 设置
         </button>
       </div>
+      {(archivedCount > 0 || showArchived) && (
+        <div className="border-t border-line/60 px-4 py-1.5 text-[11px] text-fg-faint">
+          <button
+            type="button"
+            onClick={() => setShowArchived((v) => !v)}
+            className="hover:text-fg"
+          >
+            {showArchived ? '← 返回活跃任务' : `查看已归档（${archivedCount}）`}
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

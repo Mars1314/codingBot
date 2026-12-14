@@ -97,11 +97,14 @@ export async function taskChanges(task: TaskRecord): Promise<ChangesResult> {
 
   const untracked = (await git(root, ['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean);
   for (const p of untracked) {
+    if (diff.length > MAX_DIFF) {
+      files.set(p, { path: p, status: 'A', additions: 0, deletions: 0 });
+      continue;
+    }
     const r = await gitAllowFail(root, ['diff', '--no-index', '--', '/dev/null', p]);
     diff += r.stdout;
     const added = r.stdout.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).length;
     files.set(p, { path: p, status: 'A', additions: added, deletions: 0 });
-    if (diff.length > MAX_DIFF) break;
   }
   const truncated = diff.length > MAX_DIFF;
   return { available: true, base, files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)), diff: truncated ? diff.slice(0, MAX_DIFF) : diff, truncated };

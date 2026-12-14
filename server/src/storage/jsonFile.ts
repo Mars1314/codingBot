@@ -46,11 +46,11 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
 }
 
 /** 先写临时文件再 rename。序列化失败时不会碰到旧文件。 */
-export async function writeJsonAtomic(file: string, data: unknown): Promise<void> {
+export async function writeJsonAtomic(file: string, data: unknown, opts?: { mode?: number }): Promise<void> {
   const text = JSON.stringify(data, null, 2);
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  await fs.writeFile(tmp, text, 'utf8');
+  await fs.writeFile(tmp, text, opts?.mode !== undefined ? { encoding: 'utf8', mode: opts.mode } : 'utf8');
   try {
     await renameWithRetry(tmp, file);
   } catch (e) {
@@ -59,7 +59,27 @@ export async function writeJsonAtomic(file: string, data: unknown): Promise<void
   }
 }
 
+const ensuredDirs = new Set<string>();
 export async function appendLine(file: string, line: string): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.appendFile(file, line + '\n', 'utf8');
+  await appendLines(file, [line]);
+}
+
+export async function appendLines(file: string, lines: string[]): Promise<void> {
+  if (lines.length === 0) return;
+  const dir = path.dirname(file);
+  if (!ensuredDirs.has(dir)) {
+    await fs.mkdir(dir, { recursive: true });
+    ensuredDirs.add(dir);
+  }
+  const chunk = lines.join('\n') + '\n';
+  try {
+    await fs.appendFile(file, chunk, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.appendFile(file, chunk, 'utf8');
+      return;
+    }
+    throw e;
+  }
 }

@@ -36,7 +36,8 @@ function useBrowserBusy(taskId: string): boolean {
     const off = d.onBrowserState((s) => {
       if (alive && s.taskId === taskId) setBusy(s.loading);
     });
-    void d.browserSnapshot(taskId).then((r) => {
+    const read = d.browserState ? d.browserState(taskId) : d.browserSnapshot(taskId);
+    void read.then((r) => {
       if (alive) setBusy(r.ok && r.loading === true);
     }).catch(() => undefined);
     return () => {

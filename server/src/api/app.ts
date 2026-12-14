@@ -393,19 +393,21 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const body = asObject(req.body);
     const prompt = reqString(body.prompt, '需求', 20000);
     const projectPath = reqString(body.projectPath, '项目路径', 1000);
+    const external = body.external === true;
     const supervisor = body.supervisor !== undefined && body.supervisor !== null ? validateModelRefStrict(body.supervisor, '班头') : svc.settings.supervisor;
     const worker = body.worker !== undefined && body.worker !== null ? validateModelRefStrict(body.worker, '工人') : svc.settings.worker;
     const permissionMode = body.permissionMode !== undefined ? validatePermissionMode(body.permissionMode) : svc.settings.permissionMode;
     const mode = body.mode !== undefined ? validateTaskMode(body.mode) : (svc.settings.mode ?? 'crew');
-    if (!supervisor) throw bad('请先选择班头');
+    if (!external && !supervisor) throw bad('请先选择班头');
     if (!worker) throw bad('请先选择工人');
+    const supRef = supervisor ?? worker;
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
     if (body.workspace !== undefined && body.workspace !== 'isolated' && body.workspace !== 'inplace') {
       throw bad('workspace 只能是 isolated（独立 worktree）或 inplace（直接在原目录里改）');
     }
     const workspace = body.workspace as 'isolated' | 'inplace' | undefined;
     // 有图片但主模型看不了：必须在这里拒绝，不能悄悄丢掉图片，也不能先留下任务
-    await assertImagesSupported(svc, supervisor, attachmentIds);
+    if (!external) await assertImagesSupported(svc, supRef, attachmentIds);
     // 隔离的任务从最后一次提交开始，看不到还没提交的改动。没说清要哪种就先问，不悄悄在旧代码上开工
     if (workspace === undefined) {
       const files = await uncommittedChanges(projectPath).catch(() => [] as string[]);
@@ -417,7 +419,17 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
       }
     }
     try {
-      const runner = await svc.manager.create({ prompt, projectPath, supervisor, worker, permissionMode, mode, attachmentIds, ...(workspace ? { workspace } : {}) });
+      const runner = await svc.manager.create({
+        prompt,
+        projectPath,
+        supervisor: supRef,
+        worker,
+        permissionMode,
+        mode,
+        attachmentIds,
+        ...(workspace ? { workspace } : {}),
+        ...(external ? { external: true } : {}),
+      });
       await svc.projects.touch(projectPath).catch(() => undefined);
       await svc.rememberPermissionMode(permissionMode);
       await svc.rememberMode(mode);
@@ -517,8 +529,8 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
     const kind = body.kind;
-    if (kind !== 'open' && kind !== 'loaded' && kind !== 'error' && kind !== 'closed') {
-      throw new HttpError(400, 'kind 只能是 open / loaded / error / closed');
+    if (kind !== 'open' && kind !== 'loaded' && kind !== 'error' && kind !== 'navigate' && kind !== 'closed') {
+      throw new HttpError(400, 'kind 只能是 open / loaded / error / navigate / closed');
     }
     const detail = typeof body.detail === 'string' ? body.detail.slice(0, 500) : '';
     const url = typeof body.url === 'string' ? body.url.slice(0, 2000) : '';
@@ -531,6 +543,55 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf((req.params as { id: string }).id);
     try {
       return { context: await r.compact() };
+    } catch (e) {
+      throw toHttp(e);
+    }
+  });
+
+  // ---------------------------------------------------------------- 外部班头（Antigravity MCP）直连接口
+  app.post('/api/tasks/:id/external/dispatch', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    const body = asObject(req.body);
+    if (!Array.isArray(body.orders) || body.orders.length === 0 || body.orders.length > 4) {
+      throw bad('orders 必须是 1~4 张工单的数组');
+    }
+    const title = typeof body.title === 'string' ? body.title : undefined;
+    const step = typeof body.step === 'number' && Number.isInteger(body.step) && body.step >= 1 ? body.step : undefined;
+    try {
+      const res = await r.externalDispatch(body.orders as never, { title, step });
+      return { ...res, task: r.task };
+    } catch (e) {
+      throw toHttp(e);
+    }
+  });
+
+  app.post('/api/tasks/:id/external/plan', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    const body = asObject(req.body);
+    if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 12) {
+      throw bad('items 必须是 1~12 项的清单数组');
+    }
+    const items = body.items.map((raw) => {
+      const o = asObject(raw);
+      const status: 'pending' | 'in_progress' | 'done' =
+        o.status === 'pending' || o.status === 'in_progress' || o.status === 'done' ? o.status : 'pending';
+      return { text: reqString(o.text, '清单步骤文字', 120), status };
+    });
+    return { plan: await r.externalUpdatePlan(items) };
+  });
+
+  app.post('/api/tasks/:id/external/check', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    return r.externalRunCheck();
+  });
+
+  app.post('/api/tasks/:id/external/finish', async (req) => {
+    const r = runnerOf((req.params as { id: string }).id);
+    const body = req.body ? asObject(req.body) : {};
+    const summary = typeof body.summary === 'string' ? body.summary : undefined;
+    try {
+      await r.externalFinish(summary);
+      return { ok: true, task: r.task };
     } catch (e) {
       throw toHttp(e);
     }
@@ -612,16 +673,27 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   // ------------------------------------------------------------ WebSocket
   app.get('/ws', { websocket: true }, (socket) => {
     const subs = new Map<string, () => void>();
+    const subGen = new Map<string, number>();
+    let closed = false;
     const send = (obj: unknown) => {
-      if (socket.readyState === 1) socket.send(JSON.stringify(obj));
+      if (!closed && socket.readyState === 1) socket.send(JSON.stringify(obj));
+    };
+
+    const unsubTask = (taskId: string) => {
+      subGen.set(taskId, (subGen.get(taskId) ?? 0) + 1);
+      subs.get(taskId)?.();
+      subs.delete(taskId);
     };
 
     async function subscribe(taskId: string, since: number) {
-      subs.get(taskId)?.();
+      unsubTask(taskId);
+      const gen = (subGen.get(taskId) ?? 0) + 1;
+      subGen.set(taskId, gen);
       let lastSent = since;
       let replaying = true;
       const buffer: StoredEvent[] = [];
       const deliver = (e: StoredEvent) => {
+        if (closed || subGen.get(taskId) !== gen) return;
         if (e.seq > lastSent) {
           lastSent = e.seq;
           send(e);
@@ -630,7 +702,12 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
       // 先订阅再读历史：期间到达的事件进缓冲，之后按 seq 去重
       const unsub = svc.hub.subscribe(taskId, (e) => (replaying ? buffer.push(e) : deliver(e)));
       subs.set(taskId, unsub);
-      for (const e of await svc.store.readEvents(taskId, since)) deliver(e);
+      const history = await svc.store.readEvents(taskId, since);
+      if (closed || subGen.get(taskId) !== gen) {
+        unsub();
+        return;
+      }
+      for (const e of history) deliver(e);
       replaying = false;
       for (const e of buffer) deliver(e);
     }
@@ -652,11 +729,14 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
         const since = typeof msg.since === 'number' && Number.isInteger(msg.since) && msg.since >= 0 ? msg.since : 0;
         void subscribe(id, since).catch(() => send({ error: '订阅失败', taskId: id }));
       } else if (typeof msg.unsubscribe === 'string') {
-        subs.get(msg.unsubscribe)?.();
-        subs.delete(msg.unsubscribe);
+        unsubTask(msg.unsubscribe);
       }
     });
+    socket.on('error', () => {
+      closed = true;
+    });
     socket.on('close', () => {
+      closed = true;
       for (const u of subs.values()) u();
       subs.clear();
     });

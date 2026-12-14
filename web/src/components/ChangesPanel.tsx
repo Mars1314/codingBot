@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import type { ChangesResult } from '../types';
 
@@ -8,18 +8,39 @@ const STATUS_TEXT: Record<string, string> = { A: '新增', M: '修改', D: '删�
 export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const [data, setData] = useState<ChangesResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [openFile, setOpenFile] = useState<string | null>(null);
+  const [openFiles, setOpenFiles] = useState<Set<string>>(() => new Set());
+  const [loading, setLoading] = useState(true);
   const [openRecord, setOpenRecord] = useState<number | null>(null);
 
-  useEffect(() => {
-    let alive = true;
+  const load = useCallback(() => {
+    setLoading(true);
+    setErr(null);
     api<ChangesResult>('GET', `/api/tasks/${taskId}/changes`)
-      .then((r) => alive && setData(r))
-      .catch((e) => alive && setErr(e instanceof Error ? e.message : String(e)));
-    return () => {
-      alive = false;
-    };
+      .then((r) => setData(r))
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setLoading(false));
   }, [taskId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const toggleFile = (p: string) => {
+    setOpenFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(p)) next.delete(p);
+      else next.add(p);
+      return next;
+    });
+  };
 
   const byFile = useMemo(() => {
     if (!data?.diff) return new Map<string, string[]>();
@@ -41,7 +62,17 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
       <div className="flex max-h-full w-full max-w-[860px] flex-col rounded-2xl border border-line-strong bg-card shadow-2xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3">
           <div className="text-[15px] font-medium">改动</div>
-          <button className="rounded-md px-2 py-1 text-fg-subtle hover:bg-hover" onClick={onClose}>✕</button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={load}
+              disabled={loading}
+              className="rounded-md px-2 py-1 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg disabled:opacity-50"
+            >
+              {loading ? '刷新中…' : '刷新'}
+            </button>
+            <button className="rounded-md px-2 py-1 text-fg-subtle hover:bg-hover" onClick={onClose}>✕</button>
+          </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {err && <div className="rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
@@ -50,21 +81,22 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
           {data?.available && data.files.length === 0 && <div className="text-[13px] text-fg-subtle">这个任务还没有改动。</div>}
           {data?.available && data.files.length > 0 && (
             <div className="space-y-1">
-              {data.files.map((f) => (
-                <div key={f.path} className="rounded-lg border border-line bg-surface">
-                  <button
-                    type="button"
-                    onClick={() => setOpenFile((v) => (v === f.path ? null : f.path))}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-[12px]"
-                  >
-                    <span className="w-[52px] shrink-0 text-[11px] text-fg-faint">{STATUS_TEXT[f.status] ?? f.status}</span>
-                    <span className="min-w-0 flex-1 truncate">{f.path}</span>
-                    <span className="shrink-0 text-ok">+{f.additions}</span>
-                    <span className="shrink-0 text-err">-{f.deletions}</span>
-                    <span className="shrink-0 text-[10px] text-fg-faint">{openFile === f.path ? '▾' : '▸'}</span>
-                  </button>
-                  <div className={`collapse ${openFile === f.path ? 'open' : ''}`}>
-                    <div className="collapse-inner">
+              {data.files.map((f) => {
+                const isOpen = openFiles.has(f.path);
+                return (
+                  <div key={f.path} className="rounded-lg border border-line bg-surface">
+                    <button
+                      type="button"
+                      onClick={() => toggleFile(f.path)}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-[12px]"
+                    >
+                      <span className="w-[52px] shrink-0 text-[11px] text-fg-faint">{STATUS_TEXT[f.status] ?? f.status}</span>
+                      <span className="min-w-0 flex-1 truncate">{f.path}</span>
+                      <span className="shrink-0 text-ok">+{f.additions}</span>
+                      <span className="shrink-0 text-err">-{f.deletions}</span>
+                      <span className="shrink-0 text-[10px] text-fg-faint">{isOpen ? '▾' : '▸'}</span>
+                    </button>
+                    {isOpen && (
                       <div className="max-h-[320px] overflow-auto border-t border-line py-1">
                         {(byFile.get(f.path) ?? []).map((line, i) => (
                           <div
@@ -75,10 +107,10 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
                           </div>
                         ))}
                       </div>
-                    </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
               {data.truncated && <div className="pt-1 text-[11px] text-fg-faint">diff 过长，已截断。</div>}
             </div>
           )}

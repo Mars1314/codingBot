@@ -46,17 +46,6 @@ button {
 button:disabled {
   cursor: not-allowed;
 }
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 0.15);
-  border-radius: 8px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgb(255 255 255 / 0.28);
-}
 textarea,
 input,
 select {
@@ -279,16 +268,13 @@ body::before {
 :focus-visible {
   outline: 2px solid rgba(14, 165, 233, 0.55);
   outline-offset: 2px;
-  border-radius: 8px;
 }
 
 /*
  * 输入区例外：浏览器默认焦点环是一整块直角矩形，画在圆角卡片里会"戳出去"，
  * 看起来就像输入框的框超出了卡片，非常掉价。焦点提示统一交给 .composer-card 的
- * focus-within 边框 + 柔光，输入框自己不再画环。
+ * focus-within 边框 + 柔光，输入框自己不再画环（卡片内按钮仍保留正常焦点环）。
  */
-.composer-card :focus,
-.composer-card :focus-visible,
 .composer-input:focus,
 .composer-input:focus-visible {
   outline: none;

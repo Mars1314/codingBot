@@ -12,6 +12,10 @@ export interface DesktopApi {
   /** 主进程请求弹关闭确认框；busy 为正在运行的任务数 */
   onQuitPrompt(cb: (info: { busy: number }) => void): () => void;
   onOpenTask(cb: (taskId: string) => void): () => void;
+  /** 某个会话浏览器的轻量状态（不截屏） */
+  browserState?(
+    taskId: string,
+  ): Promise<{ ok: boolean; open?: boolean; url?: string; title?: string; loading?: boolean; canGoBack?: boolean; canGoForward?: boolean; error?: string }>;
   /** 某个会话浏览器的实时画面（面板轮询用） */
   browserSnapshot(taskId: string): Promise<{ ok: boolean; png?: string; url?: string; title?: string; loading?: boolean; at?: number; error?: string }>;
   /** 关掉某个会话的浏览器窗口 */

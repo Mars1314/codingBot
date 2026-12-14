@@ -22,11 +22,12 @@ export function uncommittedFiles(e: unknown): string[] | null {
   return Array.isArray(e.body.files) ? e.body.files.filter((x): x is string => typeof x === 'string') : [];
 }
 
-export async function api<T = void>(method: string, url: string, body?: unknown): Promise<T> {
+export async function api<T = void>(method: string, url: string, body?: unknown, opts?: { signal?: AbortSignal }): Promise<T> {
   const res = await fetch(url, {
     method,
     headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    ...(opts?.signal ? { signal: opts.signal } : {}),
   });
   if (res.status === 204) return undefined as T;
   const text = await res.text();
@@ -47,6 +48,11 @@ export const getSettings = () => api<Settings>('GET', '/api/settings');
 export const getModels = () => api<ModelInfo[]>('GET', '/api/models');
 export const getProviders = () => api<ProviderInfo[]>('GET', '/api/providers');
 export const getTasks = () => api<TaskRecord[]>('GET', '/api/tasks');
-export const getTask = (id: string) =>
-  api<{ task: TaskRecord; events: StoredEvent[]; pendingApprovals: ApprovalInfo[]; context: ContextUsageInfo | null }>('GET', `/api/tasks/${id}`);
+export const getTask = (id: string, opts?: { signal?: AbortSignal }) =>
+  api<{ task: TaskRecord; events: StoredEvent[]; pendingApprovals: ApprovalInfo[]; context: ContextUsageInfo | null }>(
+    'GET',
+    `/api/tasks/${id}`,
+    undefined,
+    opts,
+  );
 export const getProjects = () => api<ProjectInfo[]>('GET', '/api/projects');

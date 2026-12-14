@@ -43,11 +43,13 @@ export class TaskManager {
     attachmentIds?: string[];
     mode?: TaskMode;
     workspace?: WorkspaceChoice;
+    external?: boolean;
   }): Promise<TaskRunner> {
     const runner = await TaskRunner.create(this.deps, { ...input, permissionMode: input.permissionMode ?? 'auto-edit' });
     this.runners.set(runner.task.id, runner);
     try {
-      await runner.send(input.prompt, input.attachmentIds ?? []);
+      if (input.external) await runner.initExternal(input.prompt);
+      else await runner.send(input.prompt, input.attachmentIds ?? []);
     } catch (e) {
       this.runners.delete(runner.task.id);
       await this.deps.store.delete(runner.task.id);
@@ -73,8 +75,11 @@ export class TaskManager {
     this.deps.coord.forget(id);
     // 这个任务下每张工单在协调器里都是一个独立参与者，一并清掉
     for (const r of runner.task.workerRuns) this.deps.coord.forget(`${id}#${r.id}`);
-    if (removeWorktree) await removeWorkspace(runner.task);
-    await this.deps.store.delete(id);
+    try {
+      if (removeWorktree) await removeWorkspace(runner.task);
+    } finally {
+      await this.deps.store.delete(id);
+    }
     return true;
   }
 

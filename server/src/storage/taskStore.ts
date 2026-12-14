@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { isValidTaskId, paths } from '../paths.js';
 import type { ChangeRecord, StoredEvent, TaskRecord } from '../types.js';
-import { appendLine, readJson, withLock, writeJsonAtomic } from './jsonFile.js';
+import { appendLine, appendLines, readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
 /** 第一轮保存的任务文件没有这些字段，读取时补上默认值 */
 export function normalizeTask(raw: TaskRecord): TaskRecord {
@@ -47,23 +47,30 @@ export class TaskStore {
     } catch {
       return [];
     }
-    const out: TaskRecord[] = [];
-    for (const n of names) {
-      if (!isValidTaskId(n)) continue;
-      try {
-        const t = await this.get(n);
-        if (t) out.push(t);
-      } catch {
-        /* 单个任务文件损坏不影响其它任务 */
-      }
-    }
-    return out;
+    const ids = names.filter((n) => isValidTaskId(n));
+    const results = await Promise.all(
+      ids.map(async (n) => {
+        try {
+          return await this.get(n);
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return results.filter((t): t is TaskRecord => t !== null);
   }
 
   /** 事件按任务串行追加，调用方负责保证 seq 递增。 */
   async appendEvent(ev: StoredEvent): Promise<void> {
     const file = paths.eventsFile(ev.taskId);
     await withLock(file, () => appendLine(file, JSON.stringify(ev)));
+  }
+
+  /** 批量追加事件，减少高频流式写盘的系统调用次数。 */
+  async appendEvents(evs: StoredEvent[]): Promise<void> {
+    if (evs.length === 0) return;
+    const file = paths.eventsFile(evs[0].taskId);
+    await withLock(file, () => appendLines(file, evs.map((e) => JSON.stringify(e))));
   }
 
   async readEvents(taskId: string, sinceSeq = 0): Promise<StoredEvent[]> {
@@ -89,8 +96,41 @@ export class TaskStore {
   }
 
   async lastSeq(taskId: string): Promise<number> {
-    const all = await this.readEvents(taskId, 0);
-    return all.length === 0 ? 0 : all[all.length - 1].seq;
+    if (!isValidTaskId(taskId)) return 0;
+    const file = paths.eventsFile(taskId);
+    let fh: fs.FileHandle | null = null;
+    try {
+      fh = await fs.open(file, 'r');
+      const st = await fh.stat();
+      if (st.size === 0) return 0;
+      const chunkSize = Math.min(st.size, 64 * 1024);
+      const buf = Buffer.alloc(chunkSize);
+      await fh.read(buf, 0, chunkSize, st.size - chunkSize);
+      const lines = buf.toString('utf8').split('\n');
+      // 若不是从文件头开始读，首行可能被截断
+      const start = st.size > chunkSize ? 1 : 0;
+      for (let i = lines.length - 1; i >= start; i--) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line) as StoredEvent;
+          if (typeof ev.seq === 'number') return ev.seq;
+        } catch {
+          /* 跳过半行 */
+        }
+      }
+      // 兜底：如果最后 64KB 都是坏行，退回全量扫描
+      if (st.size > chunkSize) {
+        const all = await this.readEvents(taskId, 0);
+        return all.length === 0 ? 0 : all[all.length - 1].seq;
+      }
+      return 0;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+      throw e;
+    } finally {
+      await fh?.close().catch(() => undefined);
+    }
   }
 
   /** 追加一条变更记录（每个工单做完一条） */

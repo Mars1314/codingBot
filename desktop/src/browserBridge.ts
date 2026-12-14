@@ -206,8 +206,9 @@ const AUDIT_SCRIPT = String.raw`(() => {
     let p = el.parentElement;
     while (p && p !== document.body && p !== document.documentElement) {
       const s = getComputedStyle(p);
-      const clipX = s.overflowX !== 'visible';
-      const clipY = s.overflowY !== 'visible';
+      // 只把 hidden / clip 当裁剪；auto / scroll 是正常滚动容器，不能把滚动区外元素误判为缺一块
+      const clipX = s.overflowX === 'hidden' || s.overflowX === 'clip';
+      const clipY = s.overflowY === 'hidden' || s.overflowY === 'clip';
       if (clipX || clipY) return { p: p, clipX: clipX, clipY: clipY };
       p = p.parentElement;
     }
@@ -392,6 +393,8 @@ const AUDIT_SCRIPT = String.raw`(() => {
   for (const el of clickables) {
     const r = el.getBoundingClientRect();
     if (r.width < 8 || r.height < 8) continue;
+    // 跳过视口外的可点击元素，避免把首屏以下的按钮误判为被页面底部固定元素遮挡
+    if (r.bottom < 0 || r.top > de.clientHeight || r.right < 0 || r.left > vw) continue;
     const cx = Math.min(Math.max(r.left + r.width / 2, 0), vw - 1);
     const cy = Math.min(Math.max(r.top + r.height / 2, 0), Math.max(de.clientHeight, 1) - 1);
     let top = null;

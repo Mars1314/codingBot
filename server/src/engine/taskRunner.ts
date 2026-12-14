@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { createAgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
-import { paths } from '../paths.js';
+import { dataDir, paths } from '../paths.js';
 import type { MemoryStore } from '../storage/memoryStore.js';
 import { memorySection } from '../storage/memoryStore.js';
 import type { TaskStore } from '../storage/taskStore.js';
@@ -24,6 +24,7 @@ import type {
   WorkerRun,
 } from '../types.js';
 import { createSlotPool, makeDispatchBatch, makeDispatchWorker } from './dispatchWorker.js';
+import type { WorkOrderInput } from './dispatchWorker.js';
 import { describeActualChanges } from './dispatchWorker.js';
 import { resolveProxy, testConnectivity } from './network.js';
 import { createBrowserTool } from './browserTool.js';
@@ -40,7 +41,6 @@ import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSe
 import type { InlineExtensions, PiSession } from './pi.js';
 import {
   CREW_RULES,
-  QUALITY_BAR,
   SUPERVISOR_MEMORY_HINT,
   SUPERVISOR_PROMPT,
   SUPERVISOR_SOLO_PROMPT,
@@ -165,6 +165,10 @@ export class TaskRunner {
   private readonly workers = new Set<PiSession>();
   private current: Promise<void> | null = null;
   private evChain: Promise<void> = Promise.resolve();
+  private pendingEvents: StoredEvent[] = [];
+  private evFlushPromise: Promise<void> | null = null;
+  private saveInFlight: Promise<void> | null = null;
+  private saveQueued = false;
   private aborting = false;
   /** 系统提示或工具变了（项目记忆、干活模式）：下一轮重建会话，对话历史从会话文件恢复 */
   private sessionStale = false;
@@ -282,9 +286,11 @@ export class TaskRunner {
       mode?: TaskMode;
       /** 工作目录：git 项目默认建独立 worktree；inplace 直接在原目录里改 */
       workspace?: WorkspaceChoice;
+      /** 外部班头（例如 Antigravity MCP）：跳过码班内置班头模型校验，由外部直接驱动工单 */
+      external?: boolean;
     },
   ): Promise<TaskRunner> {
-    deps.models.getUsableModel(input.supervisor, '班头');
+    if (!input.external) deps.models.getUsableModel(input.supervisor, '班头');
     deps.models.getUsableModel(input.worker, '工人');
     const id = newTaskId();
     const ws = await createWorkspace(id, input.projectPath, input.workspace ?? 'isolated');
@@ -413,6 +419,88 @@ export class TaskRunner {
     });
   }
 
+  async initExternal(text: string): Promise<void> {
+    await this.emit({ t: 'user', text });
+    await this.flushEvents();
+  }
+
+  async externalDispatch(
+    orders: WorkOrderInput[],
+    opts?: { title?: string; step?: number },
+  ): Promise<{ ok: boolean; text: string; runs: WorkerRun[] }> {
+    if (this.current) throw new TaskBusyError();
+    if (orders.length === 0 || orders.length > 4) throw new Error('一次只能派 1~4 张工单');
+    const beforeCount = this.task.workerRuns.length;
+    let out = { ok: false, text: '', runs: [] as WorkerRun[] };
+    const runTask = async () => {
+      this.aborting = false;
+      const ctl = new AbortController();
+      this.abortCtl = ctl;
+      try {
+        await this.setStatus('running');
+        const ctx = this.makeDispatchCtx();
+        const slots = createSlotPool();
+        if (orders.length === 1) {
+          const tool = makeDispatchWorker(ctx, slots);
+          const o = opts?.step !== undefined && orders[0].step === undefined ? { ...orders[0], step: opts.step } : orders[0];
+          const res = await tool.execute('ext', o as never, ctl.signal, undefined, undefined as never);
+          const text = res.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+          out = { ok: !(res as { isError?: boolean }).isError, text, runs: this.task.workerRuns.slice(beforeCount) };
+        } else {
+          const tool = makeDispatchBatch(ctx, slots);
+          const res = await tool.execute(
+            'ext',
+            { title: opts?.title?.trim() || orders[0].title, ...(opts?.step !== undefined ? { step: opts.step } : {}), orders } as never,
+            ctl.signal,
+            undefined,
+            undefined as never,
+          );
+          const text = res.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+          out = { ok: !(res as { isError?: boolean }).isError, text, runs: this.task.workerRuns.slice(beforeCount) };
+        }
+        if (!ctl.signal.aborted && !this.aborting) await this.setStatus('idle');
+        await this.flushEvents();
+      } finally {
+        this.abortCtl = null;
+      }
+    };
+    this.current = runTask().finally(() => {
+      this.current = null;
+    });
+    await this.current;
+    return out;
+  }
+
+  async externalUpdatePlan(items: PlanItem[]): Promise<PlanItem[]> {
+    const clean = items.map((it) => ({
+      text: String(it.text || '').trim().slice(0, 120),
+      status: it.status,
+    }));
+    this.plan = clean;
+    this.planClosed = false;
+    await this.emit({ t: 'plan', items: clean });
+    await this.flushEvents();
+    return clean;
+  }
+
+  async externalRunCheck(): Promise<{ text: string; isError: boolean }> {
+    const tool = this.makeRunCheckTool();
+    const res = await tool.execute('ext_check', {} as never, this.abortCtl?.signal, undefined, undefined as never);
+    await this.flushEvents();
+    return {
+      text: res.content.map((c) => ('text' in c ? c.text : '')).join('\n'),
+      isError: !!(res as { isError?: boolean }).isError,
+    };
+  }
+
+  async externalFinish(summary?: string): Promise<void> {
+    if (this.current) throw new TaskBusyError('任务还在跑，等当前工单结束后再收尾');
+    if (summary?.trim()) {
+      await this.emit({ t: 'assistant_end', scope: 'supervisor', text: summary.trim() });
+    }
+    await this.finish('idle');
+  }
+
   async send(text: string, attachmentIds: string[] = []): Promise<void> {
     const t = this.task;
     const attached = attachmentIds.length > 0 ? await this.takeAttachments(attachmentIds) : [];
@@ -460,6 +548,7 @@ export class TaskRunner {
     this.aborting = false;
     await this.closePlanOnEnd('stopped');
     await this.setStatus('aborted');
+    await this.flushEvents();
   }
 
   /** 只更新任务的模型快照；主模型在下一轮开始时生效，打工模型在下一次派工时生效。 */
@@ -666,7 +755,7 @@ export class TaskRunner {
         onRecovered: (i) => this.retry.recovered({ attempts: i.attempts }),
         onGiveUp: (i) => this.retry.gaveUp({ attempts: i.attempts, error: i.error, cls: i.cls }),
       });
-      if (this.aborting) return;
+      if (ctl.signal.aborted || this.aborting) return;
       const err = outcome.error;
       if (err) {
         // 只是「思考参数格式」被上游拒绝的话，先就地把参数改成该模型认的自适应格式、用同一个
@@ -674,7 +763,7 @@ export class TaskRunner {
         // 学到的东西会落盘，之后同一模型不会再撞第二次。
         if (isAdaptiveThinkingError(err)) {
           const fixed = await this.retryWithAdaptiveThinking(ctl.signal);
-          if (this.aborting) return;
+          if (ctl.signal.aborted || this.aborting) return;
           if (fixed) {
             await this.enforceReview(ctl.signal, genAtStart);
             await this.finish('idle');
@@ -687,7 +776,7 @@ export class TaskRunner {
           this.deps.getSettings().failover === false
             ? { ok: false, tried: false, error: err }
             : await this.failover(text, err, ctl.signal);
-        if (this.aborting) return;
+        if (ctl.signal.aborted || this.aborting) return;
         if (rescued.ok) {
           await this.enforceReview(ctl.signal, genAtStart);
           await this.finish('idle');
@@ -707,7 +796,7 @@ export class TaskRunner {
         await this.finish('idle');
       }
     } catch (e) {
-      if (this.aborting || e instanceof SchedulerCancelled) return;
+      if (ctl.signal.aborted || this.aborting || e instanceof SchedulerCancelled) return;
       const raw = e instanceof Error ? e.message : String(e);
       // 内部异常也走同一套人话诊断，别把裸报错丢给用户
       await this.emit({ t: 'diagnosis', ...diagnoseError(raw) });
@@ -768,13 +857,13 @@ export class TaskRunner {
       }
     };
 
+    let enteredRework = false;
     for (let round = 0; round < MAX_REWORK_ROUNDS; round++) {
       const gen = this.workGen();
       // 这一轮没动手（只是问答 / 重启后追问），不要求审查
       if (gen <= runsAtStart) return;
-      // 只有界面 / 图形类交付才强制：它的毛病（错位、遮挡、比例）跑测试发现不了。
-      // 后端、脚本、配置类的改动靠 run_check 和收工总结里逐条对照需求。
-      if (isVisualRound([...this.roundPaths], this.roundUsedVisualTool)) {
+      // 只有界面 / 图形类交付，或已经进入过返工流程时才强制复审
+      if (enteredRework || isVisualRound([...this.roundPaths], this.roundUsedVisualTool)) {
         const stale = this.review === null || this.review.gen < gen;
         if (stale) {
           const r = await drive(REVIEW_NUDGE);
@@ -798,8 +887,18 @@ export class TaskRunner {
       // 已审最新一版且结论是返工 → 自动返工：把返工要求塞回去，逼模型当场改，再回到循环顶部重审。
       if (cur && cur.verdict === 'rework' && cur.gen >= gen) {
         if (round === MAX_REWORK_ROUNDS - 1) break; // 到兜底轮数，跳出如实收尾
+        enteredRework = true;
         const r = await drive(reworkNudge(cur.rework && cur.rework.trim() ? cur.rework : '上一次审查判定的不达标项'));
         if (r.aborted) return;
+        if (r.error) {
+          await this.emit({
+            t: 'review',
+            scope: 'supervisor',
+            verdict: 'skipped',
+            message: `自动返工时模型调用失败（${shortReason(r.error, 160)}），未能完成返工。`,
+          });
+          return;
+        }
         continue;
       }
       // 审查通过，或这一轮不是界面/图形类（不强制审查）→ 正常收工
@@ -820,23 +919,25 @@ export class TaskRunner {
     this.task.unread = true;
     // 清单不能停在「进行中」：任务结束了就该合上（用户报过做完了清单还在转圈）
     await this.closePlanOnEnd(status === 'idle' ? 'done' : 'stopped');
+    const ch = this.task.isolation === 'worktree' ? await taskChanges(this.task).catch(() => undefined) : undefined;
     // 收工前按 git 实际改动再比对一次：工单之外顺手改的文件、班头自己用命令行改的文件
-    await this.reportGitChanges();
+    await this.reportGitChanges(ch);
     // 收工把这一轮写进项目笔记：下一个会话打开项目就知道「之前干了啥」，
     // 不用再从头遍历。这一步由程序做，不指望模型自觉。
-    await this.writeSessionNote(status).catch(() => undefined);
+    await this.writeSessionNote(status, ch).catch(() => undefined);
     // 这一轮结束了，中断标记要清掉，否则下次「继续」会带着过期的事故记录
     await this.touchProgress({ interruptedAt: null, interruptedReason: null, openSteps: this.openSteps() }).catch(
       () => undefined,
     );
     await this.setStatus(status);
+    await this.flushEvents();
   }
 
   /** 收工纪要：时间、需求、结果、真实改动、验收结论、没做完的步骤 */
-  private async writeSessionNote(status: 'idle' | 'error'): Promise<void> {
+  private async writeSessionNote(status: 'idle' | 'error', cachedChanges?: ChangesResult): Promise<void> {
     let changes = '';
     try {
-      const ch = await taskChanges(this.task);
+      const ch = cachedChanges ?? (await taskChanges(this.task));
       if (ch.available && ch.files.length > 0) {
         const files = ch.files.slice(0, 8).map((f) => `${f.status} ${f.path} (+${f.additions}/-${f.deletions})`);
         changes = `${ch.files.length} 个文件：${files.join('，')}${ch.files.length > 8 ? ' 等' : ''}`;
@@ -872,7 +973,7 @@ export class TaskRunner {
     await this.emit({ t: 'plan', items: next }).catch(() => undefined);
   }
 
-  private async systemPrompt(base: string, hint: string): Promise<string> {
+  private async systemPrompt(base: string, hint: string, opts?: { compact?: boolean }): Promise<string> {
     const memory = await this.deps.memory.get(this.task.projectPath).catch(() => '');
     // 项目笔记：以前会话留下的「这项目什么样、干过什么、踩过什么坑」，让新会话不用从零摸索
     const notes = await readProjectNotes(this.task.projectPath).catch(() => '');
@@ -881,6 +982,7 @@ export class TaskRunner {
     return `${base}\n${hint}${memorySection(memory)}${notesSection(notes, {
       tools,
       toolsPath: toolsDir(this.task.projectPath),
+      ...(opts?.compact ? { includeSessions: false, limit: 2500 } : {}),
     })}`;
   }
 
@@ -913,41 +1015,30 @@ export class TaskRunner {
     void this.emit({ t: 'context', usage: u });
   }
 
-  private async ensureSession(): Promise<PiSession> {
-    if (this.session) return this.session;
+  private makeDispatchCtx() {
     const t = this.task;
-    const ref = this.supervisorRef();
-    const model = this.deps.models.getUsableModel(ref, '班头');
-    const file = t.supervisorSessionFile;
-    const sessionManager =
-      file && existsSync(file)
-        ? SessionManager.open(file, undefined, t.workDir)
-        : SessionManager.create(t.workDir, paths.supervisorSessionsDir(t.id));
-
-    const dispatchCtx = {
+    return {
       createWorkerSession: (title: string, runId: string) => this.createWorkerSession(title, runId),
-      // 工人的上下文窗口决定两件事：派工粒度（写在主模型提示里）、压缩几次算「工单太大」
       guard: { contextWindow: this.workerContextWindow() },
-      // 工单跑完拿真实 diff 回来：班头验收看事实，不看工人的自我汇报
+      onWorkerAdaptiveThinkingError: (err: string) => {
+        if (!isAdaptiveThinkingError(err)) return false;
+        adaptiveThinking().add(modelKeyOf(this.task.models.worker));
+        return true;
+      },
       workDir: () => t.workDir,
-      // 自动重发前先诊断：连不上模型服务就先等网络，别把网络问题算成工单失败
       probe: async () => {
         try {
           const m = this.deps.models.getUsableModel(this.task.models.worker, '工人') as { baseUrl?: string };
           if (!m.baseUrl) return { reachable: true, reason: '无法诊断：没有服务地址' };
           const r = await testConnectivity(m.baseUrl, await resolveProxy(this.deps.getSettings().proxy), 8000);
-          // 收到任何 HTTP 状态码都说明网络是通的（401/404 也算通）
           return r.status !== null
             ? { reachable: true, reason: `HTTP ${r.status}，${r.ms}ms` }
             : { reachable: false, reason: r.error ?? '连接失败' };
         } catch {
-          // 诊断本身坏了不能挡住重发：按能连通处理
           return { reachable: true, reason: '无法诊断' };
         }
       },
-      // 派工时把手头的改动状态交底：上次中断留下的半成品不会被重做一遍
       existingChanges: () => describeActualChanges(t.workDir, 1500),
-      // 清单跟着真实进度走：没写 step 要提醒、对齐结果要告诉班头、这一步的工单进度也要报
       planNote: (runs: WorkerRun[]) => this.planNote(runs),
       onRunUpdate: (run: WorkerRun) => void this.updateRun(run),
       onEvent: (e: UiEvent) => void this.emit(e),
@@ -959,11 +1050,11 @@ export class TaskRunner {
         this.workers.delete(s);
       },
     };
-    // 单张派工和批量派工共用同一个并发名额池：一批 4 张 + 另派 1 张，仍然只跑 maxParallel 张
-    const slots = createSlotPool();
-    const dispatch = makeDispatchWorker(dispatchCtx, slots);
-    const dispatchBatch = makeDispatchBatch(dispatchCtx, slots);
-    const runCheck = makeRunCheck({
+  }
+
+  private makeRunCheckTool() {
+    const t = this.task;
+    return makeRunCheck({
       workDir: () => t.workDir,
       settings: async () => {
         const s = this.deps.getSettings();
@@ -973,7 +1064,6 @@ export class TaskRunner {
       suggest: () => suggestCheckCommand(t.projectPath),
       projectPath: () => t.projectPath,
       onEvent: (e) => {
-        // 班头可能一轮里调好几次 run_check：「去配置检查命令」的提示每轮只出一张
         if (e.t === 'check_missing') {
           if (this.roundCheckMissingShown) return;
           this.roundCheckMissingShown = true;
@@ -981,6 +1071,25 @@ export class TaskRunner {
         void this.emit(e);
       },
     });
+  }
+
+  private async ensureSession(): Promise<PiSession> {
+    if (this.session) return this.session;
+    const t = this.task;
+    const ref = this.supervisorRef();
+    const model = this.deps.models.getUsableModel(ref, '班头');
+    const file = t.supervisorSessionFile;
+    const sessionManager =
+      file && existsSync(file)
+        ? SessionManager.open(file, undefined, t.workDir)
+        : SessionManager.create(t.workDir, paths.supervisorSessionsDir(t.id));
+
+    const dispatchCtx = this.makeDispatchCtx();
+    // 单张派工和批量派工共用同一个并发名额池：一批 4 张 + 另派 1 张，仍然只跑 maxParallel 张
+    const slots = createSlotPool();
+    const dispatch = makeDispatchWorker(dispatchCtx, slots);
+    const dispatchBatch = makeDispatchBatch(dispatchCtx, slots);
+    const runCheck = this.makeRunCheckTool();
     // 审查闸门：打开页面量几何位置，用结构化问题清单判定质量，而不是靠"我觉得还行"
     const pageAudit = createPageAuditTool({
       taskId: () => t.id,
@@ -1040,7 +1149,9 @@ export class TaskRunner {
         t.workDir,
         this.piSettings,
         await this.systemPrompt(basePrompt, SUPERVISOR_MEMORY_HINT),
-        [this.fileCoordGate(), this.thinkingCompat('supervisor')],
+        solo
+          ? [this.secretGuard(), this.permissionGate('supervisor'), this.fileCoordGate(), this.thinkingCompat('supervisor')]
+          : [this.secretGuard(), this.fileCoordGate(), this.thinkingCompat('supervisor')],
       ),
       settingsManager: this.piSettings,
       sessionManager,
@@ -1206,7 +1317,36 @@ export class TaskRunner {
     return { ok: secondError === null, tried: true, backupName, error: secondError ?? firstError };
   }
 
-  /** 权限审批：在打工模型的每个工具执行前拦截，按任务当前的权限模式决定放行还是问用户 */
+  /** 保护数据目录里的密钥与配置文件（secrets.json / settings.json / browser-bridge.json 等），仅放行当前任务附件与工作目录 */
+  private secretGuard(): InlineExtensions[number] {
+    const root = path.resolve(dataDir());
+    const attachDir = path.resolve(paths.attachmentsDir(this.task.id));
+    const workRoot = path.resolve(this.task.workDir);
+    const isUnder = (target: string, dir: string) => {
+      const rel = path.relative(dir, target);
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    };
+    const isProtected = (abs: string) => isUnder(abs, root) && !isUnder(abs, attachDir) && !isUnder(abs, workRoot);
+    return {
+      name: 'codingbot-secret-guard',
+      hidden: true,
+      factory: (pi) => {
+        pi.on('tool_call', async (event) => {
+          if (!['read', 'edit', 'write', 'grep', 'find', 'ls'].includes(event.toolName)) return undefined;
+          const raw = (event.input as { path?: unknown }).path;
+          if (typeof raw !== 'string' || !raw.trim()) return undefined;
+          const expanded = raw.startsWith('~') ? path.join(process.env.USERPROFILE ?? process.env.HOME ?? '', raw.slice(1)) : raw;
+          const abs = resolveToolPath(expanded, this.task.workDir);
+          if (isProtected(abs)) {
+            return { block: true, reason: '禁止访问应用数据目录里的配置或密钥文件。' };
+          }
+          return undefined;
+        });
+      },
+    };
+  }
+
+  /** 权限审批：在打工模型和单干班头的工具执行前拦截，按任务当前的权限模式决定放行还是问用户 */
   private permissionGate(runId: string): InlineExtensions[number] {
     return {
       name: 'codingbot-permissions',
@@ -1284,7 +1424,7 @@ export class TaskRunner {
       factory: (pi) => {
         pi.on('tool_call', async (event, ctx) => {
           if (event.toolName !== 'edit' && event.toolName !== 'write') return undefined;
-          const raw = event.input.path;
+          const raw = (event.input as { path?: unknown }).path;
           if (typeof raw !== 'string') return undefined;
           const abs = resolveToolPath(raw, this.task.workDir);
           const d = await this.deps.coord.beforeWrite(me(), abs, ctx.signal ?? this.abortCtl?.signal);
@@ -1292,7 +1432,7 @@ export class TaskRunner {
         });
         pi.on('tool_result', (event) => {
           if (event.toolName !== 'read' && event.toolName !== 'edit' && event.toolName !== 'write') return undefined;
-          const raw = event.input.path;
+          const raw = (event.input as { path?: unknown }).path;
           if (typeof raw !== 'string' || event.isError) return undefined;
           const abs = resolveToolPath(raw, this.task.workDir);
           const hint = this.deps.coord.afterAccess(me(), abs, event.toolName === 'read' ? 'read' : 'write');
@@ -1399,7 +1539,8 @@ export class TaskRunner {
           scope: () => ({ scope: 'worker' as const, runId }),
         }),
       ] as never,
-      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(`${WORKER_PROMPT}\n\n${QUALITY_BAR}`, WORKER_PERMISSION_HINT), [
+      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT, { compact: true }), [
+        this.secretGuard(),
         this.permissionGate(runId),
         this.fileCoordGate(runId),
         this.thinkingCompat('worker'),
@@ -1426,7 +1567,7 @@ export class TaskRunner {
     await this.emit({ t: 'worker_run', run });
     // 这张工单结束了：放掉它占的文件。协调器按 `${taskId}#${runId}` 记工单，
     // 并行时别的工单还在跑，只能一张一张放
-    if (run.status !== 'running') this.deps.coord.release(`${this.task.id}#${run.id}`);
+    if (run.status !== 'running') this.deps.coord.forget(`${this.task.id}#${run.id}`);
     // 变更记录：这个工单做完，把它这次改动的摘要记一条（只有隔离 worktree 才算得出来）
     if (run.status === 'done') {
       try {
@@ -1540,7 +1681,20 @@ export class TaskRunner {
 
   private async save(): Promise<void> {
     this.task.updatedAt = Date.now();
-    await this.deps.store.save(this.task);
+    if (this.saveInFlight) {
+      this.saveQueued = true;
+      await this.saveInFlight;
+      return;
+    }
+    this.saveInFlight = (async () => {
+      do {
+        this.saveQueued = false;
+        await this.deps.store.save(this.task);
+      } while (this.saveQueued);
+    })().finally(() => {
+      this.saveInFlight = null;
+    });
+    await this.saveInFlight;
   }
 
   /**
@@ -1579,14 +1733,29 @@ export class TaskRunner {
     if (name === 'browser' || name === 'inspect_page') this.roundUsedVisualTool = true;
   }
 
-  /** seq 同步分配；落盘和推送按顺序进行，先落盘后推送。 */
+  private flushEvents(): Promise<void> {
+    this.evFlushPromise = null;
+    if (this.pendingEvents.length > 0) {
+      const batch = this.pendingEvents;
+      this.pendingEvents = [];
+      this.evChain = this.evChain.then(() => this.deps.store.appendEvents(batch)).catch(() => undefined);
+    }
+    return this.evChain;
+  }
+
+  /** seq 同步分配并立即推送到前端；落盘按微任务批量追加，await emit() 会等本批真正写盘完成。 */
   private emit(event: UiEvent): Promise<void> {
     if (event.t === 'tool_start') this.noteToolStart(event.name, event.args);
     const se: StoredEvent = { taskId: this.task.id, seq: ++this.seq, ts: Date.now(), event };
-    this.evChain = this.evChain
-      .then(() => this.deps.store.appendEvent(se))
-      .catch(() => undefined)
-      .then(() => this.deps.hub.publish(se));
-    return this.evChain;
+    this.deps.hub.publish(se);
+    this.pendingEvents.push(se);
+    if (!this.evFlushPromise) {
+      this.evFlushPromise = new Promise<void>((resolve) => {
+        queueMicrotask(() => {
+          void this.flushEvents().then(resolve, resolve);
+        });
+      });
+    }
+    return this.evFlushPromise;
   }
 }
