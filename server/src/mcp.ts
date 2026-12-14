@@ -1,7 +1,28 @@
 import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { paths } from './paths.js';
+
+/** MCP 握手时上报的版本：向上找 package.json，避免写死后与安装包版本不一致 */
+function mcpVersion(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 5; i += 1) {
+    const file = path.join(dir, 'package.json');
+    if (existsSync(file)) {
+      try {
+        const version = (JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }).version;
+        if (typeof version === 'string' && version) return version;
+      } catch {
+        // 读不动就继续往上找
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return 'unknown';
+}
 
 interface JsonRpcReq {
   jsonrpc?: string;
@@ -324,7 +345,7 @@ export function startMcpStdio(): void {
       reply({
         protocolVersion: pv,
         capabilities: { tools: {} },
-        serverInfo: { name: 'maban', version: '0.4.1' },
+        serverInfo: { name: 'maban', version: mcpVersion() },
       });
       return;
     }
