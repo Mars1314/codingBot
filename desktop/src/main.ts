@@ -43,12 +43,8 @@ const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!win) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  });
+  app.on('second-instance', showMainWindow);
+  if (process.platform === 'darwin' && !SELF_TEST) app.on('activate', showMainWindow);
 }
 
 // ------------------------------------------------------------------ 日志
@@ -164,6 +160,10 @@ async function startServer(): Promise<void> {
       stdio: 'pipe',
       env: {
         ...process.env,
+        // Finder 启动时通常只有系统路径。保留用户已有的优先级，让检查命令也能找到 Homebrew 和 Node.js。
+        ...(process.platform === 'darwin' ? {
+          PATH: [...new Set([...(process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin').split(':'), '/opt/homebrew/bin', '/usr/local/bin'])].join(':'),
+        } : {}),
         PORT: '0',
         CODINGBOT_HOME: DATA_DIR,
         CODINGBOT_WEB_DIR: WEB_DIR,
@@ -469,7 +469,7 @@ function createWindow() {
     void requestQuitConfirm();
   });
   win.on('minimize', () => {
-    if (quitting) return;
+    if (quitting || process.platform === 'darwin') return;
     win?.hide();
   });
   win.on('closed', () => {
@@ -548,7 +548,8 @@ async function doQuit() {
 function createTray() {
   if (tray) return;
   const img = nativeImage.createFromPath(path.join(STATIC_DIR, 'icon.png'));
-  tray = new Tray(img.isEmpty() ? nativeImage.createEmpty() : img);
+  const icon = process.platform === 'darwin' && !img.isEmpty() ? img.resize({ width: 18, height: 18 }) : img;
+  tray = new Tray(icon);
   tray.setToolTip('码班');
   tray.setContextMenu(
     Menu.buildFromTemplate([
@@ -795,7 +796,10 @@ async function runEmbedShot(dir: string) {
 if (gotSingleLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.codingbot.desktop');
-    Menu.setApplicationMenu(null);
+    // macOS 的复制、粘贴、撤销等快捷键由原生编辑菜单提供。
+    Menu.setApplicationMenu(process.platform === 'darwin'
+      ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+      : null);
     initLog();
     registerIpc();
     createWindow();
