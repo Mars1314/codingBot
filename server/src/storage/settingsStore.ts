@@ -10,10 +10,13 @@ export class SettingsError extends Error {
   }
 }
 
+export const DEFAULT_WORKER_LIMITS = { maxParallelWorkers: 6, maxTotalWorkers: 12 };
+
 export const DEFAULT_SETTINGS: Settings = {
   supervisor: null,
   worker: null,
   maxConcurrentTasks: 3,
+  ...DEFAULT_WORKER_LIMITS,
   checkCommand: null,
   checkTimeoutSec: 300,
   customProviders: [],
@@ -216,7 +219,9 @@ export function validateSettings(input: unknown, opts: ValidateOptions = {}): Se
   return {
     supervisor: validateModelRef(merged.supervisor, '班头'),
     worker: validateModelRef(merged.worker, '工人'),
-    maxConcurrentTasks: intInRange(merged.maxConcurrentTasks, 1, 10, 'maxConcurrentTasks'),
+    maxConcurrentTasks: intInRange(merged.maxConcurrentTasks, 1, 16, 'maxConcurrentTasks'),
+    maxParallelWorkers: intInRange(merged.maxParallelWorkers, 1, 16, 'maxParallelWorkers'),
+    maxTotalWorkers: intInRange(merged.maxTotalWorkers, 1, 64, 'maxTotalWorkers'),
     checkCommand,
     checkTimeoutSec: intInRange(merged.checkTimeoutSec, 5, 1800, 'checkTimeoutSec'),
     customProviders,

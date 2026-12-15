@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BrowserWindow } from 'electron';
+import { BrowserQueue } from './browserQueue.js';
 import type { SessionBrowserManager } from './sessionBrowser.js';
 
 export interface BridgeHandle {
@@ -506,9 +507,11 @@ async function inspectInWindow(win: BrowserWindow, width: number, waitMs: number
 
 export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<BridgeHandle> {
   const token = randomBytes(16).toString('hex');
+  const navigation = new BrowserQueue();
 
   const server = http.createServer((req, res) => {
     const send = (status: number, payload: unknown) => {
+      if (res.destroyed) return;
       const text = JSON.stringify(payload);
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) });
       res.end(text);
@@ -549,38 +552,27 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
         const height = num(parsed.height, 900, 240, 2400);
         const waitMs = num(parsed.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
 
-        if (req.url === '/audit') {
-          if (opts.browsers) {
-            // 审计也在会话浏览器里做：用户能看到页面被打开、被检查
-            const audit = await opts.browsers.inspect(taskId, { url, width, height, waitMs, script: AUDIT_SCRIPT });
-            return send(200, audit);
-          }
-          const audit = await inspectStandalone(parsed);
-          return send(200, audit);
-        }
-
-        if (!opts.browsers) {
+        const browsers = opts.browsers;
+        if (!browsers) {
+          if (req.url === '/audit') return send(200, await inspectStandalone(parsed));
           const out = await shootStandalone(parsed);
           return send(200, { ok: true, url: out.url, title: out.title, text: out.text, png: out.png.toString('base64') });
         }
-        const out = await opts.browsers.open({
-          taskId,
-          url,
-          width,
-          height,
-          waitMs,
-          scope: readScope(parsed),
-          ...(typeof parsed.runId === 'string' ? { runId: parsed.runId } : {}),
-          sender: parsed.sender === 'user' ? 'user' : 'agent',
+        // /close、状态查看和用户的桌面操作始终直达。排队期间若模型已取消请求，
+        // 或用户通过 IPC 或 /close 关掉了视图，不再为旧请求重新打开它。
+        const wasOpen = browsers.has(taskId);
+        const result = await navigation.run(taskId, async () => {
+          if (res.destroyed) return;
+          if (wasOpen && !browsers.has(taskId)) {
+            throw Object.assign(new Error('浏览器已关闭，本次排队请求已取消'), { status: 409 });
+          }
+          if (req.url === '/audit') {
+            return browsers.inspect(taskId, { url, width, height, waitMs, script: AUDIT_SCRIPT });
+          }
+          const out = await browsers.open({ ...openOptions(parsed, taskId), waitMs });
+          return { ...out, ok: true, png: out.png.toString('base64') };
         });
-        return send(200, {
-          ok: true,
-          url: out.url,
-          title: out.title,
-          text: out.text,
-          png: out.png.toString('base64'),
-          actions: out.actions,
-        });
+        return send(200, result);
       } catch (e) {
         const err = e as Error & { status?: number };
         return send(err.status ?? 500, { error: err.message.slice(0, 300) });

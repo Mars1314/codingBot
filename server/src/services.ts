@@ -6,6 +6,7 @@ import { ModelService } from './engine/modelService.js';
 import { applyProxy, resolveProxy, restoreProxyPassword } from './engine/network.js';
 import type { ResolvedProxy } from './engine/network.js';
 import { Scheduler } from './engine/scheduler.js';
+import { WorkerPool } from './engine/workerPool.js';
 import { TaskManager } from './engine/taskManager.js';
 import { MemoryStore } from './storage/memoryStore.js';
 import { AttachmentStore } from './storage/attachmentStore.js';
@@ -27,6 +28,7 @@ export class Services {
   settings!: Settings;
   models!: ModelService;
   scheduler!: Scheduler;
+  workerPool!: WorkerPool;
   manager!: TaskManager;
 
   static async create(): Promise<Services> {
@@ -35,10 +37,12 @@ export class Services {
     s.settings = await s.settingsStore.load({ reservedProviderIds: s.models.builtinProviderIds() });
     await s.models.apply(s.settings, await s.secrets.all());
     s.scheduler = new Scheduler(() => s.settings.maxConcurrentTasks);
+    s.workerPool = new WorkerPool(() => s.settings);
     s.manager = new TaskManager({
       store: s.store,
       models: s.models,
       scheduler: s.scheduler,
+      workerPool: s.workerPool,
       hub: s.hub,
       memory: s.memory,
       attachments: s.attachments,
@@ -62,6 +66,7 @@ export class Services {
     this.settings = saved;
     await this.models.apply(saved, await this.secrets.all());
     this.scheduler.refresh();
+    this.workerPool.refresh();
     if (this.networkManaged && JSON.stringify(saved.proxy ?? null) !== prevProxy) await this.applyNetwork();
     return saved;
   }

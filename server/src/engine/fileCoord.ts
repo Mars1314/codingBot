@@ -309,7 +309,15 @@ export class FileCoordinator {
     this.waiting.delete(taskId);
   }
 
-  /** 任务或工单结束：把它的记录全清掉 */
+  /** 工单结束后释放锁和读取缓存。保留最后写入者，后继工单仍须先读最新内容。
+   * 删除整个任务时 TaskManager 会逐张调用 forget 清理剩余记录。
+   */
+  finishWorker(workerId: string): void {
+    this.release(workerId);
+    this.seen.delete(workerId);
+  }
+
+  /** 删除任务时清理它和工单的全部记录。 */
   forget(taskId: string): void {
     this.release(taskId);
     this.seen.delete(taskId);

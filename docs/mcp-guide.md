@@ -9,7 +9,7 @@
 
 1. **确保码班服务端入口已构建**（从源码运行时）：
    ```powershell
-   npm install
+   npm ci
    npm run build -w server
    ```
    构建后会生成 `server/dist/mcp.js`（下文配置中的路径请替换为你本机的实际绝对路径）。
@@ -115,7 +115,7 @@ claude mcp add maban -- node c:\Users\Administrator\Desktop\codingBot\server\dis
 | `maban_create_task` | 创建外部班头任务（建 worktree / 协调），码班界面立刻可见 | `projectPath`, `prompt`, 可选 `workspace` (`isolated`/`inplace`), `permissionMode`, `worker` |
 | `maban_update_plan` | 更新码班界面右侧的任务进度清单 | `taskId`, `items` (`[{ text, status: 'pending' \| 'in_progress' \| 'done' }]`) |
 | `maban_dispatch_worker` | 派发 1 张工单给码班工人执行，返回汇报与真实 `git diff` | `taskId`, `order` |
-| `maban_dispatch_batch` | 一次并发派发 2~4 张不重叠工单，界面显示并行看板 | `taskId`, `title`, `orders`, 可选 `step` |
+| `maban_dispatch_batch` | 一次派发 2–16 张工单，独立分支并行，前置成功后自动启动后继 | `taskId`, `title`, `orders`, 可选 `step` |
 | `maban_run_check` | 运行项目（或全局）检查命令并在界面输出检查卡片 | `taskId` |
 | `maban_get_changes` | 获取工作区相对于起点的真实 git 改动清单与 diff | `taskId` |
 | `maban_merge_task` | 将隔离 worktree 的改动一键合并回原分支（冲突自动回滚） | `taskId` |
@@ -134,10 +134,16 @@ claude mcp add maban -- node c:\Users\Administrator\Desktop\codingBot\server\dis
 > 4. 根据返回的真实 `git diff` 和 `maban_run_check` 结果验收；不满意就继续派工返工。
 > 5. 全部验收通过后调用 `maban_finish_task` 收尾（需要合并时再调 `maban_merge_task`）。
 
+### 在批次内设置依赖
+
+假设第 1 张改接口，第 2 张写文档，第 3 张修改调用方。给第 3 张工单加上 `"dependsOn": [1]`，它就会在接口改好后启动，无须等文档。若要同时等接口和文档，填 `"dependsOn": [1, 2]`。编号从 1 开始，只能引用本批更早的工单。这个编号与清单中的 `step` 相互独立。
+
+同批两张工单要修改同一文件或重叠目录时，需要用依赖明确先后。前置工单失败会跳过其下游，其他分支继续执行。外部调用仍在整批结束后返回汇总、命令记录和工作区 diff。收到错误时请查看汇报，按需补派失败和跳过的工单。
+
 ### 工单校验规则（避免被打回）
 码班会在派工入口自动拦截含糊工单，外部客户端派工时需满足：
 - `files`：非空数组，明确允许修改的文件或目录；
-- `instructions`：至少 15 个字，写清改哪里、怎么改；
+- `instructions` 至少 30 个字，写清改哪里、怎么改。
 - `plan`：至少 2 步，每步至少 10 个字；
 - `evidence`：至少 30 个字，把你查到的文件行号、现状代码和用户原话要点写进去；
 - `acceptance`：必须可执行或可观察（如 `npm test 全绿`），不要写「功能正常」「没问题了」等空话。

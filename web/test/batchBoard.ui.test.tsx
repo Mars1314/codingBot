@@ -5,7 +5,7 @@ import { BatchBoard } from '../src/components/BatchBoard';
 import type { RunDetail, WorkerTool } from '../src/timeline';
 import type { WorkerRun } from '../src/types';
 
-/** 并行批次看板：3 个工单并排，各自显示状态与进度 */
+/** 并行批次看板：按行显示进展，聚焦任一工单查看细节 */
 
 const run = (over: Partial<WorkerRun> = {}): WorkerRun => ({
   id: 'r1',
@@ -70,35 +70,77 @@ describe('并行批次看板', () => {
   const view = () =>
     render(<BatchBoard batchId="b1" title="并行改三个页面" runIds={['r1', 'r2', 'r3']} runs={runs} done={false} taskActive />);
 
-  it('3 个子任务并排成 3 个面板，各自显示正在做什么', () => {
+  it('3 个子任务各自显示正在做什么，汇总和筛选实时更新', () => {
     const { container } = view();
-    expect(container.querySelectorAll('[id^="run-"]')).toHaveLength(3);
-    // 跑着的第一列：读文件；第二列：正在写汇报（状态行与步骤/输出里都会出现）
+    expect(container.querySelectorAll('li[id^="run-"]')).toHaveLength(3);
     expect(screen.getAllByText(/正在读 src\/a\.ts/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/正在写汇报：注册页的校验/).length).toBeGreaterThan(0);
-    // 完成的那列给出汇报摘要
     expect(screen.getByText(/改好了：把校验提到提交前/)).toBeTruthy();
-    // 顶部聚合：2 个在跑、1 个完成
-    expect(screen.getByText('3 个子任务 · 2 执行中 · 1 完成')).toBeTruthy();
+    expect(screen.getByText('1 / 3 完成')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '执行中 2' }));
+    expect(screen.queryByText('改找回密码')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '完成 1' }));
+    expect(screen.getByText('改找回密码')).toBeTruthy();
+    expect(screen.queryByText('改登录页')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '全部 3' }));
+    expect(container.querySelectorAll('li[id^="run-"]')).toHaveLength(3);
   });
 
   it('完成后点展开详情能看到完整的工单卡片与汇报', () => {
     view();
-    fireEvent.click(screen.getByRole('button', { name: '展开详情' }));
-    // 展开后是完整的 WorkerRunCard：再点它的标题展开，能看到「汇报」正文
     fireEvent.click(screen.getByRole('button', { name: /改找回密码/ }));
     expect(screen.getByText('汇报')).toBeTruthy();
     expect(screen.getByText(/第三行细节/)).toBeTruthy();
   });
 
-  it('完成的列右侧只显示「共 N 步」，用时不会重复出现', () => {
+  it('完成的行右侧只显示「共 N 步」，用时不会重复出现', () => {
     const { container } = view();
     const pane = container.querySelector('#run-r3') as HTMLElement;
-    // 左边状态行已经写了「已完成，用时 18s」，右边不再重复一遍
-    expect(pane.textContent).toContain('已完成，用时 18s');
+    expect(within(pane).getByText('已完成')).toBeTruthy();
     expect((pane.textContent ?? '').match(/18s/g)).toHaveLength(1);
     expect(within(pane).getByText('共 1 步')).toBeTruthy();
     expect(within(pane).queryByText(/第 1 步/)).toBeNull();
+  });
+
+  it('直接查看运行中的工单，切换焦点只保留一个详情，可用键盘导航和收起', () => {
+    view();
+    const login = screen.getByRole('button', { name: /改登录页/ });
+    const register = screen.getByRole('button', { name: /改注册页/ });
+    fireEvent.click(login);
+    expect(screen.getByRole('region', { name: '改登录页详情' })).toBeTruthy();
+    fireEvent.keyDown(login, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(register);
+    fireEvent.click(register);
+    expect(screen.queryByRole('region', { name: '改登录页详情' })).toBeNull();
+    expect(screen.getByText('正在输出')).toBeTruthy();
+    fireEvent.keyDown(register, { key: 'Escape' });
+    expect(register.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('正在输出')).toBeNull();
+  });
+
+  it('只等待所需的工单，详情中可从等待列表跳转到前置工单，并展示写入范围', () => {
+    const queued = detail({
+      run: run({ id: 'r4', title: '登录联调', waitingFor: 'dependency', dependsOn: [1], files: ['src/auth.ts'] }),
+    });
+    render(<BatchBoard batchId="b1" title="并行改页面" runIds={['r1', 'r4']} runs={{ r1: d1, r4: queued }} done={false} taskActive />);
+    expect(screen.getByRole('button', { name: '执行中 1' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '等待 1' }));
+    fireEvent.click(screen.getByRole('button', { name: /等待工单 #1 完成/ }));
+    expect(screen.getByText('src/auth.ts')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /#1 改登录页/ }));
+    expect(screen.getByRole('region', { name: '改登录页详情' })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /改登录页/ }));
+  });
+
+  it('工单结束时保留用户正在查看的详情，即使当前筛选了执行中', () => {
+    const { rerender } = view();
+    fireEvent.click(screen.getByRole('button', { name: '执行中 2' }));
+    fireEvent.click(screen.getByRole('button', { name: /改登录页/ }));
+    const finished = { ...d1, run: run({ status: 'done', summary: '校验已修复' }) };
+    rerender(<BatchBoard batchId="b1" title="并行改三个页面" runIds={['r1', 'r2', 'r3']} runs={{ ...runs, r1: finished }} done={false} taskActive />);
+    const region = screen.getByRole('region', { name: '改登录页详情' });
+    expect(within(region).getByText('校验已修复')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '全部 3' }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('汇报摘要去掉 Markdown 井号和单独成行的「汇报」', () => {
@@ -113,7 +155,7 @@ describe('并行批次看板', () => {
     const pane = container.querySelector('#run-r4') as HTMLElement;
     expect(within(pane).queryByText(/##/)).toBeNull();
     expect(within(pane).queryByText(/^汇报$/)).toBeNull();
-    // 摘要第一行就是正文，不再是 Markdown 标题
-    expect(within(pane).getByText(/- 状态：完成/)).toBeTruthy();
+    // 摘要跳过泛泛的状态声明，直接展示改了什么。
+    expect(within(pane).getByText('把校验提到提交前')).toBeTruthy();
   });
 });

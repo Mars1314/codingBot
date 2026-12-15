@@ -83,7 +83,9 @@ describe('项目列表与项目记忆', () => {
     const s = new ProjectStore();
     await s.touch(a);
     await s.touch(b);
-    await s.touch(a.toUpperCase().replace('\\A', '\\a') + path.sep);
+    const alternate = path.join(root, 'a');
+    // Linux 和大小写敏感卷上，a 和 A 是两个不同的目录。
+    await s.touch((existsSync(alternate) ? alternate : a) + path.sep);
     const list = await s.list();
     expect(list).toHaveLength(2);
     expect(projectKey(list[0])).toBe(projectKey(a));

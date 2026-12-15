@@ -93,7 +93,7 @@ const called = (method: string, url: string) => calls.filter((c) => c.method ===
 async function openTask() {
   mount();
   fireEvent.click((await screen.findAllByText('重构侧栏'))[0]);
-  await screen.findByText('跑一下测试');
+  await screen.findByText('跑一下测试', {}, { timeout: 5000 });
 }
 
 describe('侧栏（P1–P6）', () => {

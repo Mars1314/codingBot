@@ -51,12 +51,27 @@ export class ProjectStore {
 
   /** 放到最前面；目录必须存在 */
   async touch(p: string): Promise<string> {
-    const abs = path.resolve(p);
+    let abs = path.resolve(p);
     const st = await fs.stat(abs).catch(() => null);
     if (!st?.isDirectory()) throw new Error(`目录不存在：${p}`);
     await withLock(file(), async () => {
       const v = await this.read();
-      const cur = this.extractRecent(v).filter((x) => projectKey(x) !== projectKey(abs));
+      const key = projectKey(abs);
+      const cur: string[] = [];
+      for (const previous of this.extractRecent(v)) {
+        const other = projectKey(previous);
+        if (other === key) continue;
+        // macOS 可以同时挂载区分和不区分大小写的卷。只对疑似重复的目录核实文件身份。
+        if (other.toLowerCase() === key.toLowerCase()) {
+          const prev = await fs.stat(previous).catch(() => null);
+          if (prev && prev.dev === st.dev && prev.ino === st.ino) {
+            // 沿用原记录的键，避免项目记忆和检查命令随目录写法变化。
+            abs = previous;
+            continue;
+          }
+        }
+        cur.push(previous);
+      }
       await writeJsonAtomic(file(), { ...v, recent: [abs, ...cur].slice(0, MAX_RECENT) });
     });
     return abs;

@@ -1,131 +1,134 @@
-// 演示服务：并行工单看板（dispatch_batch 一次派三张）的实测素材。不需要任何 API key。
-// 用法（在 server 目录）：node --import tsx scripts/demo-batch.ts
-// 数据写到临时目录（或 CODINGBOT_HOME 指定的目录），不会碰 ~/.codingbot。
+// 演示并行派工和依赖接力。无需 API key，数据与项目都放在临时目录。
+// 在仓库根目录运行 node --import tsx server/scripts/demo-batch.ts
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai';
 import { buildApp } from '../src/api/app.js';
 import { Services } from '../src/services.js';
+import type { WorkerRun } from '../src/types.js';
 
-// 绝不能沿用桌面版传进来的真实 CODINGBOT_HOME：下面 saveSettings 会覆盖用户的真实供应商配置。
-// 演示数据一律写到独立临时目录。
+// 不沿用桌面版的 CODINGBOT_HOME，避免覆盖真实供应商配置。
 process.env.CODINGBOT_HOME = mkdtempSync(path.join(tmpdir(), 'cb-demo-batch-'));
 const port = Number(process.env.PORT ?? 3750);
 const svc = await Services.create();
 
-async function faux(provider: string, name: string, opts: { tokensPerSecond?: number } = {}) {
-  const h = fauxProvider({ provider, models: [{ id: provider, name, reasoning: false }], ...opts });
+async function faux(provider: string, name: string) {
+  const h = fauxProvider({ provider, models: [{ id: provider, name, reasoning: false }] });
   svc.models.runtime.registerNativeProvider(h.provider);
   await svc.models.runtime.setRuntimeApiKey(provider, 'demo-key-000000');
   return h;
 }
 const ref = (p: string) => ({ provider: p, modelId: p, thinkingLevel: 'off' as const });
 
-/** 临时项目：src 下三个模块，各一行导出，等着被并行改成 v2 */
-const project = () => {
-  const d = mkdtempSync(path.join(tmpdir(), 'cb-demo-batch-project-'));
-  mkdirSync(path.join(d, 'src'));
-  writeFileSync(path.join(d, 'src/a.ts'), 'export const a = "v1";\n');
-  writeFileSync(path.join(d, 'src/b.ts'), 'export const b = "v1";\n');
-  writeFileSync(path.join(d, 'src/c.ts'), 'export const c = "v1";\n');
-  return d;
-};
+const modules = [
+  {
+    file: 'src/a.ts', title: '将 A 的版本常量改为函数',
+    before: 'export const a = "v1";',
+    after: 'export const a = () => "v2";',
+  },
+  {
+    file: 'src/b.ts', title: '升级 B 并核对导出格式',
+    before: 'export const b = "v1";',
+    after: 'export const b = "v2";',
+  },
+  {
+    file: 'src/c.ts', title: '让 C 调用 A 的新接口',
+    before: 'import { a } from "./a.ts";\nexport const c = a;',
+    after: 'import { a } from "./a.ts";\nexport const c = a();',
+  },
+];
 
-/** 一张工单：结构由 validateWorkOrder 硬校验（说明 ≥30 字、方案 2 步、现场情报 ≥30 字、验收可观察） */
-const order = (file: 'src/a.ts' | 'src/b.ts' | 'src/c.ts') => {
-  const name = path.basename(file, '.ts');
-  return {
-    title: `改造 ${file}`,
-    instructions: `把 ${file} 里唯一的导出改成新写法：export const ${name} = "v2";，只改这一行，别动其它文件。`,
-    files: [file],
-    plan: [`打开 ${file}，把整行导出改成 export const ${name} = "v2";`, `读回 ${file}，确认导出内容已经是 v2`],
-    evidence: `${file} 目前只有一行 export const ${name} = "v1";，没有别的引用，改这一行不会影响其它模块。`,
-    acceptance: `读回 ${file} 包含 v2`,
-  };
+const project = mkdtempSync(path.join(tmpdir(), 'cb-demo-batch-project-'));
+mkdirSync(path.join(project, 'src'));
+for (const m of modules) writeFileSync(path.join(project, m.file), m.before + '\n');
+writeFileSync(path.join(project, 'package.json'), '{"type":"module"}\n');
+writeFileSync(path.join(project, 'check.mjs'), `import assert from 'node:assert/strict';
+import { a } from './src/a.ts';
+import { b } from './src/b.ts';
+import { c } from './src/c.ts';
+assert.equal(a(), 'v2');
+assert.equal(b, 'v2');
+assert.equal(c, a());
+console.log('A、B、C 均返回 v2');
+`);
+
+const orders = modules.map(({ file, title, before, after }, i) => ({
+  title,
+  instructions: `仅修改 ${file}，把版本接口升级到 v2，目标代码如下。保存后读回确认。\n${after}`,
+  files: [file],
+  plan: [`读出 ${file} 核对原有导出和调用方式`, `将 ${file} 替换为目标代码并读回文件核对`],
+  evidence: `${file} 当前内容为 ${before}。A 的接口由常量变成函数，C 需要调用它，B 保持字符串导出。`,
+  acceptance: `读回 ${file} 后可见 ${after}`,
+  step: i + 1,
+  ...(i === 2 ? { dependsOn: [1] } : {}),
+}));
+const plan = (runs: WorkerRun[] = [], check: 'pending' | 'in_progress' | 'done' = 'pending') => {
+  const items = modules.map(({ title }) => {
+    const run = runs.find((r) => r.title === title);
+    const active = run?.status === 'running' && !run.waitingFor;
+    return { text: title, status: run?.status === 'done' ? 'done' : active ? 'in_progress' : 'pending' };
+  });
+  return fauxToolCall('update_plan', { items: [...items, { text: '运行三个模块的集成检查', status: check }] });
 };
 
 const sup = await faux('demo-batch-sup', 'Demo 主模型');
-// 工人放慢：最后那段长汇报要流两分多钟，截图时三张工单都还挂在「执行中」
-const wrk = await faux('demo-batch-wrk', 'Demo 打工模型', { tokensPerSecond: 6 });
+const wrk = await faux('demo-batch-wrk', 'Demo 打工模型');
+await svc.saveSettings({ supervisor: ref('demo-batch-sup'), worker: ref('demo-batch-wrk'), checkCommand: 'node check.mjs' });
 
-await svc.saveSettings({ supervisor: ref('demo-batch-sup'), worker: ref('demo-batch-wrk') });
-
-/**
- * 三张工单共用一条响应队列、并发抢着取，所以脚本不能依赖消费顺序：
- * 用函数按「这条会话自己收到了什么」决定这一次回哪一步。
- * 步骤：先读目标文件 → 改成 v2 → 流一段很长的汇报，让卡片停在「执行中」。
- */
-type Msg = { role?: string; content?: unknown };
 const textOf = (content: unknown): string => {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
-  return content
-    .filter((b): b is { type?: string; text?: string } => typeof b === 'object' && b !== null)
-    .filter((b) => b.type === 'text')
-    .map((b) => String(b.text ?? ''))
-    .join('\n');
+  return content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
 };
-const FILES = ['src/a.ts', 'src/b.ts', 'src/c.ts'] as const;
-const fileOf = (ctx: { messages: unknown[] }): string => {
-  const firstUser = (ctx.messages as Msg[]).find((m) => m?.role === 'user');
-  const text = textOf(firstUser?.content);
-  const hit = FILES.map((f) => ({ f, at: text.indexOf(f) }))
-    .filter((x) => x.at >= 0)
-    .sort((a, b) => a.at - b.at)[0];
-  if (!hit) throw new Error('工人第一条消息里找不到 src/a.ts、src/b.ts 或 src/c.ts');
-  return hit.f;
-};
-const workerStep = (ctx: { messages: unknown[] }) => {
-  const file = fileOf(ctx);
-  const step = (ctx.messages as Msg[]).filter((m) => m?.role === 'assistant').length;
-  if (step === 0) {
-    return fauxAssistantMessage([fauxText(`先读一下 ${file} 看看现在怎么写的。`), fauxToolCall('read', { path: file })], {
-      stopReason: 'toolUse',
-    });
-  }
-  if (step === 1) {
-    const name = path.basename(file, '.ts');
-    return fauxAssistantMessage(
-      [fauxText('改成新写法。'), fauxToolCall('write', { path: file, content: `export const ${name} = "v2";\n` })],
-      { stopReason: 'toolUse' },
-    );
-  }
-  return fauxAssistantMessage('## 汇报\n- 状态：完成\n' + '正在核对改动和调用方，'.repeat(300));
-};
-// 3 张工单 × 3 步，多放几条余量；谁先拿到哪一条都行，函数按自己的上下文决定步骤
-wrk.setResponses(Array.from({ length: 12 }, () => workerStep));
 
+// 各工人共用模拟响应队列，按自己收到的工单决定行为，不依赖并发顺序。
+const workerStep: FauxResponseFactory = async (ctx, options) => {
+  const order = textOf(ctx.messages.find((m) => m.role === 'user')?.content);
+  const target = modules.find((m) => order.startsWith(`# 工单：${m.title}`));
+  if (!target) throw new Error('无法识别演示工单');
+  const { file, after } = target;
+  const step = ctx.messages.filter((m) => m.role === 'assistant').length;
+  const tool = (text: string, name: string, args: Record<string, string>) =>
+    fauxAssistantMessage([fauxText(text), fauxToolCall(name, args)], { stopReason: 'toolUse' });
+  if (step === 0) return tool(`先核对 ${file} 的导出。`, 'read', { path: file });
+  if (step === 1) {
+    // 留出观察时间。A 完成后 C 可以先开工，B 仍在执行。点击中止会取消等待。
+    await delay(file === 'src/b.ts' ? 15_000 : 2_000, undefined, { signal: options?.signal });
+    return tool(`更新 ${file}。`, 'write', { path: file, content: after + '\n' });
+  }
+  if (step === 2) return tool('读回文件检查新接口。', 'read', { path: file });
+  const result = ctx.messages.at(-1);
+  const ok = result?.role === 'toolResult' && !result.isError && textOf(result.content).includes(after);
+  return fauxAssistantMessage(ok ? `状态：完成\n已核对 ${file} 的新导出。\n\n\`\`\`ts\n${after}\n\`\`\`` : `状态：未完成\n${file} 与目标代码不符。`);
+};
+wrk.setResponses(Array.from({ length: modules.length * 4 }, () => workerStep));
+
+let passed = false;
 sup.setResponses([
-  fauxAssistantMessage(
-    [
-      fauxText('三个模块互不依赖，先更新计划，再一次性派出去并行改。'),
-      fauxToolCall('update_plan', {
-        items: [
-          { text: '读三个模块', status: 'done' },
-          { text: '并行改造三个模块（a、b、c）', status: 'in_progress' },
-          { text: '统一验收', status: 'pending' },
-        ],
-      }),
-    ],
-    { stopReason: 'toolUse' },
-  ),
-  fauxAssistantMessage(
-    [
-      fauxText('三张工单改的文件互不重叠，用 dispatch_batch 一次派出。'),
-      fauxToolCall('dispatch_batch', {
-        title: '并行改造三个模块',
-        orders: [order('src/a.ts'), order('src/b.ts'), order('src/c.ts')],
-      }),
-    ],
-    { stopReason: 'toolUse' },
-  ),
-  fauxAssistantMessage('三个模块都改好了，统一验收通过。'),
+  fauxAssistantMessage([
+    fauxText('A 和 B 可同时升级。C 依赖 A 的新接口，等 A 完成就开始适配。'),
+    plan(),
+  ], { stopReason: 'toolUse' }),
+  fauxAssistantMessage([fauxToolCall('dispatch_batch', { title: '升级模块导出', orders })], { stopReason: 'toolUse' }),
+  fauxAssistantMessage([fauxText('先核对 A 的新接口。'), fauxToolCall('read', { path: 'src/a.ts' })], { stopReason: 'toolUse' }),
+  fauxAssistantMessage([fauxToolCall('wait_workers', {})], { stopReason: 'toolUse' }),
+  () => fauxAssistantMessage([plan(t.task.workerRuns)], { stopReason: 'toolUse' }),
+  fauxAssistantMessage([fauxToolCall('wait_workers', { all: true })], { stopReason: 'toolUse' }),
+  () => fauxAssistantMessage([plan(t.task.workerRuns, 'in_progress')], { stopReason: 'toolUse' }),
+  fauxAssistantMessage([fauxToolCall('run_check', {})], { stopReason: 'toolUse' }),
+  (ctx) => {
+    const check = ctx.messages.at(-1);
+    passed = check?.role === 'toolResult' && !check.isError && textOf(check.content).startsWith('退出码: 0\n');
+    return fauxAssistantMessage([plan(t.task.workerRuns, passed ? 'done' : 'pending')], { stopReason: 'toolUse' });
+  },
+  () => fauxAssistantMessage(passed ? '三个模块已升级到 v2。node check.mjs 验证了 A、B 的导出和 C 对 A 的调用，检查通过。' : '集成检查未通过，请查看检查输出。'),
 ]);
 
 const t = await svc.manager.create({
-  prompt: '把 src 下的 a、b、c 三个模块都改成新写法，并行改完一起验收',
-  projectPath: project(),
+  prompt: '把三个模块升级到 v2。A 改为函数，C 跟着改调用方式，B 保持字符串导出。',
+  projectPath: project,
   supervisor: ref('demo-batch-sup'),
   worker: ref('demo-batch-wrk'),
   mode: 'crew',

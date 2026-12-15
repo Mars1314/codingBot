@@ -25,6 +25,25 @@
 - **合并**：git 项目的任务在独立 worktree 里做，做完可以一键合并回原分支（原目录有未提交改动时拒绝，冲突时完整回滚）。
 - **同一项目多开**：同一个项目可以同时开多个任务各干各的。git 项目每个任务一个独立 worktree；直接在原目录里改的任务之间按文件协调：别人正在改的文件先排队（最多等 60 秒），等不到就拦下这次修改、让模型先做别的；别人改过的文件要先重读再改，不会按旧内容整份覆盖；各自 worktree 里改到同一个文件时双方都会收到「合并时可能冲突」的提示——edit / write 之后当场提示，每张工单做完、每轮收工时还会按 git 实际改动再比对一次，用命令行改的文件也能发现。同一目录里的写锁和过期写入只识别 edit / write 工具的修改。协调记录只在内存里，重启后清零。
 
+## 并行开发
+
+在「设置 → 模型 → 并发设置」中调整。顶栏显示正在使用的任务和工人名额，点击即可进入设置。
+
+| 设置 | 默认值 | 可调范围 |
+| --- | ---: | ---: |
+| 同时执行的任务 | 3 | 1–16 |
+| 每个任务的工人 | 6 | 1–16 |
+| 所有任务合计的工人 | 12 | 1–64 |
+
+班头不占工人名额。调高上限后，排队的工单可以立即开工。调低后，正在运行的工单会继续执行，直到有空位才启动新工单。模型供应商可能限制并发请求或每分钟的 token 数，提高上限也会加快费用消耗。
+
+例如，A 改接口，B 写文档，C 根据 A 的接口更新调用方。A 和 B 同时开始，C 只等 A 成功。B 还在写文档时，班头可以先检查接口、补派测试。A 失败时 C 会跳过并说明原因，B 可以照常完成。
+
+- 带队模式下，班头可用 `dispatch_batch` 一次派 2–16 张工单。默认 `wait: "next"`，有结果就返回。用 `wait: "background"` 可以立即继续处理其他工作。单张派工用 `dispatch_worker` 的 `background: true`。
+- 用 `wait_workers` 收取新结果，或用 `wait_workers({all: true})` 收齐汇报和合并 diff。班头停笔时系统会自动接回遗漏的汇报。收齐前不允许做最终检查和交付审查。需要整批返回时可以指定 `wait: "all"`。外部 MCP 和 HTTP 的派工接口保留整批返回行为。
+- 每张工单可用 `dependsOn: [1]` 指定同批排在前面的工单，编号从 1 开始。前置未完成的工单不占工人名额。同批修改范围有重叠时必须声明先后关系，跨批或跨任务的同路径写入会排队。调度依据是工单声明的 `files`，命令仍可能修改范围外的文件。
+- 在任务页按状态筛选工单。展开一行可以查看等待原因、跳到前置工单、筛选写入或命令记录、定位出错步骤。宽屏右侧的工单列表也能跳到相应详情。
+
 ## 环境要求
 
 - Windows 10/11 x64（桌面安装包）；开发需要 Node.js 22.19 或更高
@@ -56,11 +75,19 @@ npm run pack
 ## 开发运行
 
 ```powershell
-npm install                 # 在仓库根目录执行，一次装完
+npm ci                      # 在仓库根目录执行，一次装完
 npm run dev                 # 后端 http://127.0.0.1:3737
 npm run dev -w web          # 另开一个终端，前端 http://127.0.0.1:5173
 npm run build -w desktop
 node_modules\electron\dist\electron.exe desktop      # 直接启动桌面壳（先 npm run build）
+```
+
+### 本地体验并行派工
+
+在仓库根目录安装依赖后运行以下命令，打开终端打印的任务链接。演示用模拟模型在临时项目中读写三个模块，最后执行真实的集成检查。无需 API Key，按 Ctrl+C 退出。
+
+```sh
+npm run demo
 ```
 
 ## 测试
@@ -69,7 +96,7 @@ node_modules\electron\dist\electron.exe desktop      # 直接启动桌面壳（�
 npm test -w server          # 后端：用假模型，不花钱
 npm test -w web             # 前端组件和时间线
 npm test -w desktop         # 桌面壳的安全规则
-npm run typecheck -w server ; npx tsc --noEmit -p web ; npm run typecheck -w desktop
+npm run typecheck
 node server/scripts/live-check.mjs   # 真实启动服务并自检（不需要 key）
 node server/scripts/dev-check.mjs    # 开发模式自检：演示后端 + vite 代理（不需要 key）
 ```
@@ -112,4 +139,4 @@ node server/scripts/dev-check.mjs    # 开发模式自检：演示后端 + vite 
 
 ## Windows 上安装失败时
 
-`npm test` 或 `vite build` 报 `Cannot find native binding`、找不到 `*.win32-x64-msvc.node`，是 npm 漏装了原生可选依赖。在仓库根目录删除 `node_modules` 和 `package-lock.json`，再执行一次 `npm install`。
+`npm test` 或 `vite build` 报 `Cannot find native binding`、找不到 `*.win32-x64-msvc.node` 时，请先确认 Node.js 版本和架构，再在仓库根目录执行 `npm ci --include=optional`，按锁文件安装当前平台的原生依赖。

@@ -59,6 +59,22 @@ afterEach(() => {
 });
 
 describe('文件协调：写锁', () => {
+  it('前置工单结束后释放名额和锁，后继需要先读最新内容才能继续写', async () => {
+    const dir = tmp();
+    const { c } = makeCoord();
+    const first = part('t#a', '修改接口', dir);
+    const next = part('t#b', '补充校验', dir);
+    const file = path.join(dir, 'api.ts');
+    expect((await c.beforeWrite(first, file)).ok).toBe(true);
+    writeFileSync(file, 'v2');
+    c.afterAccess(first, file, 'write');
+    c.finishWorker(first.taskId);
+    expect(c.snapshot()).toHaveLength(0);
+    expect((await c.beforeWrite(next, file)).ok).toBe(false);
+    c.afterAccess(next, file, 'read');
+    expect((await c.beforeWrite(next, file)).ok).toBe(true);
+  });
+
   it('同一文件被占着时后到的任务等待，占用方释放后接手', async () => {
     const dir = tmp();
     const { c, events } = makeCoord();

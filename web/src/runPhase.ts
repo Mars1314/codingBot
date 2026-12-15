@@ -4,6 +4,7 @@ import type { RunDetail, WorkerTool } from './timeline';
 export const STALE_MS = 30_000;
 
 export type RunPhase =
+  | { kind: 'queued'; text: string; stale: false }
   | { kind: 'retry'; text: string; countdown: number; stale: boolean }
   | { kind: 'approval'; text: string; stale: boolean }
   | { kind: 'tool'; text: string; elapsed: number; stale: boolean }
@@ -14,8 +15,8 @@ export type RunPhase =
 
 const secs = (ms: number) => Math.max(0, Math.round(ms / 1000));
 
-/** 工具名 → 人话 */
-export function toolSummary(t: Pick<WorkerTool, 'name' | 'args'>): string {
+/** 完成后的历史记录使用过去时，命令保留全文以便复制和排错。 */
+export function toolSummary(t: Pick<WorkerTool, 'name' | 'args'>, history = false): string {
   const a = (t.args && typeof t.args === 'object' ? t.args : {}) as Record<string, unknown>;
   const pick = (...keys: string[]) => {
     for (const k of keys) if (typeof a[k] === 'string' && (a[k] as string).trim()) return a[k] as string;
@@ -24,22 +25,23 @@ export function toolSummary(t: Pick<WorkerTool, 'name' | 'args'>): string {
   const path = pick('path', 'file', 'filePath');
   const cmd = pick('command', 'cmd');
   const pat = pick('pattern', 'query');
+  const prefix = history ? '' : '正在';
   switch (t.name) {
     case 'read':
-      return path ? `正在读 ${path}` : '正在读文件';
+      return prefix + (path ? `读 ${path}` : '读文件');
     case 'edit':
     case 'write':
-      return path ? `正在修改 ${path}` : '正在写文件';
+      return prefix + (path ? `修改 ${path}` : '写文件');
     case 'bash':
     case 'shell':
-      return cmd ? `正在运行 ${cmd.slice(0, 40)}` : '正在运行命令';
+      return prefix + (cmd ? `运行 ${cmd}` : '运行命令');
     case 'grep':
-      return pat ? `正在查找 ${pat}` : '正在查找';
+      return prefix + (pat ? `查找 ${pat}` : '查找');
     case 'find':
     case 'ls':
-      return '正在查找文件';
+      return prefix + '查找文件';
     default:
-      return `正在执行 ${t.name}`;
+      return `${prefix}执行 ${t.name}`;
   }
 }
 
@@ -56,6 +58,17 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
   if (run.status !== 'running') {
     const label = run.status === 'done' ? '已完成' : run.status === 'error' ? '失败' : '已中止';
     return { kind: 'finished', text: label, stale: false };
+  }
+
+  // 尚未获得执行名额时，不能把排队时间当作模型无响应。
+  if (run.waitingFor) {
+    const deps = run.dependsOn?.map((n) => `#${n}`).join('、');
+    const reason = {
+      capacity: '等待可用的并发名额',
+      files: '等待其他工单释放文件',
+      dependency: deps ? `等待工单 ${deps} 完成` : '等待前置工单完成',
+    };
+    return { kind: 'queued', text: reason[run.waitingFor], stale: false };
   }
 
   // 1) 重试等待（还没 recovered / gave_up）
@@ -79,7 +92,7 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
 
   // 3) 有未结束的工具
   const open = [...d.tools].reverse().find((t) => !t.done);
-  if (open) return { kind: 'tool', text: toolSummary(open), elapsed: sinceLast, stale };
+  if (open) return { kind: 'tool', text: toolSummary(open), elapsed: open.startedAt == null ? sinceLast : now - open.startedAt, stale };
 
   // 4) 正在思考（有思考内容且没结束）
   if (d.thinking && !d.thinkingDone) {
@@ -89,7 +102,7 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
   // 5) 正在输出文字
   if (d.streaming.trim()) {
     const lastLine = d.streaming.trim().split('\n').filter((l) => l.trim()).pop() ?? '';
-    return { kind: 'writing', text: `正在写汇报：${lastLine.slice(0, 40)}`, stale };
+    return { kind: 'writing', text: `正在写汇报：${lastLine.replace(/^正在写汇报：/, '').slice(0, 80)}`, stale };
   }
 
   // 6) 其它运行中：正在等模型响应。把已经等了多少秒写出来，用户才知道是不是卡住了；
@@ -114,7 +127,7 @@ export function humanSecs(n: number): string {
 }
 
 /** 短用时保留「12s」这种紧凑写法，超过一分钟才换成人话 */
-function durText(ms: number): string {
+export function durText(ms: number): string {
   const s = secs(ms);
   return s < 60 ? `${s}s` : humanSecs(s);
 }

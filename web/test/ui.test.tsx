@@ -128,9 +128,65 @@ const supBtn = () => screen.getByTitle('班头：拆解、派工、审查');
 const wrkBtn = () => screen.getByTitle('工人：执行具体编码');
 
 describe('首页与输入框', () => {
+  it('最近项目可直接回填，模板只追加到草稿，不会自动发送', async () => {
+    routes['GET /api/projects'] = () => [{ name: 'demo', path: '/Users/demo', branch: 'dev', taskCount: 3, exists: true }];
+    mount();
+    fireEvent.click(await screen.findByText('最近项目'));
+    fireEvent.click(screen.getByText('demo'));
+    expect(screen.getByDisplayValue('/Users/demo')).toBeTruthy();
+    expect(screen.getByText('dev')).toBeTruthy();
+    const input = screen.getByLabelText('开发需求') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '订单流程' } });
+    fireEvent.click(screen.getByText('补充测试'));
+    expect(input.value).toMatch(/^订单流程\n.*边界条件/);
+    expect(document.activeElement).toBe(input);
+    expect(calledWith('POST', '/api/tasks')).toHaveLength(0);
+  });
+
+  it('跨任务切换时草稿隔离，发送成功后清空已发送的那一份', async () => {
+    routes['POST /api/tasks/t_abc12345/messages'] = () => ({ ok: true });
+    mount();
+    fireEvent.change(screen.getByLabelText('开发需求'), { target: { value: '草稿 A' } });
+    fireEvent.click(await screen.findByText(TASK.title));
+    // 第一次打开任务会按需加载时间线和 Markdown 模块。
+    const taskInput = await screen.findByLabelText('继续对话', {}, { timeout: 5000 }) as HTMLTextAreaElement;
+    expect(taskInput.value).toBe('');
+    fireEvent.change(taskInput, { target: { value: '草稿 B' } });
+    fireEvent.click(screen.getByText('新建任务'));
+    expect(screen.getByDisplayValue('草稿 A')).toBeTruthy();
+    fireEvent.click(screen.getByText(TASK.title));
+    expect(await screen.findByDisplayValue('草稿 B')).toBeTruthy();
+    fireEvent.click(screen.getByTitle('发送'));
+    await waitFor(() => expect(screen.queryByDisplayValue('草稿 B')).toBeNull());
+    fireEvent.click(screen.getByText('新建任务'));
+    expect(screen.getByDisplayValue('草稿 A')).toBeTruthy();
+  });
+
+  it('顶栏统计正在占用的名额，侧栏筛选可直接定位待确认任务', async () => {
+    routes['GET /api/settings'] = () => ({ ...SETTINGS, maxTotalWorkers: 12 });
+    routes['GET /api/tasks'] = () => [
+      { ...TASK, workerRuns: [run(), run({ id: 'r2', waitingFor: 'dependency' }), run({ id: 'r3', waitingFor: 'files' })] },
+      { ...TASK, id: 't_approval', status: 'waiting', title: '审批测试' },
+      { ...TASK, id: 't_queued', status: 'queued', title: '排队测试' },
+    ];
+    mount();
+    const capacity = await screen.findByTitle(/查看并发设置/);
+    expect(capacity.textContent).toContain('任务2 / 3');
+    expect(capacity.textContent).toContain('工人1 / 12');
+    expect(capacity.textContent).toContain('1 排队中');
+    fireEvent.click(screen.getByText('待确认'));
+    expect(screen.queryByText('排队测试')).toBeNull();
+    expect(screen.getByText('审批测试')).toBeTruthy();
+    fireEvent.click(screen.getByTitle('收起任务侧栏'));
+    expect(screen.queryByRole('complementary', { name: '项目任务' })).toBeNull();
+    fireEvent.click(screen.getByTitle('展开任务侧栏'));
+    expect(screen.getByRole('complementary', { name: '项目任务' })).toBeTruthy();
+    expect(screen.queryByText('排队测试')).toBeNull();
+  });
+
   it('默认带出设置里的主、工模型，并有两个独立的选择器（R2.1、R2.2）', async () => {
     mount();
-    await screen.findByText(/今天辛苦啦|今天也加油|继续干活|注意休息/);
+    await screen.findByRole('heading', { name: '开始一项新任务' });
     await waitFor(() => expect(supBtn().textContent).toContain('Big'));
     expect(wrkBtn().textContent).toContain('Cheap');
     expect(supBtn().textContent).toContain('班');
@@ -210,9 +266,11 @@ describe('任务页', () => {
 
   it('工单卡片展开后能看到汇报', async () => {
     await openTask();
-    expect(screen.queryByText(/完成了/)).toBeNull(); // 已完成的工单默认折叠
+    expect(screen.getByText('完成了')).toBeTruthy(); // 折叠时露出首行摘要
+    expect(screen.queryByText('汇报')).toBeNull();
     fireEvent.click(screen.getByText('新增 NOTES.md'));
-    expect(await screen.findByText(/完成了/)).toBeTruthy();
+    expect(await screen.findByText('汇报')).toBeTruthy();
+    expect(screen.getByRole('region', { name: '新增 NOTES.md详情' }).textContent).toContain('完成了');
   });
 
   it('运行中有“中止”按钮，点击后调用中止接口（R4.6）', async () => {
@@ -302,10 +360,31 @@ describe('设置', () => {
     expect(body).toMatchObject({
       checkCommand: 'npm test',
       maxConcurrentTasks: 3,
+      maxParallelWorkers: 6,
+      maxTotalWorkers: 12,
       checkTimeoutSec: 300,
       supervisor: { provider: 'p-sup', modelId: 'big', thinkingLevel: 'off' },
       worker: { provider: 'p-wrk', modelId: 'cheap', thinkingLevel: 'off' },
     });
+  });
+
+  it('模型页：预览实际工人上限，阻止无效设置并保存并发选择', async () => {
+    routes['PUT /api/settings'] = (b) => b;
+    await openSettings();
+    const change = (name: string, value: string) => fireEvent.change(screen.getByRole('spinbutton', { name }), { target: { value } });
+    const save = screen.getByText('保存') as HTMLButtonElement;
+    expect(screen.getByText('单任务最多 6 名工人 · 全部任务最多 12 名')).toBeTruthy();
+    change('每个任务的工人数', '17');
+    expect(save.disabled).toBe(true);
+    change('每个任务的工人数', '2');
+    change('并发任务数', '12');
+    change('全局工人数', '64');
+    expect(screen.getByText('单任务最多 2 名工人 · 全部任务最多 24 名')).toBeTruthy();
+    change('全局工人数', '1');
+    expect(screen.getByText('单任务最多 1 名工人 · 全部任务最多 1 名')).toBeTruthy();
+    fireEvent.click(save);
+    await waitFor(() => expect(calledWith('PUT', '/api/settings')[0]?.body)
+      .toMatchObject({ maxConcurrentTasks: 12, maxParallelWorkers: 2, maxTotalWorkers: 1 }));
   });
 
   it('保存被后端拒绝时，在对话框里显示原因', async () => {
@@ -314,13 +393,13 @@ describe('设置', () => {
     };
     globalThis.fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
       const method = init?.method ?? 'GET';
-      if (method === 'PUT') return new Response(JSON.stringify({ error: 'maxConcurrentTasks 必须是 1 到 10 的整数' }), { status: 400 });
+      if (method === 'PUT') return new Response(JSON.stringify({ error: 'maxConcurrentTasks 必须是 1 到 16 的整数' }), { status: 400 });
       const h = routes[`${method} ${String(url).split('?')[0]}`];
       return new Response(JSON.stringify(h ? h(undefined) : {}), { status: 200 });
     }) as typeof fetch;
     await openSettings();
     fireEvent.click(screen.getByText('保存'));
-    await screen.findByText('maxConcurrentTasks 必须是 1 到 10 的整数');
+    await screen.findByText('maxConcurrentTasks 必须是 1 到 16 的整数');
   });
 });
 

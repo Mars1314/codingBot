@@ -26,7 +26,7 @@ const SHOTS_DIR = !app.isPackaged ? process.argv.find((a) => a.startsWith('--sho
 /** 验收用：用灌进去的会话把浏览器嵌进主界面截图（不会真去调用模型） */
 const EMBED_SHOT = !app.isPackaged ? process.argv.find((a) => a.startsWith('--embed-shot='))?.slice('--embed-shot='.length) : undefined;
 
-const BG = '#0a0a0a';
+const BG = '#0c1118';
 let win: BrowserWindow | null = null;
 let server: UtilityProcess | null = null;
 let port: number | null = null;
@@ -430,7 +430,9 @@ function createWindow() {
     title: '码班',
     icon: path.join(STATIC_DIR, 'icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: BG, symbolColor: '#d4d4d4', height: 36 },
+    ...(process.platform === 'darwin'
+      ? { trafficLightPosition: { x: 14, y: 18 } }
+      : { titleBarOverlay: { color: BG, symbolColor: '#d4d4d4', height: 50 } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

@@ -55,6 +55,31 @@ describe('dispatch_worker（2.5）', () => {
     tool.execute('id', order as never, signal, undefined, undefined as never);
   const textOf = (r: Awaited<ReturnType<typeof exec>>) => (r.content[0] as { text: string }).text;
 
+  it.each([
+    ['stop', '- **状态**：未完成', 'error'],
+    ['stop', '**状态：** 部分完成', 'error'],
+    ['stop', '   ', 'error'],
+    ['length', '已开始更新模块', 'error'],
+    ['aborted', '已开始更新模块', 'aborted'],
+  ])('不完整的响应不能放行依赖项 %s %s', async (stopReason, report, status) => {
+    const runs: WorkerRun[] = [];
+    const fake = {
+      messages: [{ role: 'assistant', stopReason }],
+      subscribe: () => () => undefined,
+      prompt: async () => undefined,
+      getLastAssistantText: () => report,
+      dispose: () => undefined,
+    } as unknown as PiSession;
+    const tool = makeDispatchWorker({
+      createWorkerSession: async () => fake,
+      onRunUpdate: (r) => runs.push(r),
+      onEvent: () => undefined,
+      addWorkerCost: () => undefined,
+    });
+    expect(await exec(tool)).toMatchObject({ isError: true });
+    expect(runs.at(-1)?.status).toBe(status);
+  });
+
   it('正常派工：打工写文件，返回汇报，run 状态走完，费用累计', async () => {
     const wrk = await registerFaux(env, 'faux-wrk', 'w1');
     wrk.setResponses([
@@ -84,6 +109,9 @@ describe('dispatch_worker（2.5）', () => {
     expect(cost).toBe(0); // faux 模型不产生费用；费用累计见下一个测试
     expect(new Set(runs.map((x) => x.id)).size).toBe(1);
     expect(events.map((e) => e.t)).toEqual(expect.arrayContaining(['tool_start', 'tool_end', 'assistant_end']));
+    const starts = events.filter((e) => e.t === 'tool_start');
+    expect(starts[0].toolCallId).toBeTruthy();
+    expect(events.find((e) => e.t === 'tool_end')?.toolCallId).toBe(starts[0].toolCallId);
     expect(events.every((e) => !('runId' in e) || e.runId === last.id)).toBe(true);
     expect(holder.s).toBeNull(); // 结束后已通知清空
   });

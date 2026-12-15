@@ -13,6 +13,7 @@
   },
   "scripts": {
     "dev": "npm run dev -w server",
+    "demo": "npm run build -w web && node --import tsx server/scripts/demo-batch.ts",
     "build": "npm run build -w server && npm run build -w web && npm run build -w desktop",
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",

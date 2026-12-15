@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { uncommittedFiles } from '../api';
 import { useApp } from '../store';
 import { isDesktop } from '../platform';
 import type { ModelRef, PermissionMode, TaskMode } from '../types';
 import { filesFromClipboard, hasUnreachableImage } from '../clipboardFiles';
 import { ContextRing } from './ContextRing';
+import { Icon } from './Icon';
 import { ModelPicker } from './ModelPicker';
 import { Popover } from './Popover';
 import {
@@ -23,7 +25,7 @@ const MODE_HINT: Record<PermissionMode, string> = {
   full: '都不询问。仅在你信任任务时使用',
 };
 
-/** 切到完全访问前的二次确认（参照 ZCode）。 */
+/** 切到完全访问前的二次确认。 */
 function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
   const [checked, setChecked] = useState(false);
   return (
@@ -32,7 +34,7 @@ function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCo
         <div className="mb-2 text-[15px] font-medium">开启完全访问？</div>
         <div className="mb-3 space-y-1.5 text-[13px] leading-relaxed text-fg-subtle">
           <p>工人将可以不经批准地修改文件、执行任意命令。</p>
-          <p>命令以你当前的 Windows 用户权限运行；git worktree 不是沙箱，不能阻止误删或对外发请求。</p>
+          <p>命令使用当前用户的权限。Git worktree 无法阻止误删文件或对外发请求。</p>
           <p>建议只在隔离环境或你完全信任的任务里使用。</p>
         </div>
         <label className="mb-4 flex items-center gap-2 text-[13px]">
@@ -44,7 +46,7 @@ function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCo
             取消
           </button>
           <button
-            className="rounded-lg bg-err px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-40"
+            className="rounded-lg bg-err px-3 py-1.5 text-[12px] font-medium text-sidebar disabled:opacity-40"
             disabled={!checked}
             onClick={onConfirm}
           >
@@ -89,7 +91,7 @@ export function UncommittedDialog({
             <span className="text-fg">隔离开工</span>：在独立的 worktree 里从最后一次提交开始做，工人看不到这些改动，合并回来时可能冲突。
           </p>
           <p>
-            <span className="text-fg">直接在原目录里改</span>：能看到这些改动，但不隔离，工人的修改直接落在你的文件上；同一目录里多个任务改到同一个文件时会自动排队，不会互相覆盖。
+            <span className="text-fg">直接在原目录里改</span>：工人可以看到这些改动，修改会直接写入当前目录。多个任务使用编辑工具修改同一文件时会排队，命令行直接写入仍可能覆盖其他改动。
           </p>
         </div>
         <div className="flex flex-wrap justify-end gap-2">
@@ -99,7 +101,7 @@ export function UncommittedDialog({
           <button className="min-h-[28px] rounded-lg border border-line-strong px-3 text-[12px] hover:bg-hover" onClick={onIsolated}>
             隔离开工（不带这些改动）
           </button>
-          <button className="min-h-[28px] rounded-lg bg-brand px-3 text-[12px] font-medium text-white" onClick={onInplace}>
+          <button className="min-h-[28px] rounded-lg bg-brand px-3 text-[12px] font-medium text-sidebar" onClick={onInplace}>
             直接在原目录里改
           </button>
         </div>
@@ -110,8 +112,8 @@ export function UncommittedDialog({
 
 const TASK_MODE_LABEL: Record<TaskMode, string> = { crew: '带队', solo: '单干' };
 const TASK_MODE_HINT: Record<TaskMode, string> = {
-  crew: '班头出方案、写工单、派工，工人动手，班头按 diff 验收（大活、可并行的活）',
-  solo: '班头自己带全工具一口气做完，不派工（小活、一处改动）',
+  crew: '班头拆分需求，工人并行开发，最后按实际改动验收。',
+  solo: '只由班头动手，适合范围明确的小改动。',
 };
 
 /**
@@ -129,10 +131,12 @@ function ModeSelect({ value, onChange }: { value: TaskMode; onChange: (m: TaskMo
         type="button"
         onClick={() => setOpen((v) => !v)}
         title="干活模式：带队（班头派工、工人动手）/ 单干（班头自己动手）"
-        className="flex min-h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-fg-subtle hover:bg-hover"
+        aria-expanded={open}
+        className="flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-brand/10 px-2 text-[12px] text-brand hover:bg-brand/15"
       >
+        <Icon name={value} size={15} />
         {TASK_MODE_LABEL[value]}
-        <span className="text-[9px]">▴</span>
+        <Icon name="chevronDown" size={13} />
       </button>
       <Popover open={open} anchorRef={btn} onClose={() => setOpen(false)} align="left" maxWidth={300} className="rounded-lg border border-line-strong bg-card py-1 shadow-xl">
         {(Object.keys(TASK_MODE_LABEL) as TaskMode[]).map((m) => (
@@ -164,11 +168,14 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
         type="button"
         onClick={() => setOpen((v) => !v)}
         title="工人的权限模式"
-        className={`flex min-h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
+        aria-expanded={open}
+        className={`flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
       >
-        {value === 'full' ? '⚠ ' : ''}
+        <span title="命令以当前用户权限运行，Git worktree 不提供沙箱隔离">
+          <Icon name={value === 'full' ? 'alert' : 'shield'} size={15} />
+        </span>
         {MODE_LABEL[value]}
-        <span className="text-[9px]">▴</span>
+        <Icon name="chevronDown" size={13} />
       </button>
       {/* 同样走 portal：挂在 overflow-hidden 的卡片里会被裁掉 */}
       <Popover
@@ -198,12 +205,126 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
   );
 }
 
+function ProjectPicker() {
+  const { state, actions } = useApp();
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const selected = state.projects.find((p) => p.path === state.draftProject);
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-black/10 px-4 py-2.5 text-[12px]">
+      <label className="flex min-h-8 min-w-0 flex-[1_1_224px] items-center gap-2.5 text-fg-subtle">
+        <Icon name="folder" size={17} />
+        <span className="shrink-0 font-medium">项目</span>
+        <input
+          value={state.draftProject}
+          onChange={(e) => actions.setDraftProject(e.target.value)}
+          placeholder="项目目录的完整路径"
+          title={state.draftProject || '输入本机项目的完整路径'}
+          className="min-h-8 min-w-0 flex-1 rounded-md bg-transparent px-1 font-mono text-[12px] text-fg placeholder:font-sans placeholder:text-fg-faint"
+        />
+      </label>
+      {selected && (selected.exists ? selected.branch && (
+        <span className="flex max-w-[140px] items-center gap-1 text-brand" title={selected.branch}>
+          <Icon name="branch" size={13} /><span className="truncate">{selected.branch}</span>
+        </span>
+      ) : <span className="text-warn">目录不存在</span>)}
+      {state.projects.length > 0 && (
+        <>
+          <button
+            ref={btn}
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-fg-subtle hover:bg-hover"
+          >
+            最近项目<Icon name="chevronDown" size={13} />
+          </button>
+          <Popover open={open} anchorRef={btn} onClose={() => setOpen(false)} maxWidth={348} className="rounded-xl border border-line-strong bg-card p-1.5 shadow-xl">
+            <div className="max-h-[268px] overflow-y-auto">
+              {state.projects.map((p, i) => (
+                <button
+                  key={p.path}
+                  autoFocus={selected ? selected.path === p.path : i === 0}
+                  type="button"
+                  title={p.path}
+                  aria-pressed={selected?.path === p.path}
+                  className="flex w-full items-center gap-3 rounded-lg p-2.5 text-left hover:bg-hover"
+                  onClick={() => {
+                    actions.setDraftProject(p.path);
+                    setOpen(false);
+                    btn.current?.focus();
+                  }}
+                >
+                  <Icon name="folder" className="text-fg-faint" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px]">{p.name}</span>
+                    <span className="block truncate font-mono text-[11px] text-fg-faint">{p.path}</span>
+                  </span>
+                  <span className="text-[11px] text-fg-faint">{p.exists ? `${p.taskCount} 个任务` : '目录不存在'}</span>
+                </button>
+              ))}
+            </div>
+          </Popover>
+        </>
+      )}
+      {isDesktop() && (
+        <button type="button" onClick={() => void actions.pickFolder()} className="min-h-8 shrink-0 rounded-lg border border-line px-2.5 text-fg-subtle hover:bg-hover" title="选择文件夹">
+          浏览…
+        </button>
+      )}
+    </div>
+  );
+}
+
+const STARTERS = [
+  { icon: 'code', label: '开发功能', prompt: '请实现以下功能，并为关键路径补充测试。\n功能需求：' },
+  { icon: 'bug', label: '排查问题', prompt: '请先复现并定位问题，再修复并验证。\n实际现象：' },
+  { icon: 'test', label: '补充测试', prompt: '请检查下列模块的测试覆盖，补齐边界条件和失败场景，运行相关测试。\n模块范围：' },
+  { icon: 'layers', label: '梳理架构', prompt: '请只读分析项目，梳理主要模块、数据流与依赖关系，标出相关文件。\n重点关注：' },
+] as const;
+
 type CreateInput = Parameters<ReturnType<typeof useApp>['actions']['createTask']>[0];
+
+type Drafts = Map<string, string>;
+const DraftContext = createContext<[Drafts, Dispatch<SetStateAction<Drafts>>] | null>(null);
+
+/** 仅在当前窗口保留未发送的文字。附件和权限选择不跨任务复用。 */
+export function DraftProvider({ children }: { children: ReactNode }) {
+  const { state } = useApp();
+  const drafts = useState<Drafts>(() => new Map());
+  const [, setDrafts] = drafts;
+  useEffect(() => {
+    setDrafts((prev) => {
+      if (!prev.size) return prev;
+      const ids = new Set(['new', ...state.tasks.map((t) => t.id)]);
+      const removed = [...prev.keys()].filter((id) => !ids.has(id));
+      if (!removed.length) return prev;
+      const next = new Map(prev);
+      for (const id of removed) next.delete(id);
+      return next;
+    });
+  }, [state.tasks, setDrafts]);
+  return <DraftContext.Provider value={drafts}>{children}</DraftContext.Provider>;
+}
+
+function useDraft(id: string) {
+  const shared = useContext(DraftContext);
+  const local = useState<Drafts>(() => new Map());
+  const [drafts, update] = shared ?? local;
+  const setText = (value: SetStateAction<string>) => update((prev) => {
+    const text = typeof value === 'function' ? value(prev.get(id) ?? '') : value;
+    const next = new Map(prev);
+    if (text) next.set(id, text);
+    else next.delete(id);
+    return next;
+  });
+  return [drafts.get(id) ?? '', setText] as const;
+}
 
 export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const { state, actions } = useApp();
   const task = mode === 'task' ? state.tasks.find((t) => t.id === state.currentId) : undefined;
-  const [text, setText] = useState('');
+  const [text, setText] = useDraft(mode === 'home' ? 'new' : state.currentId);
   const [sup, setSup] = useState<ModelRef | null>(null);
   const [wrk, setWrk] = useState<ModelRef | null>(null);
   const [perm, setPerm] = useState<PermissionMode | null>(null);
@@ -213,7 +334,6 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
   /** 建任务时项目里有没提交的改动：等用户选怎么开工 */
   const [dirty, setDirty] = useState<{ files: string[]; input: CreateInput } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [manual, setManual] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const attachmentsRef = useRef<PendingAttachment[]>([]);
   attachmentsRef.current = attachments;
@@ -231,16 +351,9 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
     };
   }, []);
 
-  // 首页：默认值取自全局设置，用户在这里改动只影响将要创建的任务
-  useEffect(() => {
-    if (mode === 'home' && state.settings) {
-      setSup((v) => v ?? state.settings!.supervisor);
-      setWrk((v) => v ?? state.settings!.worker);
-    }
-  }, [mode, state.settings]);
-
-  const supValue = mode === 'task' ? (task?.models.supervisor ?? null) : sup;
-  const wrkValue = mode === 'task' ? (task?.models.worker ?? null) : wrk;
+  // 只有手动选过的模型才覆盖设置，修改默认值后首页及时跟随。
+  const supValue = mode === 'task' ? task?.models.supervisor ?? null : sup ?? state.settings?.supervisor ?? null;
+  const wrkValue = mode === 'task' ? task?.models.worker ?? null : wrk ?? state.settings?.worker ?? null;
   const permValue: PermissionMode = mode === 'task' ? (task?.permissionMode ?? 'auto-edit') : (perm ?? state.settings?.permissionMode ?? 'auto-edit');
   // 干活模式：带队（班头派工、工人动手）还是单干（班头自己带全工具做完）
   const modeValue: TaskMode = mode === 'task' ? (task?.mode ?? 'crew') : (taskMode ?? state.settings?.mode ?? 'crew');
@@ -336,6 +449,9 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   };
 
+  // 切回来时文字可能已经有多行。
+  useEffect(grow, []);
+
   const changePerm = (m: PermissionMode) => {
     if (m === 'full' && permValue !== 'full') {
       setConfirming(true);
@@ -361,12 +477,12 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
     try {
       if (mode === 'home') {
         if (!project.trim()) return actions.toast('请先选择或填写项目路径');
-        if (!sup || !wrk) return actions.toast('请先选择班头和工人');
+        if (!supValue || !wrkValue) return actions.toast('请先选择班头和工人');
         const input: CreateInput = {
           prompt,
           projectPath: project.trim(),
-          supervisor: sup,
-          worker: wrk,
+          supervisor: supValue,
+          worker: wrkValue,
           permissionMode: permValue,
           mode: modeValue,
           ...(readyIds.length > 0 ? { attachmentIds: readyIds } : {}),
@@ -392,7 +508,8 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
 
   /** 发送成功：清空输入和附件条 */
   const afterSent = () => {
-    setText('');
+    // 网络请求期间可能已经切回该任务，别清掉新写的草稿。
+    setText((latest) => latest === text ? '' : latest);
     setAttachments((cur) => {
       for (const it of cur) if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
       return [];
@@ -420,177 +537,159 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
   const onWrk = (v: ModelRef) => (mode === 'task' ? void actions.patchModels({ worker: v }) : setWrk(v));
 
   return (
-    <div
-        className="composer-card elev w-full min-w-0 overflow-hidden rounded-[22px] border border-line bg-card transition-shadow duration-200 focus-within:border-line-strong focus-within:shadow-[0_10px_44px_-14px_rgba(14,165,233,0.28)]"
-      onDragOver={(e) => {
-        // 只有真的拖了文件才接管，拖文字不影响
-        if (Array.from(e.dataTransfer.types).includes('Files')) {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'copy';
-        }
-      }}
-      onDrop={(e) => {
-        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          e.preventDefault();
-          addFiles(e.dataTransfer.files);
-        }
-      }}
-    >
-      {mode === 'home' && (
-        <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-[12px]">
-          <span className="shrink-0 text-fg-subtle">项目</span>
-          <select
-            value={state.projects.some((p) => p.path === project) ? project : ''}
-            onChange={(e) => {
-              if (e.target.value === '__pick__') {
-                if (isDesktop()) void actions.pickFolder();
-                else setManual(true);
-                return;
-              }
-              if (e.target.value === '__manual__') return setManual(true);
-              actions.setDraftProject(e.target.value);
-            }}
-            className="min-w-0 max-w-[280px] shrink-0 rounded-md border border-line bg-app px-1.5 py-1 text-[12px]"
-          >
-            <option value="">{project ? project : '选择最近项目'}</option>
-            {state.projects.map((p) => (
-              <option key={p.path} value={p.path}>
-                {p.name}（{p.taskCount}）
-              </option>
-            ))}
-            <option value="__pick__">{isDesktop() ? '打开文件夹…' : '填写路径…'}</option>
-            {isDesktop() && <option value="__manual__">手动输入路径…</option>}
-          </select>
-          {(manual || !isDesktop() || !state.projects.some((p) => p.path === project)) && (
+    <>
+      <div
+        className="composer-card w-full min-w-0 overflow-hidden rounded-2xl border bg-card"
+        onDragOver={(e) => {
+          // 只有真的拖了文件才接管，拖文字不影响
+          if (Array.from(e.dataTransfer.types).includes('Files')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={(e) => {
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            e.preventDefault();
+            addFiles(e.dataTransfer.files);
+          }
+        }}
+      >
+        {mode === 'home' && <ProjectPicker />}
+        <textarea
+          ref={area}
+          value={text}
+          rows={mode === 'home' ? 4 : 2}
+          aria-label={mode === 'home' ? '开发需求' : '继续对话'}
+          onPaste={(e) => {
+            // 剪贴板里有文件才接管；纯文字粘贴保持原行为。
+            // 注意：不能只读 clipboardData.files —— Windows 截图工具/QQ/微信给的图片常常只在
+            // clipboardData.items 里，只读 files 会「什么都不发生」（用户反馈过）。
+            const cd = e.clipboardData;
+            const files = filesFromClipboard(cd);
+            if (files.length > 0) {
+              e.preventDefault();
+              addFiles(files);
+              return;
+            }
+            // 只剩一个拿不到的图片链接（从网页复制的富文本片段）：说清楚，别静默
+            if (hasUnreachableImage(cd)) {
+              e.preventDefault();
+              actions.toast('这张图只有地址、没有图片数据，拿不到；请先另存为图片文件再拖进来');
+            }
+          }}
+          onChange={(e) => {
+            setText(e.target.value);
+            grow();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+          disabled={queued}
+          placeholder={
+            mode === 'home'
+              ? '描述你要完成的开发任务，也可以粘贴图片或拖入文件…'
+              : waiting
+                ? '任务在等你批准，也可以补充一句'
+                : running
+                  ? '插话：会在班头完成当前步骤后送达'
+                  : queued
+                    ? '任务排队中，暂时不能发送'
+                    : '继续对话，Enter 发送'
+          }
+          className={`composer-input block w-full min-w-0 resize-none bg-transparent px-4 pb-2 leading-relaxed placeholder:text-fg-faint ${mode === 'home' ? 'min-h-[126px] pt-4 text-[15px]' : 'min-h-[58px] pt-3 text-[14px]'}`}
+        />
+        <AttachmentStrip
+          items={attachments}
+          onRemove={removeAttachment}
+          onRetry={retryAttachment}
+          modelAcceptsImages={modelAcceptsImages}
+        />
+        <div className="composer-tools">
+          <div className="flex flex-wrap items-center gap-1">
             <input
-              value={project}
-              onChange={(e) => actions.setDraftProject(e.target.value)}
-              placeholder="项目目录的完整路径，例如 D:\code\my-app"
-              className="min-h-7 min-w-0 flex-1 bg-transparent placeholder:text-fg-faint"
+              ref={fileInput}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) addFiles(e.target.files);
+                e.target.value = '';
+              }}
             />
-          )}
-          {isDesktop() && (
-            <button type="button" onClick={() => void actions.pickFolder()} className="flex min-h-7 shrink-0 items-center rounded px-2 text-fg-subtle hover:bg-hover" title="选择文件夹">
-              浏览…
-            </button>
-          )}
-        </div>
-      )}
-      <textarea
-        ref={area}
-        value={text}
-        rows={mode === 'home' ? 3 : 2}
-        onPaste={(e) => {
-          // 剪贴板里有文件才接管；纯文字粘贴保持原行为。
-          // 注意：不能只读 clipboardData.files —— Windows 截图工具/QQ/微信给的图片常常只在
-          // clipboardData.items 里，只读 files 会「什么都不发生」（用户反馈过）。
-          const cd = e.clipboardData;
-          const files = filesFromClipboard(cd);
-          if (files.length > 0) {
-            e.preventDefault();
-            addFiles(files);
-            return;
-          }
-          // 只剩一个拿不到的图片链接（从网页复制的富文本片段）：说清楚，别静默
-          if (hasUnreachableImage(cd)) {
-            e.preventDefault();
-            actions.toast('这张图只有地址、没有图片数据，拿不到；请先另存为图片文件再拖进来');
-          }
-        }}
-        onChange={(e) => {
-          setText(e.target.value);
-          grow();
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            void submit();
-          }
-        }}
-        disabled={queued}
-        placeholder={
-          mode === 'home'
-            ? '描述你要完成的开发任务，Enter 发送，Shift+Enter 换行'
-            : waiting
-              ? '任务在等你批准；也可以补充一句'
-              : running
-                ? '插话：会在班头完成当前步骤后送达'
-                : queued
-                  ? '任务排队中，暂时不能发送'
-                  : '继续对话，Enter 发送'
-        }
-        className="composer-input block w-full min-w-0 resize-none bg-transparent px-4 pb-1 pt-3 outline-none placeholder:text-fg-faint focus:outline-none focus-visible:outline-none"
-      />
-      <AttachmentStrip
-        items={attachments}
-        onRemove={removeAttachment}
-        onRetry={retryAttachment}
-        modelAcceptsImages={modelAcceptsImages}
-      />
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pb-2 pt-1">
-        {/* 左侧这组控件不能比内容还窄：min-w-max 让它至少放得下自己。窄到放不下时（如 1280 宽且有右侧信息栏），
-            工具栏换行成两排，而不是压到右边那组按钮上叠成一团 */}
-        <div className="flex min-w-max flex-1 items-center gap-1">
-          <input
-            ref={fileInput}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files) addFiles(e.target.files);
-              e.target.value = '';
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => fileInput.current?.click()}
-            title="添加附件（也可以粘贴或拖拽文件）"
-            aria-label="添加附件"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[15px] text-fg-subtle hover:bg-hover"
-          >
-            ＋
-          </button>
-          <PermissionSelect value={permValue} onChange={changePerm} />
-          <ModeSelect value={modeValue} onChange={applyTaskMode} />
-            {/* 这行字太长会把右边的按钮挤掉：窄屏只留 ⚠，完整说明放 hover */}
-            <span
-              className="shrink-0 px-1 text-[11px] text-warn"
-              title="工人执行的命令以当前用户权限运行，git worktree 不是沙箱"
-            >
-              ⚠<span className="hidden xl:inline"> 以当前用户权限运行</span>
-            </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {ctx && (
-            <span className="shrink-0">
-              <ContextRing usage={ctx} busy={running} onCompact={() => void actions.compact()} />
-            </span>
-          )}
-          <ModelPicker label="班" hint="班头：拆解、派工、审查" value={supValue} models={state.models} onChange={onSup} onNeedKey={() => actions.openSettings(true)} />
-          <ModelPicker label="工" hint="工人：执行具体编码" value={wrkValue} models={state.models} onChange={onWrk} onNeedKey={() => actions.openSettings(true)} />
-          {mode === 'task' && (running || waiting) && (
             <button
               type="button"
-              onClick={() => void actions.abort()}
-              title="停止任务"
-              className="ml-1 flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-err/60 px-2.5 text-[12px] text-err hover:bg-err/10"
+              onClick={() => fileInput.current?.click()}
+              title="添加附件（也可以粘贴或拖拽文件）"
+              aria-label="添加附件"
+              className="grid size-9 shrink-0 place-items-center rounded-lg text-fg-subtle hover:bg-hover hover:text-fg"
             >
-              ■ 停止
+              <Icon name="paperclip" size={18} />
             </button>
-          )}
-          {(!(mode === 'task' && (running || waiting)) || text.trim()) && (
-            <button
-              type="button"
-              onClick={() => void submit()}
-              disabled={!text.trim() || busy || queued || !canSend}
-              className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-fg text-[14px] font-bold text-app disabled:bg-surface disabled:text-fg-faint"
-              title="发送"
-            >
-              ↑
-            </button>
-          )}
+            <ModeSelect value={modeValue} onChange={applyTaskMode} />
+            <PermissionSelect value={permValue} onChange={changePerm} />
+          </div>
+          <div className="composer-models">
+            <ModelPicker label="班" hint="班头：拆解、派工、审查" value={supValue} models={state.models} onChange={onSup} onNeedKey={() => actions.openSettings(true)} />
+            <ModelPicker label="工" hint="工人：执行具体编码" value={wrkValue} models={state.models} onChange={onWrk} onNeedKey={() => actions.openSettings(true)} />
+          </div>
+          <div className="composer-actions">
+            {ctx && <ContextRing usage={ctx} busy={running} onCompact={() => void actions.compact()} />}
+            {mode === 'task' && (running || waiting) && (
+              <button
+                type="button"
+                onClick={() => void actions.abort()}
+                title="停止任务"
+                className="flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-err/40 px-2 text-[12px] text-err hover:bg-err/10"
+              >
+                <Icon name="stop" size={15} className="fill-current" />中止
+              </button>
+            )}
+            {(!(mode === 'task' && (running || waiting)) || text.trim()) && (
+              <button
+                type="button"
+                onClick={() => void submit()}
+                disabled={!text.trim() || busy || queued || !canSend}
+                className="flex min-h-9 min-w-9 shrink-0 items-center justify-center gap-1 rounded-lg bg-brand px-2 text-[13px] font-semibold text-sidebar transition-opacity hover:bg-brand/90 disabled:opacity-50"
+                title="发送"
+                aria-label="发送"
+              >
+                {mode === 'home' && <span className="px-1">发送</span>}
+                {busy ? <span className="spinner" /> : <Icon name="arrowUp" size={17} />}
+              </button>
+            )}
+          </div>
         </div>
       </div>
+      {mode === 'home' && (
+        <>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-fg-faint">
+            <span className="flex items-center gap-1.5">
+              <Icon name="shield" size={14} />命令使用当前用户权限
+            </span>
+            <span>Enter 发送 · Shift + Enter 换行</span>
+          </div>
+          <div className="mt-7 flex flex-wrap items-center gap-2" role="group" aria-label="需求模板">
+            {STARTERS.map((item) => (
+              <button
+                key={item.icon}
+                type="button"
+                title={item.prompt}
+                className="flex min-h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-[12.5px] text-fg-subtle hover:border-brand/40 hover:text-fg"
+                onClick={() => {
+                  setText((prev) => prev ? `${prev}\n${item.prompt}` : item.prompt);
+                  area.current?.focus();
+                  requestAnimationFrame(grow);
+                }}
+              >
+                <Icon name={item.icon} size={15} className="text-brand" />{item.label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
       {confirming && (
         <FullAccessConfirm
           onCancel={() => setConfirming(false)}
@@ -608,6 +707,6 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
           onInplace={() => void createWith('inplace')}
         />
       )}
-    </div>
+    </>
   );
 }

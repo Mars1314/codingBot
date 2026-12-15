@@ -70,9 +70,9 @@ function patchTask(t: TaskRecord, ev: StoredEvent): TaskRecord {
 
 const MAX_CACHED_EVENT_TASKS = 6;
 
-function appendEv(list: StoredEvent[], ev: StoredEvent): StoredEvent[] {
-  const last = list.length > 0 ? list[list.length - 1] : null;
-  if (last && ev.seq <= last.seq) return list;
+/** list 是本批次独占的副本，旧事件对象仍与前一份 state 共享。 */
+function appendFresh(list: StoredEvent[], ev: StoredEvent): void {
+  const last = list.at(-1);
   const e = ev.event;
   if (
     last &&
@@ -81,14 +81,13 @@ function appendEv(list: StoredEvent[], ev: StoredEvent): StoredEvent[] {
     last.event.scope === e.scope &&
     last.event.runId === e.runId
   ) {
-    const next = list.slice();
-    next[next.length - 1] = {
+    list[list.length - 1] = {
       ...ev,
       event: { ...last.event, delta: last.event.delta + e.delta } as StoredEvent['event'],
     };
-    return next;
+    return;
   }
-  return [...list, ev];
+  list.push(ev);
 }
 
 function pruneEvents(
@@ -108,23 +107,29 @@ function pruneEvents(
   return out;
 }
 
-function applyBatch(s: State, batch: StoredEvent[]): State {
+export function applyBatch<S extends Pick<State, 'events' | 'context' | 'tasks'>>(s: S, batch: StoredEvent[]): S {
   if (batch.length === 0) return s;
-  let nextEvents = s.events;
   let nextContext = s.context;
   let nextTasks = s.tasks;
   const touchedTasks = new Map<string, StoredEvent[]>();
+  const taskIndices = new Map<string, number>();
 
   for (const ev of batch) {
-    const curList = touchedTasks.get(ev.taskId) ?? nextEvents[ev.taskId] ?? [];
-    const updated = appendEv(curList, ev);
-    if (updated === curList) continue;
-    touchedTasks.set(ev.taskId, updated);
+    let list = touchedTasks.get(ev.taskId);
+    const last = (list ?? s.events[ev.taskId])?.at(-1);
+    if (last && ev.seq <= last.seq) continue;
+    // 一批 WebSocket 消息里，每个任务只在首条有效事件到达时复制一次历史。
+    if (!list) {
+      list = s.events[ev.taskId]?.slice() ?? [];
+      touchedTasks.set(ev.taskId, list);
+      taskIndices.set(ev.taskId, s.tasks.findIndex((t) => t.id === ev.taskId));
+    }
+    appendFresh(list, ev);
     if (ev.event.t === 'context') {
       if (nextContext === s.context) nextContext = { ...s.context };
       nextContext[ev.taskId] = ev.event.usage;
     }
-    const idx = nextTasks.findIndex((t) => t.id === ev.taskId);
+    const idx = taskIndices.get(ev.taskId)!;
     if (idx >= 0) {
       const patched = patchTask(nextTasks[idx], ev);
       if (patched !== nextTasks[idx]) {
@@ -134,7 +139,7 @@ function applyBatch(s: State, batch: StoredEvent[]): State {
     }
   }
   if (touchedTasks.size === 0) return s;
-  nextEvents = { ...s.events };
+  const nextEvents = { ...s.events };
   for (const [id, list] of touchedTasks) nextEvents[id] = list;
   return { ...s, events: nextEvents, context: nextContext, tasks: nextTasks };
 }

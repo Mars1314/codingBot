@@ -21,7 +21,7 @@ const order = (title: string, file: string) => ({
   evidence: `已用 ls 确认项目根目录当前没有 ${file}；这是本轮唯一要新增的文件。`,
 });
 /** 一次派出一批工单：dispatch_batch 的参数是 title + orders */
-const batchCall = (title: string, orders: ReturnType<typeof order>[]) => fauxToolCall('dispatch_batch', { title, orders });
+const batchCall = (title: string, orders: ReturnType<typeof order>[]) => fauxToolCall('dispatch_batch', { title, orders, wait: 'all' });
 /** 一段要流很久的回复：用来把工单「拖慢」，好观察多张工单是不是同时在跑 */
 const longReport = (tag: string, repeat = 10) =>
   `## 汇报（${tag}）\n${'这是一段很长的汇报正文，用来把工单拖慢，好观察多张工单是不是同时在跑。'.repeat(repeat)}`;
@@ -167,5 +167,172 @@ describe('dispatch_batch：一次派出多张工单并行执行', () => {
     // 15 秒是 abort() 自己等 current 的上限：超过就说明中止没真的把工人停掉
     expect(elapsed).toBeLessThan(15000);
     await runner.whenIdle();
+  });
+
+  it('后台中止时一起撤销执行中、等名额和等前置的工单，下一轮没有遗留汇报', async () => {
+    env.settings.maxParallelWorkers = 1;
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    const wrk = await registerFaux(env, 'faux-wrk', 'w1', { tokensPerSecond: 20 });
+    wrk.setResponses([fauxAssistantMessage(longReport('慢工单', 200))]);
+    let waiting = false;
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('dispatch_batch', {
+        title: '后台中止', wait: 'background',
+        orders: [order('执行', 'a.txt'), order('等待名额', 'b.txt'), { ...order('等待前置', 'c.txt'), dependsOn: [1] }],
+      })], { stopReason: 'toolUse' }),
+      () => {
+        waiting = true;
+        return fauxAssistantMessage([fauxToolCall('wait_workers', { all: true })], { stopReason: 'toolUse' });
+      },
+    ]);
+    const runner = await createTask(newProject(), '中止后台批次');
+    await waitFor(() => waiting && wrk.getPendingResponseCount() === 0);
+    expect(runner.task.workerRuns.map((r) => r.waitingFor)).toEqual([undefined, 'capacity', 'dependency']);
+    await runner.abort();
+    await runner.whenIdle();
+    expect(runner.status).toBe('aborted');
+    expect(runner.task.workerRuns.map((r) => r.status)).toEqual(['aborted', 'aborted', 'aborted']);
+    expect(runner.task.workerRuns.every((r) => !r.waitingFor)).toBe(true);
+    expect(runner.task.workerRuns.slice(1).every((r) => !r.sessionFile)).toBe(true);
+    const events = await env.store.readEvents(runner.task.id);
+    expect(events.filter(({ event: e }) => e.t === 'worker_batch' && e.status === 'done')).toHaveLength(1);
+    let report = '';
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('wait_workers', {})], { stopReason: 'toolUse' }),
+      (ctx) => {
+        report = toolText(ctx, 'wait_workers');
+        return fauxAssistantMessage('新一轮结束');
+      },
+    ]);
+    await runner.send('确认当前进度');
+    await runner.whenIdle();
+    expect(report).toContain('没有待收取的工单');
+    expect(runner.status).toBe('idle');
+  }, 25000);
+
+  it('慢工单未返回时，班头能按快工单的结果追加派工，直接后继也无需等待慢分支', async () => {
+    env.settings.maxParallelWorkers = 3;
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    const wrk = await registerFaux(env, 'faux-wrk', 'w1');
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    const starts: string[] = [];
+    const inputs: string[] = [];
+    wrk.setResponses(Array.from({ length: 4 }, () => async (ctx: { messages: unknown[] }) => {
+      const input = JSON.stringify(ctx.messages);
+      const title = /# 工单：([^\\"]+)/.exec(input)?.[1] ?? '';
+      starts.push(title);
+      inputs.push(input);
+      if (title === '慢分支') await slow;
+      return fauxAssistantMessage(`汇报结果-${title}`);
+    }));
+    let first = '';
+    let final = '';
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('dispatch_batch', {
+        title: '并发与接力',
+        orders: [order('快分支', 'fast.txt'), order('慢分支', 'slow.txt'), { ...order('自动接力', 'fast.txt'), dependsOn: [1] }],
+      })], { stopReason: 'toolUse' }),
+      (ctx) => {
+        first = toolText(ctx, 'dispatch_batch');
+        return fauxAssistantMessage([fauxToolCall('dispatch_worker', order('追加工单', 'more.txt'))], { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage([fauxToolCall('wait_workers', { all: true })], { stopReason: 'toolUse' }),
+      (ctx) => {
+        final = toolText(ctx, 'wait_workers');
+        return fauxAssistantMessage('交付');
+      },
+    ]);
+    const runner = await createTask(newProject(), '分支就绪后继续推进');
+    try {
+      await waitFor(() => starts.length === 4, 12000, '慢任务未释放时其余工作已开工');
+      expect(first).toContain('汇报结果-快分支');
+      expect(first).not.toContain('汇报结果-慢分支');
+      expect(inputs[starts.indexOf('自动接力')]).toContain('汇报结果-快分支');
+      expect(runner.task.workerRuns[1].status).toBe('running');
+      expect(runner.status).toBe('running');
+    } finally {
+      release();
+    }
+    await runner.whenIdle();
+    expect(final).toContain('汇报结果-慢分支');
+    expect(final).toContain('汇报结果-自动接力');
+    expect(final).not.toContain('汇报结果-快分支');
+    expect(final).toContain('实际改动');
+    expect(runner.task.workerRuns.every((r) => r.status === 'done')).toBe(true);
+    const evs = (await env.store.readEvents(runner.task.id)).map((e) => e.event);
+    const done = evs.findIndex((e) => e.t === 'worker_run' && e.run.title === '快分支' && e.run.status === 'done');
+    const started = evs.findIndex((e) => e.t === 'worker_run' && e.run.title === '自动接力' && !e.run.waitingFor);
+    expect(done).toBeGreaterThan(0);
+    expect(started).toBeGreaterThan(done);
+  }, 25000);
+
+  it('依赖失败只中止下游，不占用会话，其他分支继续，支持超过四张', async () => {
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    const wrk = await registerFaux(env, 'faux-wrk', 'w1');
+    env.settings.maxParallelWorkers = 1;
+    wrk.setResponses([fauxAssistantMessage('## 汇报\n- 状态：未完成'), fauxAssistantMessage('独立完成'), fauxAssistantMessage('其余完成')]);
+    const orders = [order('失败', 'one.txt'), { ...order('跳过', 'two.txt'), dependsOn: [1] },
+      { ...order('传递跳过', 'one.txt'), dependsOn: [2] }, order('独立', 'four.txt'), { ...order('接力', 'five.txt'), dependsOn: [4] }];
+    let report = '';
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('dispatch_batch', { title: '五张', orders, wait: 'all' })], { stopReason: 'toolUse' }),
+      (ctx) => {
+        report = toolText(ctx, 'dispatch_batch');
+        return fauxAssistantMessage('已说明未完成项');
+      },
+    ]);
+    const runner = await createTask(newProject(), '隔离失败');
+    await runner.whenIdle();
+    expect(runner.task.workerRuns.map((r) => r.status)).toEqual(['error', 'aborted', 'aborted', 'done', 'done']);
+    expect(runner.task.workerRuns[1].sessionFile).toBeNull();
+    expect(report).toContain('前置工单 1 未成功');
+    expect(report).toContain('前置工单 2 未成功');
+    const events = await env.store.readEvents(runner.task.id);
+    expect(events.some(({ event: e }) => e.t === 'worker_run' && e.run.waitingFor === 'capacity')).toBe(true);
+    expect(events.some(({ event: e }) => e.t === 'worker_run' && e.run.waitingFor === 'dependency')).toBe(true);
+  });
+
+  it('后台工单未收取时禁止提前验收，班头停笔后自动接收，最终只跑一次检查', async () => {
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    const wrk = await registerFaux(env, 'faux-wrk', 'w1');
+    wrk.setResponses([fauxAssistantMessage('后台执行结果')]);
+    let blocked = '';
+    let received = false;
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('dispatch_worker', { ...order('后台执行', 'hello.txt'), background: true })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall('run_check', {})], { stopReason: 'toolUse' }),
+      (ctx) => {
+        blocked = toolText(ctx, 'run_check');
+        return fauxAssistantMessage('正在等待余下结果');
+      },
+      (ctx) => {
+        received = JSON.stringify(ctx.messages.at(-1)).includes('后台执行结果');
+        return fauxAssistantMessage([fauxToolCall('run_check', {})], { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage('检查结束'),
+    ]);
+    const runner = await createTask(newProject(), '收齐前不收工');
+    await runner.whenIdle();
+    expect(blocked).toContain('wait_workers');
+    expect(received).toBe(true);
+    expect(runner.status).toBe('idle');
+    expect((await env.store.readEvents(runner.task.id)).filter((e) => e.event.t === 'check')).toHaveLength(1);
+  });
+
+  it('拒绝自引用、越界和非整数依赖，整批零副作用', async () => {
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    sup.setResponses([
+      ...[1, 3, 0.5].map((value) => fauxAssistantMessage([fauxToolCall('dispatch_batch', {
+        title: '无效依赖',
+        orders: [{ ...order('工单一', 'one.txt'), dependsOn: [value] }, order('工单二', 'two.txt')],
+      })], { stopReason: 'toolUse' })),
+      fauxAssistantMessage('收到'),
+    ]);
+    const runner = await createTask(newProject(), '无效依赖');
+    await runner.whenIdle();
+    expect(runner.task.workerRuns).toHaveLength(0);
+    expect((await env.store.readEvents(runner.task.id)).some((e) => e.event.t === 'worker_batch')).toBe(false);
   });
 });

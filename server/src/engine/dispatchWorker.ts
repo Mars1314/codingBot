@@ -1,6 +1,10 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { Type } from 'typebox';
+import { WorkerPool, type WorkerSlots } from './workerPool.js';
+import { MAX_BATCH_ORDERS, validateDependencies } from './workGraph.js';
+import { DEFAULT_WORKER_LIMITS } from '../storage/settingsStore.js';
 import type { UiEvent, WorkerRun } from '../types.js';
 import { assistantText, lastAssistantError, progressMark, toolPreview } from './pi.js';
 import type { PiSession } from './pi.js';
@@ -31,7 +35,10 @@ export interface DispatchCtx {
   onWorkerSession?: (s: PiSession | null) => void;
   /** 这张工单的工人结束了，指名告诉 TaskRunner：并行时它要按会话对象移除，光靠 null 分不清是谁 */
   onWorkerSessionEnd?: (s: PiSession) => void;
-  /** 同一个任务里最多几张工单同时跑，超出的排队（默认 4） */
+  /** 班头会话的结果队列。外部 MCP 同步调用不传，保持合并返回。 */
+  inbox?: WorkerInbox;
+  roundSignal?: () => AbortSignal | undefined;
+  /** 同一个任务里最多几张工单同时跑，超出的排队 */
   maxParallel?: number;
   /** 断线自愈参数。测试里设成很小的值，避免真等 */
   recovery?: { policy?: Partial<RecoveryPolicy>; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number };
@@ -52,7 +59,7 @@ export interface DispatchCtx {
 
 const MAX_SUMMARY = 4000;
 /** 同一个任务里默认最多几张工单同时跑 */
-const DEFAULT_MAX_PARALLEL = 4;
+const DEFAULT_MAX_PARALLEL = DEFAULT_WORKER_LIMITS.maxParallelWorkers;
 
 /** 连续失败达到上限：不是工单写坏了，停止重发，交给上层收尾 */
 class ConsecutiveFails extends Error {
@@ -63,60 +70,14 @@ class ConsecutiveFails extends Error {
 }
 
 /** 并发名额池。dispatch_worker 和 dispatch_batch 共用同一个，才能一起排在同一个上限里 */
-export type SlotPool = {
-  max: number;
-  /** 拿到名额返回 true；排队期间被中止返回 false */
-  acquire(signal?: AbortSignal, onQueued?: () => void): Promise<boolean>;
-  /** 这张工单结束，把名额让给排队的第一张 */
-  release(): void;
-};
+export type SlotPool = WorkerSlots;
 
-/**
- * 并发名额计数信号量：同一个 makeDispatchWorker 实例内共享。
- * 一条回复里可能同时派好几张工单，这里限制同时在跑的张数，超出的排队等名额。
- * 排队期间 signal 被中止的话立刻退出（返回 false），不会等前面跑完才响应中止。
- */
-export function createSlotPool(max: number = DEFAULT_MAX_PARALLEL): SlotPool {
-  let active = 0;
-  const queue: Array<{ grant: (ok: boolean) => void; onAbort: () => void }> = [];
-  return {
-    max,
-    acquire(signal?: AbortSignal, onQueued?: () => void): Promise<boolean> {
-      if (signal?.aborted) return Promise.resolve(false);
-      if (active < max) {
-        active++;
-        return Promise.resolve(true);
-      }
-      onQueued?.();
-      return new Promise<boolean>((resolve) => {
-        let settled = false;
-        const entry = {
-          grant: (ok: boolean) => {
-            if (settled) return;
-            settled = true;
-            signal?.removeEventListener('abort', entry.onAbort);
-            if (ok) active++;
-            resolve(ok);
-          },
-          onAbort: () => {
-            const i = queue.indexOf(entry);
-            if (i >= 0) queue.splice(i, 1);
-            entry.grant(false);
-          },
-        };
-        queue.push(entry);
-        signal?.addEventListener('abort', entry.onAbort, { once: true });
-      });
-    },
-    release(): void {
-      if (active > 0) active--;
-      queue.shift()?.grant(true);
-    },
-  };
+export function createSlotPool(max: number = DEFAULT_MAX_PARALLEL, dir = process.cwd()): SlotPool {
+  return new WorkerPool(() => ({ maxParallelWorkers: max, maxTotalWorkers: max })).forTask('local', dir);
 }
 
 /** 一张工单的参数结构：dispatch_worker 和 dispatch_batch 的 orders 共用同一份 */
-const ORDER_PARAMS = Type.Object({
+const ORDER_FIELDS = {
   title: Type.String({ description: '工单标题' }),
   instructions: Type.String({ description: '具体要做什么' }),
   files: Type.Array(Type.String(), { description: '允许修改的文件或目录' }),
@@ -144,6 +105,10 @@ const ORDER_PARAMS = Type.Object({
         '这张工单属于任务清单（update_plan）的第几步，从 1 开始。有清单时必须填：程序据此把清单的「进行中」对到真实在做的那一步，并显示这一步的工单进度。',
     }),
   ),
+};
+const ORDER_PARAMS = Type.Object({
+  ...ORDER_FIELDS,
+  background: Type.Optional(Type.Boolean({ description: '设为 true 立即返回，稍后用 wait_workers 收取结果。' })),
 });
 
 export function buildWorkOrder(p: { title: string; instructions: string; files: string[]; acceptance: string; quality?: string }): string {
@@ -154,7 +119,7 @@ export function buildWorkOrder(p: { title: string; instructions: string; files: 
 }
 
 function newRunId(): string {
-  return `r_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return `r_${randomUUID().replaceAll('-', '')}`;
 }
 
 /**
@@ -166,17 +131,26 @@ function newRunId(): string {
  * opts.skipDiff：同一批次的多张工单共用一个工作目录，各自取 diff 会混进别人的改动，
  *   所以批内跳过，整批跑完再取一次合并 diff。
  */
+interface OrderResult {
+  ok: boolean;
+  text: string;
+  run: WorkerRun;
+  commands: RecordedCommand[];
+}
+
 async function runOrder(
   ctx: DispatchCtx,
   slots: SlotPool,
   params: WorkOrderInput,
   signal: AbortSignal | undefined,
   batch?: { id: string; index: number },
-  opts?: { runId?: string; skipDiff?: boolean },
-): Promise<{ ok: boolean; text: string; run: WorkerRun; commands: RecordedCommand[] }> {
+  opts?: { runId?: string; skipDiff?: boolean; parents?: Promise<OrderResult>[] },
+): Promise<OrderResult> {
   const run: WorkerRun = {
     id: opts?.runId ?? newRunId(),
     title: params.title,
+    files: params.files,
+    ...(params.dependsOn?.length ? { dependsOn: [...new Set(params.dependsOn)], waitingFor: 'dependency' } : {}),
     status: 'running',
     sessionFile: null,
     cost: 0,
@@ -190,25 +164,47 @@ async function runOrder(
   const commands: RecordedCommand[] = [];
   const fail = (text: string) => ({ ok: false, text, run, commands });
   const publish = () => ctx.onRunUpdate({ ...run });
-  publish();
-
-  // 同时在跑的工单有上限：拿不到名额就排队等（状态仍是 running，只是还没开工），
-  // 排队时先给用户一句话，免得界面上看起来「派了却不跑」
-  const gotSlot = await slots.acquire(signal, () =>
-    ctx.onEvent({
-      t: 'assistant_delta',
-      scope: 'worker',
-      runId: run.id,
-      delta: `\n\n⏳ 同时在跑的工单已达上限 ${slots.max} 张，这张排队等待。\n`,
-    }),
-  );
-  if (!gotSlot) {
-    // 还在排队就被中止了：不进工，直接按中止收尾（没有占名额，所以不 release）
+  const skip = (reason: string) => {
+    delete run.waitingFor;
     run.status = 'aborted';
-    run.summary = '已中止';
+    run.summary = reason;
     run.endedAt = Date.now();
     publish();
-    return fail('工单被用户中止');
+    return fail(reason);
+  };
+  try {
+    if (opts?.parents?.length) {
+      publish();
+      const parents = await Promise.all(opts.parents);
+      if (signal?.aborted) return skip('工单被用户中止');
+      const failed = parents.filter((p) => !p.ok);
+      if (failed.length) {
+        const numbers = failed.map((p) => (p.run.batchIndex ?? 0) + 1);
+        return skip(`前置工单 ${numbers.join('、')} 未成功，本工单未启动。请先处理前置问题。`);
+      }
+      // 前置结果只当作参考，仍由工人重新读当前文件。
+      const notes = parents.map((p) => `工单 ${p.run.batchIndex! + 1}「${p.run.title}」：${p.text.slice(0, 1000)}`);
+      params = { ...params, evidence: `${params.evidence}\n前置工单汇报（请复核文件现状）：\n${notes.join('\n').slice(0, 4000)}` };
+      delete run.waitingFor;
+    }
+
+    const grant = slots.acquire(signal, (reason) => {
+      run.waitingFor = reason;
+      publish();
+    }, params.files, run.id);
+    if (!run.waitingFor) publish();
+    if (!await grant) return skip('工单被用户中止');
+    if (signal?.aborted) {
+      slots.release(run.id);
+      return skip('工单被用户中止');
+    }
+    if (run.waitingFor) {
+      delete run.waitingFor;
+      publish();
+    }
+  } catch (e) {
+    slots.release(run.id);
+    return skip(`工单调度失败：${e instanceof Error ? e.message : String(e)}`);
   }
 
   let worker: PiSession | null = null;
@@ -431,7 +427,7 @@ async function runOrder(
           break;
         case 'tool_execution_start':
           if (e.toolName === 'bash') noteCommandStart(commands, e.toolCallId, e.args);
-          ctx.onEvent({ t: 'tool_start', scope: 'worker', runId: run.id, name: e.toolName, args: e.args });
+          ctx.onEvent({ t: 'tool_start', scope: 'worker', runId: run.id, toolCallId: e.toolCallId, name: e.toolName, args: e.args });
           break;
         case 'tool_execution_end':
           {
@@ -440,6 +436,7 @@ async function runOrder(
             ctx.onEvent({
               t: 'tool_end',
               scope: 'worker',
+              toolCallId: e.toolCallId,
               runId: run.id,
               name: e.toolName,
               isError: !!e.isError,
@@ -573,6 +570,13 @@ async function runOrder(
       promptInFlight = false;
     }
 
+    if (outcome.error && !hitLimit && !abortRequested && !signal?.aborted && !guardState.verdict &&
+        ctx.onWorkerAdaptiveThinkingError?.(outcome.error)) {
+      lastActivity = Date.now();
+      promptInFlight = true;
+      outcome = await runPromptSafely(() => worker!.prompt('思考参数已按模型要求切到自适应格式，请继续执行这张工单。'));
+      promptInFlight = false;
+    }
     if (signal?.aborted || abortRequested) {
       run.status = 'aborted';
       run.summary = '已中止';
@@ -586,14 +590,7 @@ async function runOrder(
     }
     // 连续失败到上限：这是模型服务的问题，不是工单写得不好，别再拆单重写
     if (hitLimit || consecutiveFails >= silent.max) return failConsecutive();
-    let err = outcome.error;
-    if (err && ctx.onWorkerAdaptiveThinkingError?.(err)) {
-      lastActivity = Date.now();
-      promptInFlight = true;
-      outcome = await runPromptSafely(() => worker!.prompt('思考参数已按模型要求切到自适应格式，请继续执行这张工单。'));
-      promptInFlight = false;
-      err = outcome.error;
-    }
+    const err = outcome.error;
     if (err) {
       run.status = 'error';
       run.summary = err.slice(0, MAX_SUMMARY);
@@ -602,10 +599,33 @@ async function runOrder(
         `打工模型调用失败（这是模型调用的问题，不是工单本身的问题，可以原样再派一次工单）：${err.slice(0, 500)}${advice}`,
       );
     }
-    const summary = (worker.getLastAssistantText() ?? '').trim().slice(0, MAX_SUMMARY);
+    const messages = worker.messages;
+    let reason: string | undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (msg.role === 'assistant') {
+        reason = msg.stopReason;
+        break;
+      }
+    }
+    const report = (worker.getLastAssistantText() ?? '').trim();
+    // 先检查完整汇报再截断，兼容「- **状态**：未完成」和「**状态：** 部分完成」。
+    const failed = /^\s*(?:[-+]\s*)?状态\s*[：:]\s*(?:未完成|部分完成|未通过|失败|受阻|阻塞|已?中止|已?取消|无法完成)/m
+      .test(report.replace(/[*_`]/g, ''));
+    if (reason === 'aborted') {
+      run.status = 'aborted';
+      run.summary = '模型响应已中止，工单未完成';
+      return fail(run.summary);
+    }
+    if (!report || failed || reason === 'length') {
+      run.status = 'error';
+      const message = reason === 'length' ? '模型输出达到长度上限，汇报不完整。\n' + report : report || '工人未提供汇报，无法确认工单完成。';
+      run.summary = message.slice(0, MAX_SUMMARY);
+      return fail(run.summary);
+    }
     run.status = 'done';
-    run.summary = summary || null;
-    const head = summary || '（打工模型没有给出汇报）';
+    const head = report.slice(0, MAX_SUMMARY);
+    run.summary = head;
     // 批次内跳过逐张 diff：同一个工作目录下多张工单同时改，逐张取会把别人的改动算进来
     if (opts?.skipDiff) return { ok: true, text: head, run, commands };
     // 先把事实取出来：班头验收要看它到底改了什么，而不是听它说自己做了什么
@@ -634,17 +654,20 @@ async function runOrder(
   } finally {
     if (guardTimer) clearInterval(guardTimer);
     signal?.removeEventListener('abort', onAbort);
-    unsubscribe();
-    run.endedAt = Date.now();
-    publish();
-    if (worker) ctx.onWorkerSessionEnd?.(worker);
-    ctx.onWorkerSession?.(null);
     try {
-      worker?.dispose();
-    } catch {
-      /* ignore */
+      unsubscribe();
+      run.endedAt = Date.now();
+      publish();
+      if (worker) ctx.onWorkerSessionEnd?.(worker);
+      ctx.onWorkerSession?.(null);
+    } finally {
+      try {
+        worker?.dispose();
+      } catch {
+        /* ignore */
+      }
+      slots.release(run.id);
     }
-    slots.release();
   }
 }
 
@@ -655,7 +678,7 @@ async function runOrder(
 export function makeDispatchWorker(ctx: DispatchCtx, shared?: SlotPool) {
   const maxParallel = Math.max(1, ctx.maxParallel ?? DEFAULT_MAX_PARALLEL);
   // 并发名额在这个实例内共享：同一个任务里的多张工单一起抢，最多 maxParallel 张同时跑
-  const slots = shared ?? createSlotPool(maxParallel);
+  const slots = shared ?? createSlotPool(maxParallel, ctx.workDir?.());
   return defineTool({
     name: 'dispatch_worker',
     label: '派工',
@@ -675,6 +698,13 @@ export function makeDispatchWorker(ctx: DispatchCtx, shared?: SlotPool) {
         const note = ctx.planNote?.([]) ?? null;
         return { content: [{ type: 'text' as const, text: note ? `${text}\n\n${note}` : text }], details: {}, isError: true };
       }
+      if (input.dependsOn?.length) return toolReply('单张工单不能引用批次编号，请用 dispatch_batch。', true);
+      if (params.background && ctx.inbox) {
+        const runId = newRunId();
+        const result = runOrder(ctx, slots, input, ctx.roundSignal?.() ?? signal, undefined, { runId, skipDiff: true });
+        ctx.inbox.add(input.title, runId, [result]);
+        return toolReply(`已派出「${input.title}」，可继续处理独立工作。验收前用 wait_workers 收取汇报。`);
+      }
       const r = await runOrder(ctx, slots, input, signal);
       const note = ctx.planNote?.([r.run]) ?? null;
       const text = note ? `${r.text}\n\n${note}` : r.text;
@@ -683,116 +713,154 @@ export function makeDispatchWorker(ctx: DispatchCtx, shared?: SlotPool) {
   });
 }
 
-/** 文件路径归一化：统一分隔符、去掉开头的 ./ 和结尾的 /，转小写 */
-function normPath(p: string): string {
-  return String(p ?? '')
-    .replace(/\\/g, '/')
-    .replace(/^\.\/+/, '')
-    .replace(/\/+$/, '')
-    .toLowerCase();
-}
+const toolReply = (text: string, error = false) => ({
+  content: [{ type: 'text' as const, text }],
+  details: {},
+  ...(error ? { isError: true } : {}),
+});
 
-/** a 和 b 是否指向同一个文件，或其中一个是另一个的目录前缀 */
-function pathsOverlap(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-}
-
-/** 找出同一批里改的文件重叠的两张工单（同批次并行会互相覆盖） */
-function findFileOverlaps(orders: WorkOrderInput[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < orders.length; i++) {
-    for (let j = i + 1; j < orders.length; j++) {
-      const a = (orders[i].files ?? []).map(normPath).filter(Boolean);
-      const b = (orders[j].files ?? []).map(normPath).filter(Boolean);
-      const hits = new Set<string>();
-      for (const fa of a) for (const fb of b) if (pathsOverlap(fa, fb)) hits.add(fa === fb ? fa : `${fa} / ${fb}`);
-      if (hits.size > 0) {
-        out.push(`工单 ${i + 1}「${orders[i].title}」与工单 ${j + 1}「${orders[j].title}」改的文件重叠：${[...hits].join('、')}`);
-      }
-    }
-  }
-  return out;
+interface Ticket {
+  group: string;
+  title: string;
+  index: number;
+  total: number;
+  ready?: OrderResult;
+  error?: Error;
+  done: Promise<void>;
 }
 
 /**
- * 一次派 2~4 张工单，同时执行，全部做完后返回合并汇报。
- * 为什么要有它：主模型习惯一条回复只发一个 dispatch_worker，靠「同一条回复里多发几个」来并行
- * 实际上往往退化成串行；一次调用里 Promise.all 才能保证真的同时跑。
+ * 随任务轮次收取工单结果。工具返回后仍然持有每个工单，先完成的可以先交给班头。
+ * 班头只有一个会话，所有等待都由工具或主循环发起，工人不会并发调用 session.prompt。
  */
+export class WorkerInbox {
+  private readonly tickets = new Set<Ticket>();
+
+  get pending(): boolean {
+    return this.tickets.size > 0;
+  }
+
+  add(title: string, group: string, jobs: Promise<OrderResult>[]): void {
+    jobs.forEach((job, index) => {
+      const ticket: Ticket = {
+        group, title, index, total: jobs.length,
+        done: job.then(
+          (result) => { ticket.ready = result; },
+          (e) => { ticket.error = e instanceof Error ? e : new Error(String(e)); },
+        ),
+      };
+      this.tickets.add(ticket);
+    });
+  }
+
+  /** 失败退出和中止也必须等会话清理完成，才可以放开工作区。 */
+  async drain(): Promise<void> {
+    await Promise.allSettled([...this.tickets].map((ticket) => ticket.done));
+    this.tickets.clear();
+  }
+
+  async collect(ctx: DispatchCtx, all: boolean, group?: string): Promise<string> {
+    const jobs = [...this.tickets].filter((ticket) => !group || ticket.group === group);
+    if (!jobs.length) return '没有待收取的工单。';
+    const done = jobs.map((ticket) => ticket.done);
+    if (all) await Promise.all(done);
+    else if (!jobs.some((ticket) => ticket.ready)) await Promise.race(done);
+
+    const broken = jobs.find((ticket) => ticket.error);
+    if (broken) {
+      this.tickets.delete(broken);
+      throw broken.error;
+    }
+    const ready = jobs.filter((ticket) => ticket.ready && this.tickets.delete(ticket));
+    const results = ready.map((ticket) => ticket.ready!);
+    const passed = results.filter((r) => r.ok).length;
+    const title = group ? jobs[0].title : '后台工单';
+    const sections = ready.map((ticket) => {
+      const r = ticket.ready!;
+      const status = r.ok ? '完成' : r.run.status === 'aborted' ? '已中止' : '失败';
+      const label = group ? '' : `（${ticket.title}）`;
+      return `### 工单 ${ticket.index + 1}${label}：${r.run.title}（${status}）\n${r.text}`;
+    });
+    const remaining = [...this.tickets].map((ticket) => `${ticket.title} #${ticket.index + 1}/${ticket.total}${ticket.ready ? '（已返回）' : ''}`);
+    const output = [
+      `## 并行派工结果：${title}（${results.length} 张：${passed} 完成 / ${results.length - passed} 失败）`,
+      ...sections,
+      describeCommands(results.flatMap((r) => r.commands)),
+      ctx.planNote?.(results.map((r) => r.run)),
+    ];
+    if (remaining.length) {
+      output.push(`还有 ${remaining.length} 张待收取：${remaining.join('、')}。请先推进无关工作、复核已完成的文件或追加派工。没有可推进的工作时调用 wait_workers，收齐前不能验收或收工。`);
+    } else {
+      // 多个批次共享工作区，最后一次收取才给出整个工作区的 diff。
+      const changes = await describeActualChanges(ctx.workDir?.() ?? '', 8000);
+      output.push(`## 实际改动（程序从 git 取的，工作区合并，以此为准）\n${changes || '工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准。'}`);
+    }
+    return output.filter(Boolean).join('\n\n');
+  }
+}
+
+export function makeWaitWorkers(ctx: DispatchCtx, inbox: WorkerInbox) {
+  return defineTool({
+    name: 'wait_workers',
+    label: '收取工单',
+    description: '收取后台工单的新增结果。默认等下一张，有结果立即返回。只剩统一验收时填 all=true 等全部并取合并 diff。',
+    parameters: Type.Object({ all: Type.Optional(Type.Boolean()) }),
+    executionMode: 'sequential',
+    execute: async (_id, params) => toolReply(await inbox.collect(ctx, !!params.all)),
+  });
+}
+
 export function makeDispatchBatch(ctx: DispatchCtx, shared: SlotPool) {
   return defineTool({
     name: 'dispatch_batch',
     label: '并行派工',
-    description: '一次派出 2~4 张互不依赖、改的文件不重叠的工单，它们同时执行；全部做完后一起返回每张的汇报和合并后的真实改动，你再统一验收。有先后依赖的工单不要放在同一批。',
+    description: `一次派出 2~${MAX_BATCH_ORDERS} 张工单。独立工单并行，依赖满足即接力。默认收到首批结果就返回，余下工作继续执行。用 wait_workers 收取剩余结果。`,
     parameters: Type.Object({
-      title: Type.String({ description: '这一批整体的目标，一句话说清' }),
-      step: Type.Optional(
-        Type.Integer({
-          minimum: 1,
-          description:
-            '这一批工单属于任务清单（update_plan）的第几步，从 1 开始。整批通常同属一步；单张工单自己写了 step 时以它为准。',
-        }),
-      ),
-      orders: Type.Array(ORDER_PARAMS, {
-        minItems: 2,
-        maxItems: 4,
-        description: '2~4 张互不依赖、改的文件不重叠的工单',
-      }),
+      title: Type.String({ description: '这一批整体的目标' }),
+      step: Type.Optional(Type.Integer({ minimum: 1, description: '默认清单步骤，从 1 开始，可被工单自己的 step 覆盖。' })),
+      wait: Type.Optional(Type.Union([Type.Literal('next'), Type.Literal('all'), Type.Literal('background')], {
+        description: 'next=等首个结果，all=等全部，background=立即返回，适合还有独立工作时。',
+      })),
+      orders: Type.Array(Type.Object({
+        ...ORDER_FIELDS,
+        dependsOn: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), {
+          description: '前置工单的编号，从 1 开始，只能引用排在前面的工单。例如 [1] 表示只等第 1 张成功。文件重叠必须排好先后。',
+        })),
+      }), { minItems: 2, maxItems: MAX_BATCH_ORDERS }),
     }),
     executionMode: 'parallel',
     async execute(_toolCallId, params, signal) {
-      const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
-      const orders = (params.orders ?? []) as unknown as WorkOrderInput[];
-      const invalid = orders
-        .map((o, i) => ({ i, title: o.title, bad: validateWorkOrder(o) }))
-        .filter((x) => x.bad.length > 0);
-      if (invalid.length > 0) {
-        const detail = invalid
-          .map((x) => `工单 ${x.i + 1}「${x.title}」：\n  - ${x.bad.join('\n  - ')}`)
-          .join('\n');
-        return fail(`这批里有工单不合格，程序直接打回：\n${detail}\n\n补齐之后重新派工。`);
+      const orders = params.orders as WorkOrderInput[];
+      if (!Array.isArray(orders) || orders.length < 2 || orders.length > MAX_BATCH_ORDERS) {
+        return toolReply(`一次请派 2~${MAX_BATCH_ORDERS} 张工单。`, true);
       }
-      // 同一批是并行改同一个工作目录的：文件重叠就会互相覆盖，先拦下来
-      const overlaps = findFileOverlaps(orders);
-      if (overlaps.length > 0) {
-        return fail(
-          `这批工单里改的文件重叠，同时执行会互相覆盖，程序直接打回：\n- ${overlaps.join('\n- ')}\n\n把重叠的文件拆到不同批次，或者改成一张一张用 dispatch_worker 派。`,
-        );
-      }
-      const batchId = `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      // 整批通常同属清单的一步：顶层 step 下发给每张没自己写 step 的工单
-      const merged = orders.map((o) =>
-        typeof o.step === 'number' ? o : typeof params.step === 'number' ? { ...o, step: params.step } : o,
-      );
-      // 先把每张的 runId 定下来：界面要在开跑前就拿到整批的 runIds 并排分组
-      const ids = orders.map(() => newRunId());
-      ctx.onEvent({ t: 'worker_batch', batchId, title: params.title, runIds: ids, status: 'running' });
-      const results = await Promise.all(
-        merged.map((o, i) => runOrder(ctx, shared, o, signal, { id: batchId, index: i }, { skipDiff: true, runId: ids[i] })),
-      );
-      ctx.onEvent({ t: 'worker_batch', batchId, title: params.title, runIds: ids, status: 'done' });
-
-      const passed = results.filter((r) => r.run.status === 'done').length;
-      const failed = results.length - passed;
-      const sections = results.map((r, i) => {
-        const status = r.ok ? '完成' : r.run.status === 'aborted' ? '已中止' : '失败';
-        return `### 工单 ${i + 1}：${orders[i].title}（${status}）\n${r.text}`;
+      const invalid = orders.flatMap((order, i) => {
+        const bad = validateWorkOrder(order);
+        return bad.length ? [`工单 ${i + 1}「${order?.title ?? ''}」：\n  - ${bad.join('\n  - ')}`] : [];
       });
-      // 整批共用工作目录：逐张 diff 会混进别人的改动，所以全部做完后取一次合并 diff
-      const changes = await describeActualChanges(ctx.workDir?.() ?? '', 8000);
-      const changesText = changes
-        ? `## 实际改动（程序从 git 取的，整批合并，以此为准）\n${changes}`
-        : '## 实际改动（程序从 git 取的，整批合并，以此为准）\n（工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准）';
-      const ran = describeCommands(results.flatMap((r) => r.commands));
-      const text = [
-        `## 并行派工结果：${params.title}（${results.length} 张：${passed} 完成 / ${failed} 失败）`,
-        ...sections,
-        ran,
-        changesText,
-      ].join('\n\n');
-      const note = ctx.planNote?.(results.map((r) => r.run)) ?? null;
-      return { content: [{ type: 'text' as const, text: note ? `${text}\n\n${note}` : text }], details: {} };
+      if (invalid.length) return toolReply(`这批里有工单不合格，程序直接打回：\n${invalid.join('\n')}`, true);
+      const problem = validateDependencies(orders, ctx.workDir?.() ?? process.cwd());
+      if (problem) return toolReply(problem, true);
+
+      const batchId = newRunId().replace(/^r_/, 'b_');
+      const runIds = orders.map(() => newRunId());
+      const batch = { t: 'worker_batch' as const, batchId, title: params.title, runIds };
+      ctx.onEvent({ ...batch, status: 'running' });
+      const jobs: Promise<OrderResult>[] = [];
+      // 每张只等待自己的直接前置，等待期间不创建会话、不拿名额。
+      const round = ctx.roundSignal?.() ?? signal;
+      for (const [i, order] of orders.entries()) {
+        const input = { ...order, step: order.step ?? params.step };
+        const parents = [...new Set(order.dependsOn)].map((n) => jobs[n - 1]);
+        jobs.push(runOrder(ctx, shared, input, round, { id: batchId, index: i }, { skipDiff: true, runId: runIds[i], parents }));
+      }
+      void Promise.allSettled(jobs).then(() => ctx.onEvent({ ...batch, status: 'done' }));
+      const inbox = ctx.inbox ?? new WorkerInbox();
+      inbox.add(params.title, batchId, jobs);
+      if (ctx.inbox && params.wait === 'background') {
+        return toolReply(`已派出「${params.title}」共 ${jobs.length} 张工单。请继续独立工作，调用 wait_workers 收取结果。`);
+      }
+      return toolReply(await inbox.collect(ctx, !ctx.inbox || params.wait === 'all', batchId));
     },
   });
 }
@@ -807,6 +875,7 @@ export interface WorkOrderInput {
   files: string[];
   acceptance: string;
   quality?: string;
+  dependsOn?: number[];
   /** 施工方案：按顺序的步骤 */
   plan?: string[];
   /** 现场情报：班头已经查到的现状（文件 + 行号 + 关键代码、用户原话要点） */
@@ -822,12 +891,17 @@ const EMPTY_ACCEPTANCE = /功能正常|没问题|可以了|能用就行|看着�
 
 export function validateWorkOrder(p: WorkOrderInput): string[] {
   const bad: string[] = [];
+  if (!p || typeof p.title !== 'string' || !p.title.trim()) return ['title：必须有工单标题'];
+  if ([p.instructions, p.evidence, p.acceptance, p.quality].some((v) => v != null && typeof v !== 'string')) {
+    return ['工单说明、验收标准、现场情报和质量要求必须是文字'];
+  }
+  if (p.step !== undefined && (!Number.isInteger(p.step) || p.step < 1)) return ['step：必须是从 1 开始的整数'];
   const instructions = (p.instructions ?? '').trim();
   const evidence = (p.evidence ?? '').trim();
   const acceptance = (p.acceptance ?? '').trim();
   const plan = Array.isArray(p.plan) ? p.plan.filter((s) => String(s ?? '').trim().length > 0) : [];
 
-  if (!Array.isArray(p.files) || p.files.length === 0) {
+  if (!Array.isArray(p.files) || !p.files.length || p.files.some((f) => typeof f !== 'string' || !f.trim())) {
     bad.push('files：必须列出允许修改的文件或目录，空着工人只能乱改');
   }
   if (instructions.length < 30) {
@@ -837,7 +911,7 @@ export function validateWorkOrder(p: WorkOrderInput): string[] {
     bad.push('plan：至少 2 步，按顺序写清先做什么、再做什么（工人照着做，不许让它自己摸索）');
   }
   plan.forEach((step, i) => {
-    if (String(step).trim().length < 10) bad.push(`plan[${i}]：太含糊，写清「哪个文件、把什么改成什么」`);
+    if (typeof step !== 'string' || step.trim().length < 10) bad.push(`plan[${i}]：太含糊，写清「哪个文件、把什么改成什么」`);
   });
   if (evidence.length < 30) {
     bad.push('evidence：把已查到的现场写进来（文件 + 行号 + 关键代码 / 用户原话），不能让工人猜（至少 30 字）');

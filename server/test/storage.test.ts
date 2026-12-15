@@ -55,6 +55,22 @@ describe('SettingsStore', () => {
     expect(await new SettingsStore().load()).toEqual(DEFAULT_SETTINGS);
   });
 
+  it('旧配置补齐并发默认值，修改其他设置不丢失并发选择', async () => {
+    writeFileSync(paths.settingsFile(), '{"maxConcurrentTasks": 8}', 'utf8');
+    const store = new SettingsStore();
+    expect(await store.load()).toMatchObject({ maxConcurrentTasks: 8, maxParallelWorkers: 6, maxTotalWorkers: 12 });
+    const chosen = { maxConcurrentTasks: 16, maxParallelWorkers: 16, maxTotalWorkers: 64 };
+    await store.save(chosen);
+    await store.save({ checkCommand: 'npm test' }, { current: await store.load() });
+    expect(await store.load()).toMatchObject(chosen);
+    for (const maxTotalWorkers of [65, -1, 1.5, null, '1']) {
+      expect(() => validateSettings({ maxTotalWorkers })).toThrow(/maxTotalWorkers 必须是 1 到 64/);
+    }
+    for (const maxParallelWorkers of [17, 0, 1.5, null, '1']) {
+      expect(() => validateSettings({ maxParallelWorkers })).toThrow(/maxParallelWorkers 必须是 1 到 16/);
+    }
+  });
+
   it('保存后用新实例读取，内容一致（模拟重启）', async () => {
     const saved = await new SettingsStore().save({
       supervisor: { provider: 'anthropic', modelId: 'claude-opus-5-5', thinkingLevel: 'high' },
@@ -69,7 +85,7 @@ describe('SettingsStore', () => {
   });
 
   it('非法值抛出带中文原因的错误', () => {
-    expect(() => validateSettings({ maxConcurrentTasks: 0 })).toThrow(/maxConcurrentTasks 必须是 1 到 10/);
+    expect(() => validateSettings({ maxConcurrentTasks: 0 })).toThrow(/maxConcurrentTasks 必须是 1 到 16/);
     expect(() => validateSettings({ checkTimeoutSec: 4 })).toThrow(/5 到 1800/);
     expect(() => validateSettings({ checkCommand: 5 })).toThrow(SettingsError);
     expect(() => validateSettings({ supervisor: { provider: 'a', modelId: 'b', thinkingLevel: 'ultra' } })).toThrow(/思考强度/);

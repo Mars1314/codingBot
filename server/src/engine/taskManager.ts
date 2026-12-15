@@ -3,6 +3,7 @@ import { projectKey } from '../storage/projectStore.js';
 import type { ModelRef, PermissionMode, TaskMode, TaskRecord } from '../types.js';
 import { TaskRunner } from './taskRunner.js';
 import type { RunnerDeps } from './taskRunner.js';
+import { WorkerPool } from './workerPool.js';
 import { FileCoordinator } from './fileCoord.js';
 import { removeWorkspace } from './workspace.js';
 import type { WorkspaceChoice } from './workspace.js';
@@ -17,7 +18,7 @@ export class TaskManager {
   constructor(deps: ManagerDeps) {
     // 协调器的 id 可能是「任务#工单」（同一任务里的工人各自一个参与者），路由时只取任务 id
     const coord = deps.coord ?? new FileCoordinator((id, ev) => void this.runners.get(id.split('#')[0])?.notifyCoord(ev));
-    this.deps = { ...deps, coord };
+    this.deps = { ...deps, coord, workerPool: deps.workerPool ?? new WorkerPool(deps.getSettings) };
   }
 
   async init(): Promise<void> {

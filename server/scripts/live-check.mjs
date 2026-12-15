@@ -52,7 +52,8 @@ try {
   check('服务启动并响应 /api/settings', up, up ? '' : `日志：${log.slice(0, 400)}`);
   if (up) {
     const settings = JSON.parse((await request('/api/settings')).body);
-    check('默认设置', settings.maxConcurrentTasks === 3 && settings.supervisor === null, JSON.stringify(settings).slice(0, 120));
+    check('默认设置', settings.maxConcurrentTasks === 3 && settings.maxParallelWorkers === 6 &&
+      settings.maxTotalWorkers === 12 && settings.supervisor === null, JSON.stringify(settings).slice(0, 120));
     // 模型下拉只列用户自己配过的供应商；新数据目录里一个都没配时，退回「这台机器上能用的」（环境变量等）。
     // 有几条取决于这台机器，所以只断言：返回的是数组，而且列出来的都能用。
     const models = JSON.parse((await request('/api/models')).body);
@@ -61,10 +62,12 @@ try {
     check('/api/providers 列出内置 provider', providers.length > 20, `${providers.length} 个`);
     check('非本机 Host 被拒绝', (await request('/api/settings', { host: 'evil.example.com' })).status === 403);
     check('陌生 Origin 被拒绝', (await request('/api/settings', { origin: 'http://evil.example.com' })).status === 403);
-    const net = execFileSync('netstat', ['-ano'], { encoding: 'utf8' })
-      .split('\n')
-      .filter((l) => l.includes('LISTENING') && new RegExp(`[:\\]]${port}\\s`).test(l));
-    const addrs = net.map((l) => l.trim().split(/\s+/)[1]);
+    const addrs = process.platform === 'win32'
+      ? execFileSync('netstat', ['-ano'], { encoding: 'utf8' }).split('\n')
+        .filter((l) => l.includes('LISTENING') && new RegExp(`[:\\]]${port}\\s`).test(l))
+        .map((l) => l.trim().split(/\s+/)[1])
+      : execFileSync('lsof', ['-nP', '-a', '-p', String(child.pid), `-iTCP:${port}`, '-sTCP:LISTEN', '-Fn'], { encoding: 'utf8' })
+        .split('\n').filter((line) => line.startsWith('n')).map((line) => line.slice(1));
     check('只监听 127.0.0.1', addrs.length > 0 && addrs.every((a) => a === `127.0.0.1:${port}`), `监听地址：${addrs.join(', ')}`);
   }
 } finally {

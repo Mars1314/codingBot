@@ -109,6 +109,7 @@ export function createReviewTool(ctx: {
 }) {
   return defineTool({
     name: 'review_delivery',
+    executionMode: 'sequential',
     label: '交付审查',
     description:
       '界面 / 图形类交付的收工审查：不是复述工人汇报，而是回答三问——用户要的是什么、每项交付物是否在正确的位置/比例/顺序上、这个做法该不该这么做。' +

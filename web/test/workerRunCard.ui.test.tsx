@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WorkerRunCard } from '../src/components/WorkerRunCard';
-import { phaseText, runPhase, toolSummary } from '../src/runPhase';
+import { phaseText, runPhase } from '../src/runPhase';
 import type { RunDetail, WorkerTool } from '../src/timeline';
 import type { WorkerRun } from '../src/types';
 
@@ -40,6 +40,8 @@ const tool = (over: Partial<WorkerTool> = {}): WorkerTool => ({
   isError: false,
   ...over,
 });
+
+afterEach(() => cleanup());
 
 describe('W3 runPhase 状态推导', () => {
   it('工具进行中 → 说人话，带已耗时', () => {
@@ -114,6 +116,20 @@ describe('W3 runPhase 状态推导', () => {
     expect(p.stale).toBe(false);
   });
 
+  it.each([
+    ['dependency', '等待工单 #1、#3 完成'],
+    ['capacity', '等待可用的并发名额'],
+    ['files', '等待其他工单释放文件'],
+  ] as const)('排队原因 %s 不会误报模型超时', (waitingFor, text) => {
+    const d = detail({ run: run({ waitingFor, dependsOn: [1, 3] }) });
+    expect(runPhase(d, 1_900_000)).toEqual({ kind: 'queued', stale: false, text });
+  });
+
+  it('旁边的工具完成后，正在运行的命令耗时仍从它自己的起点开始算', () => {
+    const d = detail({ tools: [tool({ startedAt: 998_000 })] });
+    expect(phaseText(runPhase(d, 1_003_000), d, 1_003_000)).toBe('正在读 src/Login.tsx（5s）');
+  });
+
   it('每一步命令上方显示「为什么」，并展示过程说明，不再只看到一串命令', () => {
     const d = detail({
       run: run({ status: 'done', endedAt: 1_060_000 }),
@@ -134,14 +150,13 @@ describe('W3 runPhase 状态推导', () => {
 });
 
 describe('W3 卡片渲染', () => {
-  afterEach(() => cleanup());
 
   it('运行中不展开也能看到实时状态行', () => {
     render(<WorkerRunCard d={detail({ tools: [tool()] })} />);
-    // 状态行在折叠态就存在（展开后还有工具行也是同样的文案，这里取靠在状态行里的那条）
-    const rows = screen.getAllByText(/正在读 src\/Login\.tsx/);
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.some((el) => el.closest('div')?.className?.includes('border-t'))).toBe(true);
+    const toggle = screen.getByRole('button', { name: /改登录页/ });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('正在读 src/Login.tsx');
   });
 
   it('流式正文限高滚动，不把整段都铺开（一次能涨到几百行）', () => {
@@ -156,12 +171,11 @@ describe('W3 卡片渲染', () => {
     expect(box.textContent).toBe(long);
   });
 
-  it('耗时同一时刻只出现一处：跑着在状态行，跑完在头部', () => {
+  it('运行中的总耗时只在标题行出现一次', () => {
     const startedAt = Date.now() - 23_000;
-    // 跑着：状态行里有耗时（23s），头部不再重复
     render(<WorkerRunCard d={detail({ run: run({ startedAt }), tools: [tool({ done: true })] })} />);
     expect(screen.getAllByText('23s')).toHaveLength(1);
-    expect(screen.getByRole('button', { name: /改登录页/ }).textContent).not.toContain('23s');
+    expect(screen.getByRole('button', { name: /改登录页/ }).textContent).toContain('23s');
   });
 
   it('跑完：头部保留总耗时，状态行不再重复', () => {
@@ -197,10 +211,53 @@ describe('W3 卡片渲染', () => {
     expect(preview.className).toContain('text-err');
     expect(screen.getByText('1.2s')).toBeTruthy();
   });
+
+  it('运行中可切换写入、命令、错误，长命令保留全文', () => {
+    const command = 'npm run test -- --exclude="**/*.js" --another-very-long-flag';
+    const tools = [
+      tool({ name: 'edit', args: { path: 'login.ts' }, done: true }),
+      tool({ name: 'bash', args: { command }, done: true, isError: true, preview: '拒绝访问' }),
+      tool({ done: true, isError: true, preview: '未找到文件' }),
+    ];
+    render(<WorkerRunCard d={detail({ tools })} />);
+    fireEvent.click(screen.getByRole('button', { name: '文件写入 1' }));
+    expect(screen.getByText('修改 login.ts')).toBeTruthy();
+    expect(screen.queryByText('拒绝访问')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '命令 1' }));
+    expect(screen.getByText('运行 ' + command)).toBeTruthy();
+    expect(screen.queryByText('未找到文件')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '错误 2' }));
+    expect(screen.getByText('拒绝访问')).toBeTruthy();
+    expect(screen.getByText('未找到文件')).toBeTruthy();
+    expect(screen.queryByText('修改 login.ts')).toBeNull();
+  });
+
+  it('工单失败时优先显示错误，保留中途的过程说明', () => {
+    render(<WorkerRunCard d={detail({
+      run: run({ status: 'error', summary: '令牌无效' }),
+      reports: ['已读取登录页'],
+    })} />);
+    const button = screen.getByRole('button', { name: /改登录页/ });
+    expect(button.textContent).toContain('令牌无效');
+    fireEvent.click(button);
+    expect(screen.getByText('未完成原因')).toBeTruthy();
+    expect(screen.getByText('已读取登录页')).toBeTruthy();
+  });
+
+  it('在工单详情里可以一跳定位该工单的待审批请求', () => {
+    const d = detail({
+      approvals: [{
+        approval: { id: 'a1', runId: 'r1', tool: 'bash', kind: 'bash', summary: 'npm test', detail: '', createdAt: 10 },
+        decision: null,
+      }],
+    });
+    render(<><WorkerRunCard d={d} /><div id="approval-a1" tabIndex={-1}>审批区</div></>);
+    fireEvent.click(screen.getByRole('button', { name: /查看审批请求 · npm test/ }));
+    expect(document.activeElement).toBe(screen.getByText('审批区'));
+  });
 });
 
 describe('W3 工具输出折叠', () => {
-  afterEach(() => cleanup());
 
   it('默认压成一行，点击后展开原文（保留换行）', () => {
     const t = tool({

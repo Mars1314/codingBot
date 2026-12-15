@@ -84,9 +84,6 @@ export function normalizePlan(raw: unknown): { items: PlanItem[] } | { error: st
     if (text.length > MAX_PLAN_TEXT) return { error: `「${text.slice(0, 20)}…」太长了，每一步最多 ${MAX_PLAN_TEXT} 个字。` };
     items.push({ text, status: it.status as PlanItem['status'] });
   }
-  if (items.filter((i) => i.status === 'in_progress').length > 1) {
-    return { error: '同时只能有一项是 in_progress，请把其它的改成 pending 或 done。' };
-  }
   return { items };
 }
 
@@ -96,7 +93,7 @@ export function createUpdatePlanTool(ctx: { onPlan: (items: PlanItem[]) => Promi
     name: 'update_plan',
     label: '更新计划',
     description:
-      '更新给用户看的任务清单。每次调用整体替换上一次的清单。开工前先列 3 到 8 个步骤，每完成一步再调一次把状态改成 done，把下一个改成 in_progress。',
+      '更新给用户看的任务清单。每次调用整体替换上一次的清单。开工前先列 3 到 8 个步骤，可同时标记多个独立步骤为 in_progress，仅在验收后标记 done。',
     parameters: Type.Object({
       items: Type.Array(
         Type.Object({

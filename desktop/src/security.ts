@@ -32,7 +32,7 @@ export function isExternalHttpUrl(url: string): boolean {
 }
 
 export function normalizePath(p: string, platform: NodeJS.Platform = process.platform): string {
-  let n = path.resolve(p).replace(/[\\/]+$/, '');
+  let n = (platform === 'win32' ? path.win32 : path.posix).resolve(p).replace(/[\\/]+$/, '');
   if (platform === 'win32') n = n.toLowerCase();
   return n;
 }

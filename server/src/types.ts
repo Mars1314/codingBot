@@ -54,6 +54,10 @@ export interface Settings {
   supervisor: ModelRef | null;
   worker: ModelRef | null;
   maxConcurrentTasks: number;
+  /** 带队模式下，同一个任务同时执行的工单上限。 */
+  maxParallelWorkers?: number;
+  /** 全部任务共用的工人名额，不含班头。 */
+  maxTotalWorkers?: number;
   checkCommand: string | null;
   checkTimeoutSec: number;
   customProviders: CustomProvider[];
@@ -93,7 +97,13 @@ export interface WorkerRun {
   startedAt: number;
   endedAt: number | null;
   summary: string | null;
-  /** 批次 id：同一批用 dispatch_batch 派出的工单共用同一个值，界面据此并排分组 */
+  /** 工单声明的写入范围，和工具实际改动分开记录 */
+  files?: string[];
+  /** 同批次的前置工单编号，从 1 开始 */
+  dependsOn?: number[];
+  /** 排队不占用并发名额，保留 running 以兼容老客户端 */
+  waitingFor?: 'capacity' | 'dependency' | 'files';
+  /** 批次 id：同一批用 dispatch_batch 派出的工单共用同一个值，界面据此分组 */
   batchId?: string;
   /** 批次内序号，从 0 开始 */
   batchIndex?: number;
@@ -220,8 +230,8 @@ export type UiEvent =
   | { t: 'assistant_end'; scope: Scope; runId?: string; text: string }
   | { t: 'thinking_delta'; scope: Scope; runId?: string; delta: string }
   | { t: 'thinking_end'; scope: Scope; runId?: string; text: string; durationMs: number }
-  | { t: 'tool_start'; scope: Scope; runId?: string; name: string; args: unknown }
-  | { t: 'tool_end'; scope: Scope; runId?: string; name: string; isError: boolean; preview?: string; durationMs?: number }
+  | { t: 'tool_start'; scope: Scope; runId?: string; toolCallId?: string; name: string; args: unknown }
+  | { t: 'tool_end'; scope: Scope; runId?: string; toolCallId?: string; name: string; isError: boolean; preview?: string; durationMs?: number }
   | {
       t: 'retry';
       scope: Scope;

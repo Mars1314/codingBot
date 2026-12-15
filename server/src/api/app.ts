@@ -9,6 +9,7 @@ import { SecretsError } from '../storage/secretsStore.js';
 import { GitError, taskChanges, uncommittedChanges } from '../engine/gitOps.js';
 import { suggestCheckCommand } from '../engine/checkSuggest.js';
 import { ProjectCheckError } from '../storage/projectStore.js';
+import { MAX_BATCH_ORDERS } from '../engine/workGraph.js';
 import { TaskBusyError } from '../engine/taskRunner.js';
 import {
   SettingsError,
@@ -552,8 +553,8 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   app.post('/api/tasks/:id/external/dispatch', async (req) => {
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
-    if (!Array.isArray(body.orders) || body.orders.length === 0 || body.orders.length > 4) {
-      throw bad('orders 必须是 1~4 张工单的数组');
+    if (!Array.isArray(body.orders) || body.orders.length === 0 || body.orders.length > MAX_BATCH_ORDERS) {
+      throw bad(`orders 必须是 1~${MAX_BATCH_ORDERS} 张工单的数组`);
     }
     const title = typeof body.title === 'string' ? body.title : undefined;
     const step = typeof body.step === 'number' && Number.isInteger(body.step) && body.step >= 1 ? body.step : undefined;

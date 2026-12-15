@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { MAX_BATCH_ORDERS } from './engine/workGraph.js';
 import { paths } from './paths.js';
 
 /** MCP 握手时上报的版本：向上找 package.json，避免写死后与安装包版本不一致 */
@@ -138,7 +139,7 @@ export const MCP_TOOLS: ToolDef[] = [
   {
     name: 'maban_dispatch_batch',
     description:
-      '一次并行派发 2~4 张互不依赖、改的文件不重叠的工单给码班工人同时执行。码班桌面版会展示并行工单看板，全部完成后统一返回每张汇报和合并 diff。',
+      `一次派发 2~${MAX_BATCH_ORDERS} 张工单。独立工单并行，dependsOn 指定的前置成功后立即接力。最后返回汇报和合并 diff。`,
     inputSchema: {
       type: 'object',
       required: ['taskId', 'title', 'orders'],
@@ -146,7 +147,16 @@ export const MCP_TOOLS: ToolDef[] = [
         taskId: { type: 'string', description: '任务 id' },
         title: { type: 'string', description: '这一批的总体目标' },
         step: { type: 'integer', minimum: 1, description: '所属任务清单的步骤序号' },
-        orders: { type: 'array', minItems: 2, maxItems: 4, items: ORDER_SCHEMA },
+        orders: {
+          type: 'array', minItems: 2, maxItems: MAX_BATCH_ORDERS,
+          items: {
+            ...ORDER_SCHEMA,
+            properties: {
+              ...ORDER_SCHEMA.properties,
+              dependsOn: { type: 'array', items: { type: 'integer', minimum: 1 }, description: '依赖的前置工单编号，从 1 开始，只能引用较早的工单。' },
+            },
+          },
+        },
       },
     },
   },
@@ -281,6 +291,7 @@ export async function invokeMabanTool(name: string, args: Record<string, unknown
       const res = await callApi<{ ok: boolean; text: string }>('POST', `/api/tasks/${id}/external/dispatch`, {
         orders: [args.order],
       });
+      if (!res.ok) throw new Error(res.text || '工单已中止');
       return res.text;
     }
     case 'maban_dispatch_batch': {
@@ -290,11 +301,13 @@ export async function invokeMabanTool(name: string, args: Record<string, unknown
         ...(args.step !== undefined ? { step: args.step } : {}),
         orders: args.orders,
       });
+      if (!res.ok) throw new Error(res.text || '并行派工已中止');
       return res.text;
     }
     case 'maban_run_check': {
       const id = encodeURIComponent(String(args.taskId ?? ''));
       const res = await callApi<{ text: string; isError: boolean }>('POST', `/api/tasks/${id}/external/check`, {});
+      if (res.isError) throw new Error(res.text || '验收未完成');
       return res.text;
     }
     case 'maban_get_changes': {

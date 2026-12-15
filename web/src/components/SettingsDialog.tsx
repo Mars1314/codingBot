@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useApp } from '../store';
 import type { CustomApiType, CustomModel, CustomProvider, MemoryItem, ModelRef, PermissionMode, ProviderInfo, ProxyMode } from '../types';
 import { ModelPicker } from './ModelPicker';
+import { Icon } from './Icon';
 
 type Tab = 'models' | 'keys' | 'custom' | 'network' | 'memory';
 const TABS: Array<[Tab, string]> = [
@@ -16,6 +17,7 @@ const TABS: Array<[Tab, string]> = [
 
 const inputCls = 'w-full rounded-lg border border-line bg-app px-2.5 py-1.5 text-[13px] placeholder:text-fg-faint focus:border-brand';
 const btnCls = 'rounded-lg border border-line-strong px-3 py-1.5 text-[12px] hover:bg-hover disabled:opacity-40';
+const saveCls = 'rounded-lg bg-brand px-5 py-2 text-[13px] font-medium text-sidebar hover:brightness-110 disabled:opacity-40';
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
@@ -33,6 +35,16 @@ function ModelsTab() {
   const [sup, setSup] = useState<ModelRef | null>(s.supervisor);
   const [wrk, setWrk] = useState<ModelRef | null>(s.worker);
   const [conc, setConc] = useState(String(s.maxConcurrentTasks));
+  const [parallel, setParallel] = useState(String(s.maxParallelWorkers ?? 6));
+  const [total, setTotal] = useState(String(s.maxTotalWorkers ?? 12));
+  const limits = [
+    { label: '并发任务数', value: conc, onChange: setConc, max: 16 },
+    { label: '每个任务的工人数', value: parallel, onChange: setParallel, max: 16 },
+    { label: '全局工人数', value: total, onChange: setTotal, max: 64 },
+  ];
+  const validLimit = (value: string, max: number) => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= max;
+  const invalid = limits.find(({ value, max }) => !validLimit(value, max));
+  const effective = Math.min(Number(total), Number(parallel) * Number(conc));
   const [cmd, setCmd] = useState(s.checkCommand ?? '');
   const [timeout, setTimeoutSec] = useState(String(s.checkTimeoutSec));
   const [perm, setPerm] = useState<PermissionMode>(s.permissionMode);
@@ -48,6 +60,8 @@ function ModelsTab() {
         supervisor: sup,
         worker: wrk,
         maxConcurrentTasks: Number(conc),
+        maxParallelWorkers: Number(parallel),
+        maxTotalWorkers: Number(total),
         checkCommand: cmd.trim() === '' ? null : cmd.trim(),
         checkTimeoutSec: Number(timeout),
         permissionMode: perm,
@@ -64,19 +78,51 @@ function ModelsTab() {
   return (
     <div>
       <p className="mb-2 text-[12px] text-fg-subtle">这里设置的是新任务的默认模型。每个任务创建时会保存一份快照，之后改这里不会影响已有任务。</p>
-      <div className="grid grid-cols-2 gap-4">
-        <div className="rounded-xl border border-line p-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="min-w-0 rounded-xl border border-line p-3">
           <div className="mb-1 text-[13px] font-medium">班头</div>
           <div className="mb-2 text-[11px] text-fg-faint">拆解需求、派工、审查。建议选能力强的前沿模型。</div>
           <div className="flex justify-start"><ModelPickerBox label="班" value={sup} onChange={setSup} /></div>
         </div>
-        <div className="rounded-xl border border-line p-3">
+        <div className="min-w-0 rounded-xl border border-line p-3">
           <div className="mb-1 text-[13px] font-medium">工人</div>
           <div className="mb-2 text-[11px] text-fg-faint">执行具体编码。建议选便宜、工具调用稳定的模型。</div>
           <div className="flex justify-start"><ModelPickerBox label="工" value={wrk} onChange={setWrk} /></div>
         </div>
       </div>
-      <Field label="同时运行的任务数（1-10）"><input className={inputCls} value={conc} onChange={(e) => setConc(e.target.value)} inputMode="numeric" /></Field>
+      <section className="my-4 border-y border-line py-4" aria-label="并发设置">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 font-medium">
+            <Icon name="layers" className="text-brand" />
+            并发设置
+          </h3>
+          <span aria-live="polite" className="text-[12px] font-medium text-brand tabular-nums">
+            {invalid
+              ? <span className="text-warn">{invalid.label}需填 1 到 {invalid.max} 的整数</span>
+              : <>单任务最多 {Math.min(Number(total), Number(parallel))} 名工人 · 全部任务最多 {effective} 名</>}
+          </span>
+        </div>
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          {limits.map(({ label, value, onChange, max }) => (
+            <label className="flex min-w-0 flex-col gap-1.5" key={label}>
+              <span className="flex items-center justify-between gap-1 text-[12px] text-fg-subtle">
+                {label}
+                <span aria-hidden="true" className="font-mono text-[11px] text-fg-faint">1–{max}</span>
+              </span>
+              <input
+                className={`${inputCls} font-mono aria-invalid:border-warn`}
+                type="number" inputMode="numeric" min={1} max={max}
+                aria-label={label} aria-invalid={!validLimit(value, max)}
+                value={value} onChange={(e) => onChange(e.target.value)}
+              />
+            </label>
+          ))}
+        </div>
+        <p className="mt-3 text-[12px] leading-relaxed text-fg-subtle">
+          工人名额由带队任务共享，班头单独计算。保存后新上限立即生效，已开工的工单会继续执行。
+          提高并发可能触发模型限流，也会加快费用消耗。
+        </p>
+      </section>
       <Field label="默认检查命令（可空）" hint="班头通过 run_check 让程序在任务目录里执行它，例如 npm test。项目自己配了命令就用项目的（见下面）。以当前用户权限执行、不经审批；班头不能修改或传入命令。">
         <input className={`${inputCls} font-mono`} value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="npm test" />
       </Field>
@@ -89,10 +135,12 @@ function ModelsTab() {
           <option value="full">完全访问</option>
         </select>
       </Field>
-      {err && <div className="mb-2 rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
-      <button className={btnCls} disabled={saving} onClick={() => void save()}>
-        {saving ? '保存中…' : '保存'}
-      </button>
+      <div className="sticky -bottom-4 -mx-5 mt-3 flex items-center justify-end gap-3 border-t border-line bg-card px-5 py-3">
+        {err && <div role="alert" className="min-w-0 flex-1 text-[12px] break-words text-err">{err}</div>}
+        <button className={saveCls} disabled={saving || !!invalid} onClick={() => void save()}>
+          {saving ? '保存中…' : '保存'}
+        </button>
+      </div>
     </div>
   );
 }
@@ -761,15 +809,15 @@ export function SettingsDialog() {
     return () => window.removeEventListener('keydown', onKey);
   }, [actions]);
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && actions.openSettings(false)}>
-      <div className="flex max-h-full w-full max-w-[760px] flex-col rounded-2xl border border-line-strong bg-card shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-2 sm:p-6" onMouseDown={(e) => e.target === e.currentTarget && actions.openSettings(false)}>
+      <div role="dialog" aria-modal="true" aria-label="设置" className="flex max-h-full w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-line-strong bg-card shadow-2xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3">
           <div className="text-[15px] font-medium">设置</div>
-          <button className="rounded-md px-2 py-1 text-fg-subtle hover:bg-hover" onClick={() => actions.openSettings(false)}>✕</button>
+          <button aria-label="关闭设置" className="rounded-md p-1.5 text-fg-subtle hover:bg-hover" onClick={() => actions.openSettings(false)}><Icon name="close" /></button>
         </div>
-        <div className="flex gap-1 border-b border-line px-4 pt-2">
+        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-3 pt-2 whitespace-nowrap">
           {TABS.map(([k, label]) => (
-            <button key={k} onClick={() => setTab(k)} className={`rounded-t-lg px-3 py-1.5 text-[13px] ${tab === k ? 'border-b-2 border-brand text-fg' : 'text-fg-subtle hover:text-fg'}`}>
+            <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)} className={`shrink-0 border-b-2 px-2 py-2 text-[13px] sm:px-3 ${tab === k ? 'border-brand text-brand' : 'border-transparent text-fg-subtle hover:text-fg'}`}>
               {label}
             </button>
           ))}

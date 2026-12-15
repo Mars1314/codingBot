@@ -124,4 +124,36 @@ describe('外部班头（Antigravity MCP）直连流程', () => {
     const tasksJson = await invokeMabanTool('maban_list_tasks', {});
     expect(Array.isArray(JSON.parse(tasksJson))).toBe(true);
   });
+
+  it('外部检查、收尾与派工互斥，未完成和校验失败能传回 MCP 客户端', async () => {
+    const h = fauxProvider({ provider: 'faux-wrk', models: [{ id: 'wrk-1', name: 'wrk-1', reasoning: false }] });
+    svc.models.runtime.registerNativeProvider(h.provider);
+    await svc.models.runtime.setRuntimeApiKey('faux-wrk', 'faux-key-123456');
+    const { id } = JSON.parse(await invokeMabanTool('maban_create_task', { projectPath: proj, prompt: '并发验收' }));
+    const runner = svc.manager.get(id)!;
+    const order = {
+      title: '修改问候语', files: ['hello.txt'], acceptance: 'cat hello.txt 显示 updated',
+      instructions: '打开项目根目录的 hello.txt，把其中的问候语改为 updated 并读回验证。',
+      plan: ['读取当前 hello.txt 的内容', '写入新内容 updated 并读回核对'],
+      evidence: '项目根目录下 hello.txt 第 1 行当前内容为 init，用户要求替换为 updated。',
+    };
+    await expect(invokeMabanTool('maban_dispatch_batch', { taskId: id, orders: [order, order] })).rejects.toThrow('重叠');
+    await expect(invokeMabanTool('maban_dispatch_batch', { taskId: id, orders: [null, order] })).rejects.toThrow('不合格');
+    h.setResponses([fauxAssistantMessage('- 状态：未完成')]);
+    await expect(invokeMabanTool('maban_dispatch_worker', { taskId: id, order })).rejects.toThrow('未完成');
+
+    await svc.saveSettings({ checkCommand: 'node -e "setTimeout(() => {}, 12000)"' });
+    const check = runner.externalRunCheck();
+    expect(runner.isBusy()).toBe(true);
+    await expect(runner.externalDispatch([order])).rejects.toThrow('正在运行');
+    await expect(runner.externalFinish('不能提前结束')).rejects.toThrow('还在跑');
+    await expect(invokeMabanTool('maban_run_check', { taskId: id })).rejects.toThrow('当前任务仍在执行');
+    await runner.abort();
+    expect((await check).isError).toBe(true);
+    expect(runner.isBusy()).toBe(false);
+    const finish = runner.externalFinish('记录结果');
+    await expect(runner.externalDispatch([order])).rejects.toThrow('正在运行');
+    await finish;
+    expect(runner.isBusy()).toBe(false);
+  });
 });

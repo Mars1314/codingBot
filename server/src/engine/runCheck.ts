@@ -54,7 +54,7 @@ export function makeRunCheck(ctx: RunCheckCtx) {
     name: 'run_check',
     label: '运行检查',
     description:
-      '运行用户预先配置好的检查命令（例如测试）并返回退出码和输出末尾。没有参数，你不能指定命令。每个工单完成后调用它，以它的结果为准判断是否合格。',
+      '运行用户预先配置好的检查命令（例如测试）并返回退出码和输出末尾。没有参数，你不能指定命令。收齐本轮所有工单结果后调用它，以退出码和输出判断是否合格。',
     parameters: Type.Object({}),
     executionMode: 'sequential',
     async execute(_toolCallId, _params, signal) {

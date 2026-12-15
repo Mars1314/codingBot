@@ -126,9 +126,9 @@ describe('任务页宽屏布局', () => {
     // 信息栏的四个小标题都在
     const aside = document.querySelector('aside');
     expect(aside).toBeTruthy();
-    // 信息栏固定 320px，头部压成一行（h-11 = 44px）
+    // 信息栏固定 320px，头部留出项目路径一行。
     expect(aside?.className).toContain('w-[320px]');
-    expect(document.querySelector('header')?.className).toContain('h-11');
+    expect(document.querySelector('header')?.className).toContain('h-[54px]');
     expect(within(aside as HTMLElement).getByText('工单')).toBeTruthy();
     expect(within(aside as HTMLElement).getByText('费用')).toBeTruthy();
 
@@ -216,5 +216,30 @@ describe('任务页宽屏布局', () => {
     fireEvent.click(within(aside).getByTitle('改标题栏'));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(scrollIntoView.mock.instances[0]).toBe(document.getElementById('run-r1'));
+  }, 20000);
+
+  it('从侧栏跳到被折叠和筛选隐藏的工单，可直接查看汇报', async () => {
+    setMatchMedia(true);
+    const saved = EVENTS;
+    EVENTS = [
+      ev(1, { t: 'worker_batch', batchId: 'b1', title: '并行改造', runIds: ['r1', 'r2'], status: 'running' }),
+      ev(2, { t: 'worker_run', run: run({ id: 'r1', title: '接口', batchId: 'b1', batchIndex: 0 }) }),
+      ev(3, { t: 'worker_run', run: run({ id: 'r2', title: '文档', batchId: 'b1', batchIndex: 1, status: 'done', summary: '使用说明已更新' }) }),
+    ];
+    try {
+      render(<AppProvider><TaskView /></AppProvider>);
+      const batch = await screen.findByRole('region', { name: '并行改造' });
+      fireEvent.click(within(batch).getByRole('button', { name: '执行中 1' }));
+      fireEvent.click(within(batch).getByRole('button', { name: /并行改造/ }));
+      expect(within(batch).queryByText('文档')).toBeNull();
+      const sidebar = document.querySelector('aside') as HTMLElement;
+      fireEvent.click(within(sidebar).getByTitle('文档'));
+      const detail = within(batch).getByRole('region', { name: '文档详情' });
+      expect(within(detail).getByText('使用说明已更新')).toBeTruthy();
+      expect(document.activeElement).toBe(within(batch).getByRole('button', { name: /文档/ }));
+      expect(within(sidebar).getByTitle('文档').getAttribute('aria-current')).toBe('true');
+    } finally {
+      EVENTS = saved;
+    }
   }, 20000);
 });

@@ -411,6 +411,23 @@ describe('TaskRunner / TaskManager（2.6、2.7）', () => {
     expect(JSON.stringify(await events(r))).not.toContain('中止之后不应该再轮到我');
   }, 60000);
 
+  it('写入首条消息期间中止，不会在中止后才加入已满的任务队列', async () => {
+    env.settings.maxConcurrentTasks = 1;
+    await env.scheduler.acquire('occupied');
+    const sup = await registerFaux(env, 'faux-sup', 's1');
+    await registerFaux(env, 'faux-wrk', 'w1');
+    sup.setResponses([fauxAssistantMessage('不应消耗')]);
+    try {
+      const r = await env.manager.create({ prompt: '立即中止', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') });
+      await r.abort();
+      expect(r.status).toBe('aborted');
+      expect(env.scheduler.stats()).toEqual({ running: ['occupied'], queued: [] });
+      expect(sup.getPendingResponseCount()).toBe(1);
+    } finally {
+      env.scheduler.release('occupied');
+    }
+  });
+
   it('并发上限为 1：第二个任务排队，第一个被中止后自动开始并完成', async () => {
     env.settings.maxConcurrentTasks = 1;
     const ra = await startSlowTask('慢任务', 'a', newProject());
@@ -776,14 +793,20 @@ describe('TaskRunner 断线续做（S1c）', () => {
       ...runner.task,
       status: 'running' as const,
       workerRuns: [
-        { id: 'r_zombie', title: '写文件', status: 'running' as const, sessionFile: null, cost: 0, startedAt: Date.now(), endedAt: null, summary: null },
+        { id: 'r_zombie', title: '写文件', batchId: 'b_zombie', waitingFor: 'capacity' as const, status: 'running' as const, sessionFile: null, cost: 0, startedAt: Date.now(), endedAt: null, summary: null },
       ],
     };
     await env.store.save(t);
+    const seq = (await env.store.readEvents(t.id)).at(-1)!.seq + 1;
+    await env.store.appendEvent({ taskId: t.id, seq, ts: Date.now(), event: {
+      t: 'worker_batch', batchId: 'b_zombie', status: 'running', title: '未结束批次', runIds: ['r_zombie'],
+    } });
     const m2 = await env.restart();
     const restored = m2.get(t.id)!;
     expect(restored.task.status).toBe('error');
     const run = restored.task.workerRuns.find((x) => x.id === 'r_zombie')!;
+    expect(run.waitingFor).toBeUndefined();
+    expect((await allEvents(t.id)).some((e) => e.t === 'worker_batch' && e.status === 'done' && e.batchId === 'b_zombie')).toBe(true);
     expect(run.status).toBe('aborted');
     expect(run.summary).toBe('应用重启时被中断');
     expect(run.endedAt).not.toBeNull();
@@ -895,7 +918,7 @@ describe('update_plan（S2b）', () => {
     ]);
   }, 60000);
 
-  it('update_plan：空清单、超过 12 项、文字过长、两个进行中都会被拒绝并带原因', async () => {
+  it('update_plan：空清单、超过 12 项和文字过长被拒绝，独立步骤允许同时进行', async () => {
     const sup = await registerFaux(env, 'faux-sup', 's1');
     await registerFaux(env, 'faux-wrk', 'w1');
     const many = Array.from({ length: 13 }, (_, i) => ({ text: '步骤 ' + (i + 1), status: 'pending' }));
@@ -918,19 +941,18 @@ describe('update_plan（S2b）', () => {
     ]);
     const r = await env.manager.create({ prompt: '做个页面', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1'), permissionMode: 'full' });
     await r.whenIdle();
-    // 四次调用都被拒绝，所以一条 plan 事件都没有
-    expect(await planEvents(r.task.id)).toHaveLength(0);
+    const plans = await planEvents(r.task.id);
+    expect(plans[0].items.map((it) => it.status)).toEqual(['in_progress', 'in_progress']);
     const ends = (await env.store.readEvents(r.task.id))
       .map((e) => e.event)
       .filter((e) => e.t === 'tool_end') as Array<{ name: string; isError: boolean; preview?: string }>;
     const planEnds = ends.filter((e) => e.name === 'update_plan');
     expect(planEnds).toHaveLength(4);
-    expect(planEnds.every((p) => p.isError)).toBe(true);
+    expect(planEnds.map((p) => p.isError)).toEqual([true, true, true, false]);
     const text = planEnds.map((p) => p.preview ?? '').join('\n');
     expect(text).toContain('不能为空');
     expect(text).toContain('最多 12 项');
     expect(text).toContain('太长了');
-    expect(text).toContain('同时只能有一项');
   }, 60000);
 
   it('update_plan 在主模型工具白名单里（脚本化主模型调用它能成功）', async () => {

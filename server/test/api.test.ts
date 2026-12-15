@@ -107,6 +107,22 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
     expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: { 'content-type': 'text/plain' }, payload: 'x' })).statusCode).toBeGreaterThanOrEqual(400);
   });
 
+  it('设置：调整全局工人上限立即唤醒已排队的其他任务', async () => {
+    const update = (maxTotalWorkers: number) =>
+      app.inject({ method: 'PUT', url: '/api/settings', payload: { maxTotalWorkers } });
+    expect((await update(1)).statusCode).toBe(200);
+    const a = svc.workerPool.forTask('a', home.dir);
+    const b = svc.workerPool.forTask('b', home.dir);
+    await a.acquire();
+    const events: string[] = [];
+    const waiting = b.acquire(undefined, (reason) => events.push(reason));
+    expect(events).toEqual(['capacity']);
+    expect(json(await update(2))).toMatchObject({ maxParallelWorkers: 6, maxTotalWorkers: 2 });
+    await expect(waiting).resolves.toBe(true);
+    a.release();
+    b.release();
+  });
+
   it('设置：只改部分字段时不会清空自定义 provider（界面保留供应商）', async () => {
     const cp = {
       id: 'keep-me',

@@ -1,4 +1,11 @@
-import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, AuditCounts, AuditIssue, PlanItem, StoredEvent, WorkerRun } from './types';
+import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, AuditCounts, AuditIssue, PlanItem, StoredEvent, UiEvent, WorkerRun } from './types';
+
+const hiddenSupervisorTools = new Set(['dispatch_worker', 'dispatch_batch', 'wait_workers', 'run_check', 'inspect_page', 'propose_memory', 'update_plan', 'review_delivery']);
+
+// 不同会话可能使用相同的调用编号。旧记录没有编号时，仍按会话内的同名调用倒序匹配。
+function toolKey(e: Extract<UiEvent, { t: 'tool_start' | 'tool_end' }>): string {
+  return `${e.scope}:${e.runId ?? ''}:${e.name}:${e.toolCallId ?? ''}`;
+}
 
 export type TimelineItem =
   | { kind: 'user'; seq: number; text: string; attachments?: AttachmentMeta[] }
@@ -100,6 +107,7 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
   const batches = new Map<string, Extract<TimelineItem, { kind: 'batch' }>>();
   /** 打工模型最近一条说明；下一条工具开始时就作为它的「目的」贴上去 */
   const pendingNeed = new Map<string, string>();
+  const openTools = new Map<string, WorkerTool[]>();
 
   const detail = (id: string, fallback?: WorkerRun): RunDetail => {
     if (!runs[id]) {
@@ -119,6 +127,7 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
   };
 
   for (const { seq, ts, event: e } of events) {
+    if ('scope' in e && e.scope === 'worker' && 'runId' in e && e.runId) detail(e.runId).lastEventAt = ts;
     switch (e.t) {
       case 'user':
         openSup = null;
@@ -169,10 +178,12 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
       case 'assistant_end':
         if (e.scope === 'supervisor') {
           if (openSup) {
-            const idx = items.indexOf(openSup);
             openSup.text = e.text || openSup.text;
             openSup.done = true;
-            if (!openSup.text.trim() && idx >= 0) items.splice(idx, 1);
+            if (!openSup.text.trim()) {
+              const idx = items.indexOf(openSup);
+              if (idx >= 0) items.splice(idx, 1);
+            }
           } else if (e.text.trim()) {
             items.push({ kind: 'sup', seq, text: e.text, done: true });
           }
@@ -189,46 +200,45 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
           d.streaming = '';
         }
         break;
-      case 'tool_start':
+      case 'tool_start': {
+        const tool: WorkerTool = { name: e.name, args: e.args, done: false, isError: false };
         if (e.scope === 'supervisor') {
           // 派工和检查有各自的卡片；清单在别处显示，更新清单这一行是噪音：都不重复显示
-          if (e.name !== 'dispatch_worker' && e.name !== 'run_check' && e.name !== 'inspect_page' && e.name !== 'propose_memory' && e.name !== 'update_plan') {
-            const tool = { name: e.name, args: e.args, done: false, isError: false };
-            // 连着调的工具合成一组，别一步一行把时间线堆满
-            const last = items[items.length - 1];
-            if (last && last.kind === 'tools') last.tools.push(tool);
-            else items.push({ kind: 'tools', seq, tools: [tool] });
-          }
-        } else if (e.runId) {
-          const d = detail(e.runId);
+          if (hiddenSupervisorTools.has(e.name)) break;
+          // 连着调的工具合成一组，别一步一行把时间线堆满
+          const last = items[items.length - 1];
+          if (last && last.kind === 'tools') last.tools.push(tool);
+          else items.push({ kind: 'tools', seq, tools: [tool] });
+        } else {
+          if (!e.runId) break;
+          tool.startedAt = ts;
           const need = pendingNeed.get(e.runId);
-          d.tools.push({ name: e.name, args: e.args, done: false, isError: false, startedAt: ts, ...(need ? { intent: need } : {}) });
-          if (need) pendingNeed.delete(e.runId);
+          if (need) {
+            tool.intent = need;
+            pendingNeed.delete(e.runId);
+          }
+          detail(e.runId).tools.push(tool);
+        }
+        const key = toolKey(e);
+        const stack = openTools.get(key);
+        if (stack) stack.push(tool);
+        else openTools.set(key, [tool]);
+        break;
+      }
+      case 'tool_end': {
+        const key = toolKey(e);
+        const stack = openTools.get(key);
+        if (!stack) break;
+        const tool = stack.pop()!;
+        if (!stack.length) openTools.delete(key);
+        tool.done = true;
+        tool.isError = e.isError;
+        if (e.scope === 'worker') {
+          if (typeof e.durationMs === 'number') tool.durationMs = e.durationMs;
+          if (e.preview) tool.preview = e.preview;
         }
         break;
-      case 'tool_end':
-        if (e.scope === 'supervisor') {
-          // 从最后一组工具往前走，组里倒着找同名未完成的那一项；找不到就什么都不做
-          for (let i = items.length - 1; i >= 0; i--) {
-            const it = items[i];
-            if (it.kind !== 'tools') continue;
-            const t = [...it.tools].reverse().find((x) => x.name === e.name && !x.done);
-            if (!t) continue;
-            t.done = true;
-            t.isError = e.isError;
-            break;
-          }
-        } else if (e.runId) {
-          const t = [...detail(e.runId).tools].reverse().find((x) => x.name === e.name && !x.done);
-          if (t) {
-            t.done = true;
-            t.isError = e.isError;
-            if (typeof e.durationMs === 'number') t.durationMs = e.durationMs;
-            if (e.preview) t.preview = e.preview;
-          }
-          detail(e.runId).lastEventAt = ts;
-        }
-        break;
+      }
       case 'retry': {
         // 只有打工的重试挂在工单上；主模型的重试由 RetryBanner 显示
         if (e.scope === 'worker' && e.runId) {
@@ -277,13 +287,18 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         const it: Extract<TimelineItem, { kind: 'approval' }> = { kind: 'approval', seq, approval: e.approval, decision: null };
         approvals.set(e.approval.id, it);
         items.push(it);
+        // 单干模式由班头直接申请权限，仍显示审批，但没有对应的工单。
+        if (!e.approval.runId || e.approval.runId === 'supervisor') break;
         const d = detail(e.approval.runId);
         d.approvals.push(it);
+        d.lastEventAt = ts;
         break;
       }
       case 'approval_resolved': {
         const it = approvals.get(e.id);
         if (it) {
+          const d = runs[it.approval.runId];
+          if (d) d.lastEventAt = ts;
           it.decision = e.decision;
           if (e.feedback) it.feedback = e.feedback;
         }

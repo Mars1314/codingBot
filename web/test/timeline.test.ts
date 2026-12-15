@@ -89,6 +89,48 @@ describe('buildTimeline', () => {
     });
   });
 
+  it('同名工具按调用编号归位，班头和不同工单可以同时复用同一编号', () => {
+    const sup = { scope: 'supervisor', name: 'read' } as const;
+    const w1 = { scope: 'worker', runId: 'r1', name: 'read' } as const;
+    const w2 = { ...w1, runId: 'r2' };
+    const { items, runs } = buildTimeline([
+      ev({ t: 'tool_start', ...sup, toolCallId: '1', args: 'a' }),
+      ev({ t: 'tool_start', ...sup, toolCallId: '2', args: 'b' }),
+      ev({ t: 'tool_start', ...w1, toolCallId: '1', args: 'c' }),
+      ev({ t: 'tool_start', ...w1, toolCallId: '2', args: 'd' }),
+      ev({ t: 'tool_start', ...w2, toolCallId: '1', args: 'e' }),
+      ev({ t: 'tool_end', ...sup, toolCallId: '1', isError: true }),
+      ev({ t: 'tool_end', ...w1, toolCallId: '1', isError: false, preview: 'c 的内容', durationMs: 12 }),
+      ev({ t: 'tool_end', ...w1, toolCallId: '1', isError: true, preview: '重复结果' }),
+      ev({ t: 'tool_end', ...w2, toolCallId: '1', isError: true, preview: '文件不存在' }),
+    ]);
+    expect(items).toMatchObject([{ kind: 'tools', tools: [
+      { args: 'a', done: true, isError: true },
+      { args: 'b', done: false },
+    ] }]);
+    expect(runs.r1.tools).toMatchObject([
+      { args: 'c', done: true, isError: false, preview: 'c 的内容', durationMs: 12 },
+      { args: 'd', done: false },
+    ]);
+    expect(runs.r2.tools).toMatchObject([{ args: 'e', done: true, isError: true, preview: '文件不存在' }]);
+  });
+
+  it('不带调用编号的历史工具事件仍按同名倒序归位，不误配新记录', () => {
+    const tool = { scope: 'worker', runId: 'r1', name: 'read' } as const;
+    const { runs } = buildTimeline([
+      ev({ t: 'tool_start', ...tool, args: 'a' }),
+      ev({ t: 'tool_start', ...tool, args: 'b' }),
+      ev({ t: 'tool_start', ...tool, toolCallId: 'fresh', args: 'c' }),
+      ev({ t: 'tool_end', ...tool, isError: false, preview: 'b' }),
+      ev({ t: 'tool_end', ...tool, isError: true, preview: 'a' }),
+    ]);
+    expect(runs.r1.tools).toMatchObject([
+      { args: 'a', done: true, isError: true, preview: 'a' },
+      { args: 'b', done: true, isError: false, preview: 'b' },
+      { args: 'c', done: false },
+    ]);
+  });
+
   it('中间夹了班头的一句话就分成两组', () => {
     seq = 0;
     const { items } = buildTimeline([

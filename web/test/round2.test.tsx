@@ -51,6 +51,17 @@ describe('第二轮新增事件的时间线（C2、A4、M1、M4、C8）', () => 
     expect(pendingApprovals(items).map((a) => a.approval.id)).toEqual(['a2']);
   });
 
+  it('单干模式的审批保留在主时间线，审批前后均不会创建虚假工单', () => {
+    const request = ev({ t: 'approval_request', approval: approval({ runId: 'supervisor' }) });
+    const pending = buildTimeline([request]);
+    expect(pendingApprovals(pending.items)).toMatchObject([{ approval: { summary: 'npm test' } }]);
+    expect(pending.runs).toEqual({});
+    const complete = buildTimeline([request, ev({ t: 'approval_resolved', id: 'a1', decision: 'allow' })]);
+    expect(pendingApprovals(complete.items)).toHaveLength(0);
+    expect(complete.items).toMatchObject([{ kind: 'approval', decision: 'allow' }]);
+    expect(complete.runs).toEqual({});
+  });
+
   it('压缩：start 后未完成，end 后标记成功与原因', () => {
     seq = 0;
     const { items } = buildTimeline([

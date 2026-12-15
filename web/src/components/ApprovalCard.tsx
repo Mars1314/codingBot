@@ -7,6 +7,7 @@ const DECISION_TEXT: Record<ApprovalDecision, string> = { allow: '已允许', al
 /** 打工模型要执行需要批准的操作时，在会话里出现的卡片。 */
 export function ApprovalCard(props: {
   approval: ApprovalInfo;
+  runTitle?: string;
   decision: ApprovalDecision | null;
   feedback?: string;
   onResolve: (decision: ApprovalDecision, feedback?: string) => void;
@@ -22,11 +23,14 @@ export function ApprovalCard(props: {
     <div
       className={`anim-pop my-2 rounded-xl border ${pending ? 'border-warn/50 bg-warn/5' : 'border-line bg-surface'}`}
       role={pending ? 'alert' : undefined}
+      id={`approval-${approval.id}`}
+      tabIndex={-1}
       data-testid="approval-card"
     >
       <div className="flex items-center gap-2 px-3 py-2">
         <span className={`rounded px-1.5 text-[11px] ${pending ? 'bg-warn/20 text-warn' : 'bg-card text-fg-subtle'}`}>{pending ? '需要批准' : '审批'}</span>
         <span className="min-w-0 flex-1 truncate text-[13px]" title={approval.summary}>
+          {props.runTitle && <span className="font-medium">{props.runTitle} · </span>}
           <span className="text-fg-subtle">{kindLabel} · </span>
           {approval.summary}
         </span>
@@ -35,7 +39,7 @@ export function ApprovalCard(props: {
 
       {approval.detail && (
         <div className="px-3 pb-2">
-          <button type="button" className="text-[11px] text-fg-faint hover:text-fg-subtle" onClick={() => setShowDetail((v) => !v)}>
+          <button type="button" className="min-h-7 text-[12px] text-fg-faint hover:text-fg-subtle" onClick={() => setShowDetail((v) => !v)}>
             {showDetail ? '收起详情' : '查看详情'}
           </button>
           <div className={`collapse ${showDetail ? 'open' : ''}`}>

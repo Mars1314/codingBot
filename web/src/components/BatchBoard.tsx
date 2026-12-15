@@ -1,153 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import type { RunDetail } from '../timeline';
-import { humanSecs, phaseText, runPhase, toolSummary } from '../runPhase';
-import { useFollowBottom } from '../useFollowBottom';
-import { useMediaQuery } from '../useMediaQuery';
-import { WorkerRunCard } from './WorkerRunCard';
+import { Icon } from './Icon';
+import { useRunNavigation } from './RunNavigation';
+import { groupOf, RunRow, useRunClock } from './WorkerRunCard';
+import type { RunGroup } from './WorkerRunCard';
 
-const STATUS: Record<string, { text: string; cls: string }> = {
-  running: { text: '执行中', cls: 'bg-brand/10 text-brand' },
-  done: { text: '已完成', cls: 'bg-ok/10 text-ok' },
-  error: { text: '出错', cls: 'bg-err/10 text-err' },
-  aborted: { text: '已中止', cls: 'bg-card text-fg-faint' },
+const filters = {
+  all: '全部',
+  running: '执行中',
+  waiting: '等待',
+  done: '完成',
+  failed: '未成功',
+};
+type Filter = keyof typeof filters;
+
+const bars: Record<RunGroup, string> = {
+  running: 'bg-brand/50',
+  waiting: 'bg-warn/50',
+  done: 'bg-ok',
+  failed: 'bg-err',
 };
 
-/** 只在有工单运行时每秒刷新一次，让状态与耗时动起来（和 WorkerRunCard 同一套做法） */
-function useTick(active: boolean): number {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [active]);
-  return now;
-}
-
-/** 短用时保持「12s」的紧凑写法，超过一分钟才换成人话 */
-const durText = (s: number) => (s < 60 ? `${s}s` : humanSecs(s));
-
-/** 汇报正文常以「## 汇报」开头：摘要里去掉井号和单独成行的「汇报」，只留人话 */
-function cleanReport(text: string | null): string {
-  if (!text) return '';
-  return text
-    .replace(/^#{1,6}\s*/gm, '')
-    .split('\n')
-    .filter((line) => line.trim() !== '汇报')
-    .join('\n')
-    .trim();
-}
-
-/**
- * 一个并行的子任务：自己读自己的 runs[runId]，所以各列互不影响。
- * 跑着的时候显示实时状态、最后几步和流式输出；跑完收起这些，只留汇报摘要。
- */
-function SubtaskPane({ runId, index, d }: { runId: string; index: number; d?: RunDetail }) {
-  const running = d?.run.status === 'running';
-  const now = useTick(running);
-  const [expanded, setExpanded] = useState(false);
-  const steps = d?.tools.length ?? 0;
-  // 步骤与流式输出都会一直往下长：限高后必须跟到底，用户才看得到「现在」
-  const toolsRef = useFollowBottom<HTMLDivElement>(running && !expanded, [steps]);
-  const streamRef = useFollowBottom<HTMLDivElement>(running && !expanded, [d?.streaming]);
-
-  const base = 'flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-app p-2';
-  const tone = running ? `${base} border-t-2 border-t-brand` : base;
-
-  if (!d) {
-    return (
-      <div id={`run-${runId}`} className={base}>
-        <div className="flex items-center gap-1.5">
-          <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-card text-[10px] text-fg-subtle">
-            {index + 1}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-[12px] text-fg-faint">等待开始…</span>
-        </div>
-      </div>
-    );
-  }
-
-  const { run } = d;
-  const status = STATUS[run.status] ?? STATUS.done;
-  const phase = runPhase(d, now);
-  const phaseLine = phaseText(phase, d, now);
-  const elapsed = Math.max(0, Math.round(((run.endedAt ?? now) - run.startedAt) / 1000));
-  const report = cleanReport(d.reports.length ? d.reports[d.reports.length - 1] : run.summary);
-  const lastTools = d.tools.slice(-5);
-  // 流式正文只留尾巴：一屏看「现在在写什么」，完整内容在展开后的卡片里
-  const output = d.streaming.length > 600 ? `…${d.streaming.slice(-600)}` : d.streaming;
-  const num = typeof run.batchIndex === 'number' ? run.batchIndex + 1 : index + 1;
-
-  return (
-    <div id={`run-${runId}`} className={tone}>
-      <div className="flex items-start gap-1.5">
-        <span className="mt-[1px] flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-card text-[10px] text-fg-subtle">
-          {num}
-        </span>
-        <span className="line-clamp-2 min-w-0 flex-1 text-[12px] leading-snug" title={run.title}>
-          {run.title}
-        </span>
-        <span className={`shrink-0 rounded-full px-1.5 text-[10.5px] leading-4 ${status.cls}`}>{status.text}</span>
-      </div>
-
-      <div className="flex items-center gap-2 text-[11.5px]">
-        <span className={`min-w-0 flex-1 truncate ${phase.stale ? 'text-warn' : 'text-fg-subtle'}`} title={phaseLine}>
-          {phaseLine}
-        </span>
-        {/* 跑着的时候报步骤和实时耗时；跑完后左边已经写了「用时 X」，这里只留步数 */}
-        <span className="shrink-0 whitespace-nowrap text-[10.5px] text-fg-faint">
-          {running
-            ? `${steps > 0 ? `第 ${steps} 步 · ` : ''}${durText(elapsed)}`
-            : steps > 0
-              ? `共 ${steps} 步`
-              : ''}
-        </span>
-      </div>
-
-      {running && lastTools.length > 0 && (
-        <div ref={toolsRef} className="max-h-[88px] overflow-y-auto">
-          {lastTools.map((t, i) => {
-            const summary = toolSummary(t);
-            return (
-              <div key={i} className="flex items-center gap-1.5 text-[11px]" title={summary}>
-                <span className={`shrink-0 ${t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}`}>
-                  {t.isError ? '✗' : t.done ? '✓' : '…'}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-fg-subtle">{summary}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {running && output && (
-        <div ref={streamRef} className="max-h-[72px] overflow-y-auto whitespace-pre-wrap break-words text-[11.5px] text-fg-subtle">
-          {output}
-        </div>
-      )}
-
-      {!running && (
-        <>
-          {!expanded && report && (
-            <div className="line-clamp-3 whitespace-pre-wrap break-words text-[11.5px] text-fg-subtle">{report}</div>
-          )}
-          {expanded && <WorkerRunCard d={d} />}
-          <button
-            type="button"
-            onClick={() => setExpanded((o) => !o)}
-            className="mt-auto min-h-[24px] self-start rounded-lg border border-line px-2 text-[11px] text-fg-subtle hover:bg-hover"
-          >
-            {expanded ? '收起详情' : '展开详情'}
-          </button>
-        </>
-      )}
-    </div>
-  );
-}
-
-/**
- * 并行批次看板：同一批派出的工单并排成几列，各自显示「正在做什么 / 第几步 / 最后几步 / 实时输出」，
- * 全部结束后顶部汇总，交给班头验收。
- */
+/** 按派工顺序稳定排列，横向色条也按工单顺序，避免慢任务或状态变化导致跳行。 */
 export function BatchBoard({
   batchId,
   title,
@@ -163,49 +38,114 @@ export function BatchBoard({
   done: boolean;
   taskActive: boolean;
 }) {
-  // 视口够宽才并排；jsdom 里 useMediaQuery 一律 false，测试走单列布局
-  const wide = useMediaQuery('(min-width: 1100px)');
-  const total = runIds.length;
-  const statuses = runIds.map((id) => runs[id]?.run.status);
-  const runningCount = statuses.filter((s) => s === 'running').length;
-  const doneCount = statuses.filter((s) => s === 'done').length;
-  const failedCount = statuses.filter((s) => s === 'error' || s === 'aborted').length;
+  const [collapsed, setCollapsed] = useState(false);
+  const [filter, setFilter] = useState<Filter>('all');
+  const { selectedId, select } = useRunNavigation();
+  const selected = selectedId && runIds.includes(selectedId) ? selectedId : null;
+  const expanded = !collapsed || !!selected;
+  // 外部跳转，或正在查看的工单刚刚完成，都不要被当前筛选条件挡掉。
+  const show = selected && groupOf(runs[selected]) !== filter ? 'all' : filter;
+  const rows = runIds.map((id, i) => ({ id, n: i + 1, d: runs[id], group: groupOf(runs[id]) }));
+  const counts = { all: rows.length, running: 0, waiting: 0, done: 0, failed: 0 };
+  for (const row of rows) counts[row.group]++;
+  const visible = rows.filter((row) => show === 'all' || row.group === show);
+  const now = useRunClock(expanded && visible.some(({ d }) => d?.run.status === 'running'));
+  const complete = done && counts.done === counts.all;
+  const summary = complete
+    ? taskActive ? '本批完成' : '全部完成'
+    : `${counts.done} / ${counts.all} 完成${counts.failed ? ` · ${counts.failed} 未成功` : ''}`;
 
-  let aggregate: string;
-  let aggregateCls = 'text-fg-faint';
-  if (!done) {
-    aggregate = `${total} 个子任务 · ${runningCount} 执行中 · ${doneCount} 完成${failedCount > 0 ? ` · ${failedCount} 失败` : ''}`;
-  } else if (failedCount > 0) {
-    aggregate = `${doneCount} 完成 · ${failedCount} 未成功`;
-    aggregateCls = 'text-warn';
-  } else {
-    aggregate = taskActive ? '全部完成 · 班头验收中' : '全部完成';
-  }
-
-  const cols = !wide
-    ? 'grid-cols-1'
-    : total === 2
-      ? 'grid-cols-2'
-      : total === 3
-        ? 'grid-cols-3'
-        : total >= 4
-          ? 'grid-cols-2 xl:grid-cols-4'
-          : 'grid-cols-1';
+  const navigate = (event: KeyboardEvent<HTMLOListElement>) => {
+    const target = event.target as HTMLElement;
+    if (!target.id.startsWith('run-toggle-')) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[id^="run-toggle-"]'));
+    const index = buttons.findIndex((button) => button === target);
+    const move: Record<string, number> = {
+      ArrowUp: index - 1,
+      ArrowDown: index + 1,
+      Home: 0,
+      End: buttons.length - 1,
+    };
+    if (event.key in move) {
+      event.preventDefault();
+      buttons[move[event.key]]?.focus();
+    }
+  };
 
   return (
-    <div id={`batch-${batchId}`} className="my-2 rounded-xl border border-line bg-surface">
-      <div className="flex items-center gap-2 px-3 py-2">
-        <span className="shrink-0 rounded bg-card px-1.5 text-[11px]">并行</span>
-        <span className="min-w-0 flex-1 truncate text-[13px]" title={title}>
-          {title}
+    <section id={`batch-${batchId}`} aria-label={title} className="@container my-3 min-w-0 overflow-hidden rounded-xl border border-line bg-surface">
+      <button
+        type="button"
+        className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-hover"
+        aria-expanded={expanded}
+        onClick={() => {
+          if (selected) select(null);
+          setCollapsed(expanded);
+        }}
+      >
+        <Icon name="crew" className="text-brand" size={17} />
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold" title={title}>{title}</span>
+        <span className={`shrink-0 text-[11.5px] tabular-nums ${counts.failed ? 'text-err' : complete ? 'text-ok' : 'text-fg-subtle'}`}>
+          {summary}
         </span>
-        <span className={`shrink-0 text-[11px] ${aggregateCls}`}>{aggregate}</span>
+        <Icon name={expanded ? 'chevronDown' : 'chevronRight'} className="text-fg-faint" size={14} />
+      </button>
+      <div className={`mx-3 flex h-[3px] gap-1 ${expanded ? '' : 'mb-3'}`} aria-hidden>
+        {rows.map(({ id, group }) => <span key={id} className={`flex-1 rounded-full ${bars[group]}`} />)}
       </div>
-      <div className={`grid gap-2 p-2 ${cols}`}>
-        {runIds.map((runId, i) => (
-          <SubtaskPane key={runId} runId={runId} index={i} d={runs[runId]} />
-        ))}
-      </div>
-    </div>
+      {expanded && (
+        <>
+          <div className="flex flex-wrap gap-1 px-2 py-2 text-[11.5px]" role="group" aria-label="按工单状态筛选">
+            {(Object.keys(filters) as Filter[]).map((id) => {
+              if (!counts[id] && show !== id) return null;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`flex min-h-7 items-center gap-1.5 rounded-md px-2 tabular-nums hover:bg-hover ${show === id ? 'bg-card-2 text-fg' : 'text-fg-subtle'}`}
+                  aria-pressed={id === show}
+                  onClick={() => {
+                    setFilter(id);
+                    if (selected && id !== 'all' && groupOf(runs[selected]) !== id) select(null);
+                  }}
+                >
+                  {filters[id]} <span className={id === 'failed' ? 'text-err' : id === 'waiting' ? 'text-warn' : 'text-fg-subtle'}>{counts[id]}</span>
+                </button>
+              );
+            })}
+          </div>
+          <ol onKeyDown={navigate}>
+            {visible.map(({ id, d, n }) => (
+              <li key={id} id={`run-${id}`} className="border-t border-line">
+                {d ? (
+                  <RunRow
+                    d={d}
+                    now={now}
+                    order={n}
+                    open={selected === id}
+                    onToggle={() => select(selected === id ? null : id)}
+                    dependencies={d.run.dependsOn?.map((number) => ({ number, d: runs[runIds[number - 1]] }))}
+                    onJump={(target) => select(target, true)}
+                  />
+                ) : (
+                  <div className="flex min-h-14 items-center gap-2 px-3 text-[12px] text-fg-faint">
+                    <Icon name="clock" size={14} /> 工单 #{n} 等待开始…
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+          {!visible.length && (
+            <button
+              type="button"
+              className="w-full border-t border-line py-4 text-[12px] text-fg-subtle hover:text-brand"
+              onClick={() => setFilter('all')}
+            >
+              暂无匹配工单，查看全部
+            </button>
+          )}
+        </>
+      )}
+    </section>
   );
 }

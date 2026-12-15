@@ -1,68 +1,75 @@
 import { useApp } from '../store';
 import { Composer } from './Composer';
+import { Icon } from './Icon';
 
-function greeting(): string {
-  const h = new Date().getHours();
-  if (h < 6) return '夜深了，注意休息';
-  if (h < 12) return '早上好呀，今天也加油';
-  if (h < 18) return '下午好呀，继续干活';
-  return '晚上好呀，今天辛苦啦';
+/** 与桌面端同一枚安全帽。两条独立的工作线各自推进，再交给班头验收。 */
+function CrewGraphic() {
+  return (
+    <svg viewBox="0 0 274 108" aria-hidden="true" className="hidden w-[230px] shrink-0 min-[930px]:block xl:w-[262px]">
+      <defs>
+        <pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r=".9" fill="currentColor" opacity=".15" />
+        </pattern>
+        <linearGradient id="wire">
+          <stop stopColor="#50bea9" />
+          <stop offset="1" stopColor="#80a4df" />
+        </linearGradient>
+        <linearGradient id="cap" x2="1" y2="1">
+          <stop stopColor="#253f41" />
+          <stop offset="1" stopColor="#14252b" />
+        </linearGradient>
+      </defs>
+      <rect width="274" height="108" fill="url(#dots)" />
+      <g fill="none" strokeWidth="1.65" stroke="url(#wire)">
+        <path d="M54 54H70Q80 54 86 44L96 29Q100 23 108 23H178Q186 23 190 29L200 44Q206 54 216 54H228" />
+        <path d="M54 54H70Q80 54 86 64L96 79Q100 85 108 85H178Q186 85 190 79L200 64Q206 54 216 54H228" />
+      </g>
+      <g stroke="var(--color-brand)" fill="url(#cap)" strokeWidth="1.2">
+        <rect x="12" y="30" width="48" height="48" rx="15" />
+        <rect x="124" y="6" width="34" height="34" rx="10" />
+        <circle cx="76" cy="54" r="3" />
+        <circle cx="210" cy="54" r="3" />
+      </g>
+      <image href="/icon.png" x="17" y="35" width="38" height="38" />
+      <g stroke="#88aee5" fill="#192939" strokeWidth="1.2">
+        <rect x="124" y="68" width="34" height="34" rx="10" />
+        <rect x="225" y="34" width="40" height="40" rx="12" />
+      </g>
+      <g fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2">
+        <path d="m136 19-4 4 4 4m10-8 4 4-4 4m-3-11-4 14" stroke="var(--color-brand)" />
+        <path d="m133 80 5 5-5 5m8 0h8" stroke="#a5bde9" />
+        <path d="m237 54 5 5 10-11" stroke="var(--color-brand)" strokeWidth="2.5" />
+      </g>
+    </svg>
+  );
 }
-
-const HINTS: Array<{ d: string; title: string; desc: string }> = [
-  // 用内联 SVG：避免中文字体把特殊符号渲染成方块
-  { d: 'M2 4.5h3l1.2 1.5H13M2 11.5h3l1.2-1.5H13', title: '拆解与派工', desc: '班头拆成工单' },
-  { d: 'M6.5 5 3 8l3.5 3M10 5l3.5 3-3.5 3', title: '自动改代码', desc: '工人落地' },
-  { d: 'M3 8s2-4 5.5-4S14 8 14 8s-2 4-5.5 4S3 8 3 8Zm5.5 1.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z', title: '当场验收', desc: '内置浏览器看效果' },
-];
 
 export function Home() {
   const { state, actions } = useApp();
-  const noModel = !state.settings?.supervisor || !state.settings?.worker;
+  const noModel = state.settings && (!state.settings.supervisor || !state.settings.worker);
   return (
-    <div className="flex flex-1 flex-col items-center justify-center px-6">
-      <div className="anim-rise mb-9 flex flex-col items-center text-center">
-        <div className="relative mb-6">
-          <div
-            className="absolute inset-0 -z-10 blur-2xl"
-            style={{ background: 'radial-gradient(circle, rgba(148,163,184,0.28), transparent 70%)' }}
-            aria-hidden
-          />
-          <img src="/icon.png" alt="码班" className="h-16 w-16 rounded-[20px] shadow-[0_10px_30px_-8px_rgba(0,0,0,0.9)]" />
+    <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-4 py-7 sm:px-8">
+      <section className="m-auto w-full max-w-[800px] shrink-0">
+        <div className="anim-rise mb-6 flex items-center justify-between gap-6">
+          <div>
+            <h1 className="text-[26px] font-semibold leading-tight tracking-tight sm:text-[30px]">开始一项新任务</h1>
+            <p className="mt-3 text-[14px] leading-relaxed text-fg-subtle">
+              选好项目，写下开发目标和验收标准。独立的工作可以并行推进。
+            </p>
+          </div>
+          <CrewGraphic />
         </div>
-        <h1 className="text-[26px] font-semibold leading-tight tracking-[-0.01em]">{greeting()}</h1>
-        <p className="mt-2.5 max-w-[420px] text-[13px] leading-relaxed text-fg-subtle">
-          说清你要什么，班头负责拆解、派工和审查，工人负责动手写代码
-        </p>
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-          {HINTS.map((h) => (
-            <div
-              key={h.title}
-              className="flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px]"
-            >
-              <svg width="13" height="16" viewBox="0 0 16 16" className="shrink-0 text-brand" aria-hidden>
-                <path d={h.d} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span className="font-medium text-fg">{h.title}</span>
-              <span className="text-fg-faint" aria-hidden>
-                ·
-              </span>
-              <span className="text-fg-subtle">{h.desc}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-      <div className="w-full max-w-[720px]">
         <Composer mode="home" />
         {noModel && (
-          <div className="mt-3 text-center text-[12px] text-fg-subtle">
-            还没有设置默认的班头和工人。
-            <button className="ml-1 text-brand underline" onClick={() => actions.openSettings(true)}>
-              去设置
+          <div className="mt-6 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-4 text-[12.5px] text-fg-subtle">
+            <Icon name="key" className="text-warn" />
+            <span>首次使用，请在「密钥」中添加 API Key，再选择默认班头和工人。</span>
+            <button className="ml-auto flex min-h-8 items-center gap-1 rounded-md px-2 text-brand hover:bg-brand/10" onClick={() => actions.openSettings(true)}>
+              配置模型<Icon name="arrowRight" size={14} />
             </button>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

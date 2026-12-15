@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../store';
-import { buildTimeline, latestPlan, supervisorRetry } from '../timeline';
+import { buildTimeline, latestPlan, pendingApprovals, supervisorRetry } from '../timeline';
 import type { RunDetail, TimelineItem } from '../timeline';
 import type { AttachmentMeta } from '../types';
 import { ApprovalCard } from './ApprovalCard';
@@ -17,6 +17,8 @@ import { isUnpriced } from './ModelPicker';
 export const costLabel = (usd: number, unpriced: boolean) => (unpriced ? (usd > 0 ? `${money(usd)}+未定价` : '未定价') : money(usd));
 import { ThinkingBlock, ThinkingIndicator } from './Thinking';
 import { humanSecs } from '../runPhase';
+import { Icon } from './Icon';
+import { RunNavigation } from './RunNavigation';
 import { TaskSidePanel } from './TaskSidePanel';
 import { WorkerRunCard } from './WorkerRunCard';
 import { BatchBoard } from './BatchBoard';
@@ -67,7 +69,7 @@ function MessageAttachments({ attachments }: { attachments: AttachmentMeta[] }) 
               title={`下载 ${a.name}`}
               className="flex max-w-[200px] items-center gap-2 rounded-lg border border-line bg-surface px-2 py-1.5 text-[12px] hover:bg-hover"
             >
-              <span className="text-[15px]">📄</span>
+              <Icon name="file" />
               <span className="min-w-0">
                 <span className="block truncate">{a.name}</span>
                 <span className="block text-[10px] text-fg-faint">{Math.max(1, Math.round(a.size / 1024))} KB</span>
@@ -265,8 +267,6 @@ function RunBlock({ d }: { d: RunDetail }) {
   return (
     // id 让右侧「工单」列表能滚到这张卡
     <div id={`run-${d.run.id}`} className="anim-msg">
-      {!d.thinkingDone && d.thinking && <ThinkingIndicator label="工人正在思考" />}
-      {d.thinkingDone && d.thinking && <ThinkingBlock text={d.thinking} done durationMs={d.thinkingMs} />}
       <WorkerRunCard d={d} />
     </div>
   );
@@ -412,12 +412,17 @@ export function TaskView() {
   const stick = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
   const [showChanges, setShowChanges] = useState(false);
+  const [showPanel, setShowPanel] = useState(true);
   // ≥1280px 时把清单、工单、花费、工作区收进右侧信息栏；窄屏仍是单列
   const wide = useMediaQuery('(min-width: 1280px)');
+  const panel = wide && showPanel;
+  const approvals = pendingApprovals(items);
+  const working = Object.values(runs).some((d) => d.run.status === 'running');
 
   useEffect(() => {
     stick.current = true;
     setAtBottom(true);
+    setShowChanges(false);
   }, [state.currentId]);
 
   useEffect(() => {
@@ -427,68 +432,72 @@ export function TaskView() {
 
   if (!task) return <div className="flex flex-1 items-center justify-center text-fg-subtle">加载中…</div>;
   const active = task.status === 'running' || task.status === 'queued' || task.status === 'waiting';
-  const ctx = state.context[task.id] ?? null;
   const supUnpriced = isUnpriced(state.models, task.models.supervisor);
   const wrkUnpriced = isUnpriced(state.models, task.models.worker);
   const anyUnpriced = supUnpriced || wrkUnpriced;
 
   return (
+    <RunNavigation key={task.id}>
     <div className="flex min-w-0 flex-1 flex-col">
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-6">
+      <header className="flex h-[54px] shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
         <StatusDot status={task.status} />
-        <div className="flex min-w-0 flex-1 items-baseline gap-2" title={task.projectPath}>
-          <span className="min-w-0 truncate text-[14px] font-medium">{task.title}</span>
-          <span className="max-w-[45%] shrink-0 truncate text-[11px] text-fg-faint">
-            {STATUS_TEXT[task.status]} · {task.isolation === 'worktree' ? (task.branch ?? '独立 worktree') : '原目录'}
-          </span>
+        <div className="min-w-0 flex-1" title={task.projectPath}>
+          <h1 className="truncate text-[14px] font-semibold leading-5">{task.title}</h1>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-fg-faint">
+            <span className="shrink-0">{STATUS_TEXT[task.status]}</span>
+            <Icon name={task.isolation === 'worktree' ? 'branch' : 'folder'} size={12} />
+            <span className="truncate">{task.isolation === 'worktree' ? (task.branch ?? '独立 worktree') : task.projectPath.split(/[\\/]/).filter(Boolean).pop() || '原目录'}</span>
+          </div>
         </div>
-        {/* 窄屏没有信息栏，花费就压成一行放头部（明细缩成小灰字跟着，完整说明在 title）；≥1280px 时整块移到信息栏 */}
-        {!wide && (
+        {!panel && (
           <div
-            className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[12px] text-fg-subtle"
-            title={anyUnpriced ? '有模型在设置里的单价是 0，它的花费没法估算；到 设置 → 自定义 provider 填上单价' : '按模型返回的用量和模型目录单价估算'}
+            className="hidden shrink-0 flex-col items-end whitespace-nowrap text-[12px] tabular-nums text-fg-subtle min-[650px]:flex"
+            title={anyUnpriced ? '有模型未定价，合计只包含已定价的模型' : '按模型返回的用量和模型目录单价估算'}
           >
-            <span>
-              {money(task.cost.supervisor + task.cost.worker)}
-              {anyUnpriced ? '+' : ''}
-            </span>
+            <span>{money(task.cost.supervisor + task.cost.worker)}{anyUnpriced ? '+' : ''}</span>
             <span className="text-[11px] text-fg-faint">
               主 {costLabel(task.cost.supervisor, supUnpriced)} · 工 {costLabel(task.cost.worker, wrkUnpriced)}
             </span>
           </div>
         )}
-        <button
-          onClick={() => setShowChanges(true)}
-          className="h-7 shrink-0 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
+        {!panel && <button
+          type="button"
+          onClick={() => void actions.openInExplorer(task.workDir)}
+          className="grid size-8 shrink-0 place-items-center rounded-lg text-fg-subtle hover:bg-hover hover:text-fg"
+          title="打开目录" aria-label="打开目录"
         >
-          改动
+          <Icon name="folder" />
+        </button>}
+        <button
+          type="button" onClick={() => setShowChanges(true)}
+          className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
+        >
+          <Icon name="branch" size={15} />改动
         </button>
         {task.isolation === 'worktree' && !task.mergedAt && (
           <button
+            type="button" disabled={active}
             onClick={() => {
               if (confirm(`把任务分支合并到原项目的当前分支？\n要求原项目目录没有未提交改动；冲突会自动回滚。`)) void actions.merge();
             }}
-            className="h-7 shrink-0 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
+            className="min-h-8 shrink-0 rounded-lg border border-line px-2.5 text-[12px] hover:bg-hover disabled:opacity-40"
           >
             合并
           </button>
         )}
         {task.mergedAt && <span className="shrink-0 text-[11px] text-ok">已合并</span>}
-        <button
-          onClick={() => void actions.openInExplorer(task.workDir)}
-          className="h-7 shrink-0 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
-          title="在资源管理器中打开任务目录"
-        >
-          打开目录
-        </button>
-        {active && (
-          <button
-            onClick={() => void actions.abort()}
-            className="h-7 shrink-0 rounded-lg border border-err/40 px-2.5 text-[12px] text-err hover:bg-err/10"
+        {task.status === 'queued' && (
+          <button type="button" onClick={() => void actions.abort()}
+            className="min-h-8 shrink-0 rounded-lg px-2.5 text-[12px] text-err hover:bg-err/10"
           >
             中止
           </button>
         )}
+        {wide && <button type="button" aria-expanded={panel} title={panel ? '收起任务详情' : '展开任务详情'}
+          className="grid size-8 place-items-center rounded-lg text-fg-subtle hover:bg-hover hover:text-fg"
+          onClick={() => setShowPanel((v) => !v)}>
+          <Icon name="panel" className="rotate-180" />
+        </button>}
       </header>
 
       <div className="flex min-h-0 min-w-0 flex-1">
@@ -502,27 +511,27 @@ export function TaskView() {
                 stick.current = near;
                 setAtBottom(near);
               }}
-              className="h-full overflow-y-auto px-6 py-4"
+              className="h-full overflow-y-auto px-3 py-4 sm:px-6"
             >
               <div className="mx-auto max-w-[920px]">
                 {items.map((it) => {
                   switch (it.kind) {
                     case 'user':
                       return (
-                        <div key={it.seq} className="anim-msg my-2.5 flex flex-col items-end gap-1.5">
-                          <div className="md-pre max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2">{it.text}</div>
+                        <div key={it.seq} className="anim-msg my-3 flex flex-col items-end gap-1.5">
+                          <div className="md-pre max-w-[85%] rounded-2xl rounded-br-md bg-bubble px-4 py-2.5 leading-relaxed">{it.text}</div>
                           {it.attachments && it.attachments.length > 0 && <MessageAttachments attachments={it.attachments} />}
                         </div>
                       );
                     case 'sup':
                       return (
-                        <div key={it.seq} className="anim-msg group my-2.5 flex gap-2">
-                          <span className="mt-0.5 h-5 shrink-0 rounded bg-surface px-1.5 text-[11px] leading-5">主</span>
+                        <div key={it.seq} className="anim-msg group my-3.5 flex gap-3">
+                          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-brand/10 text-brand" title="班头"><Icon name="terminal" size={16} /></span>
                           <div className="min-w-0 flex-1">
                             <Markdown text={it.text} streaming={!it.done} />
                             {!it.done && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-subtle align-middle" />}
                             {it.done && it.text.trim() && (
-                              <div className="mt-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                              <div className="mt-0.5 h-4 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                                 <CopyButton text={it.text} />
                               </div>
                             )}
@@ -534,11 +543,11 @@ export function TaskView() {
                     case 'tools':
                       return <ToolGroup key={it.seq} tools={it.tools} />;
                     case 'run':
-                      return runs[it.runId] ? <RunBlock key={it.seq} d={runs[it.runId]} /> : null;
+                      return runs[it.runId] ? <RunBlock key={it.runId} d={runs[it.runId]} /> : null;
                     case 'batch':
                       return (
                         <BatchBoard
-                          key={it.seq}
+                          key={it.batchId}
                           batchId={it.batchId}
                           title={it.title}
                           runIds={it.runIds}
@@ -552,6 +561,7 @@ export function TaskView() {
                         <ApprovalCard
                           key={it.seq}
                           approval={it.approval}
+                          runTitle={runs[it.approval.runId]?.run.title}
                           decision={it.decision}
                           feedback={it.feedback}
                           onResolve={(decision, feedback) => void actions.resolveApproval(task.id, it.approval.id, decision, feedback)}
@@ -676,8 +686,7 @@ export function TaskView() {
                   }
                 })}
                 {task.status === 'queued' && <div className="my-3 text-[12px] text-warn">已达到并发上限，排队等待中…</div>}
-                {task.status === 'waiting' && <div className="my-3 text-[12px] text-warn">等待你批准某个操作…</div>}
-                {task.status === 'running' && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label="班头正在思考" /></div>}
+                {task.status === 'running' && !working && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label="班头正在思考" /></div>}
               </div>
             </div>
             {!atBottom && (
@@ -695,7 +704,7 @@ export function TaskView() {
             )}
           </div>
 
-          <div className="shrink-0 px-6 pb-3">
+          <div className="shrink-0 px-3 pb-3 sm:px-6">
             <div className="mx-auto max-w-[920px]">
               {retry && <RetryBanner retry={retry} onContinue={() => void actions.resume()} />}
               {!retry && (task.status === 'error' || task.status === 'aborted') && (
@@ -706,19 +715,32 @@ export function TaskView() {
                 />
               )}
               {/* 清单只在一边渲染：宽屏在右侧信息栏里，否则在输入框上方 */}
-              {!wide && plan && plan.length > 0 && <PlanList items={plan} taskActive={active} />}
+              {approvals.length > 0 && (
+                <button type="button" className="mb-2 flex min-h-9 w-full items-center gap-2 rounded-lg border border-warn/30 bg-warn/5 px-3 text-[12px] text-warn hover:bg-warn/10"
+                  onClick={() => {
+                    stick.current = false;
+                    const target = document.getElementById(`approval-${approvals[0].approval.id}`);
+                    target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+                    target?.focus({ preventScroll: true });
+                  }}>
+                  <Icon name="alert" size={15} />
+                  <span className="truncate">{approvals.length} 项待确认 · {runs[approvals[0].approval.runId]?.run.title ?? approvals[0].approval.summary}</span>
+                  <span className="ml-auto shrink-0">查看请求</span><Icon name="arrowRight" size={14} />
+                </button>
+              )}
+              {!panel && plan && plan.length > 0 && <PlanList items={plan} taskActive={active} />}
               <Composer key={task.id} mode="task" />
             </div>
           </div>
         </div>
-        {wide && <TaskSidePanel task={task} plan={plan} runs={runs} active={active} onOpenChanges={() => setShowChanges(true)} />}
+        {panel && <TaskSidePanel task={task} plan={plan} runs={runs} active={active} onOpenChanges={() => setShowChanges(true)} />}
       </div>
       {showChanges && (
         <Suspense fallback={null}>
           <ChangesPanel taskId={task.id} onClose={() => setShowChanges(false)} />
         </Suspense>
       )}
-      {ctx && <span className="hidden">{ctx.contextWindow}</span>}
     </div>
+    </RunNavigation>
   );
 }

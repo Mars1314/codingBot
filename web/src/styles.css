@@ -1,24 +1,24 @@
 @import 'tailwindcss';
 
-/* 深色主题，色值取自 ZCode 的 neutral 色板（见 docs/00-research-notes.md 第 6 节） */
+/* 工作区、侧栏与浮层从深到浅，品牌色同时用于当前选项和操作反馈。 */
 @theme {
-  --color-app: #171717;
-  --color-sidebar: #0a0a0a;
-  --color-card: #262626;
-  --color-card-2: #303030;
-  --color-fg: #e5e5e5;
-  --color-fg-subtle: rgb(229 229 229 / 0.6);
-  --color-fg-faint: rgb(229 229 229 / 0.38);
-  --color-line: rgb(250 250 250 / 0.1);
-  --color-line-strong: rgb(250 250 250 / 0.25);
-  --color-hover: rgb(255 255 255 / 0.1);
-  --color-surface: rgb(255 255 255 / 0.05);
-  --color-bubble: rgb(255 255 255 / 0.08);
-  --color-brand: #0ea5e9;
-  --color-ok: #22c55e;
-  --color-warn: #eab308;
-  --color-err: #ef4444;
-  --font-sans: system-ui, 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  --color-app: #10161e;
+  --color-sidebar: #0c1118;
+  --color-card: #19232e;
+  --color-card-2: #24313f;
+  --color-fg: #eef3f8;
+  --color-fg-subtle: #afbdcd;
+  --color-fg-faint: #8798aa;
+  --color-line: rgb(171 199 225 / 0.13);
+  --color-line-strong: rgb(171 199 225 / 0.28);
+  --color-hover: rgb(171 199 225 / 0.10);
+  --color-surface: rgb(171 199 225 / 0.055);
+  --color-bubble: #1f3541;
+  --color-brand: #54dfc3;
+  --color-ok: #80d799;
+  --color-warn: #f2bb65;
+  --color-err: #ff8186;
+  --font-sans: system-ui, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
   --font-mono: ui-monospace, Consolas, 'Cascadia Mono', 'Microsoft YaHei UI', monospace;
 }
 
@@ -27,15 +27,18 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  background: var(--color-app);
+  background-color: var(--color-app);
   color: var(--color-fg);
   font-family: var(--font-sans);
   font-size: 14px;
   color-scheme: dark;
+  --sidebar-width: 252px;
 }
 body {
   overflow: hidden;
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 *:focus {
   outline: none;
@@ -49,11 +52,11 @@ button:disabled {
 textarea,
 input,
 select {
-  font: inherit;
-  color: inherit;
+  caret-color: var(--color-brand);
+  accent-color: var(--color-brand);
 }
 select option {
-  background: #262626;
+  background: var(--color-card);
 }
 
 /* ---------- 桌面版：自定义标题栏，右上角留给系统的最小化/最大化/关闭按钮 ---------- */
@@ -62,13 +65,6 @@ select option {
 }
 .no-drag {
   -webkit-app-region: no-drag;
-}
-
-/* ---------- 顶部标签栏 ----------
-   左侧 240px 与侧边栏对齐，并且是拖拽区（原任务头部的留白挪到这里）。
-   右侧留出 150px 给系统的「最小化 / 最大化 / 关闭」按钮，不让标签被压住。 */
-.deadzone {
-  -webkit-app-region: drag;
 }
 
 /* 浏览器工具栏的小按钮：后退 / 前进 / 刷新 / 步骤 */
@@ -117,8 +113,8 @@ select option {
   to { transform: rotate(360deg); }
 }
 @keyframes pulse-ring {
-  0% { box-shadow: 0 0 0 0 rgb(14 165 233 / 0.5); }
-  100% { box-shadow: 0 0 0 7px rgb(14 165 233 / 0); }
+  0% { box-shadow: 0 0 0 0 rgb(84 223 195 / 0.4); }
+  100% { box-shadow: 0 0 0 7px rgb(84 223 195 / 0); }
 }
 @keyframes caret {
   0%, 100% { opacity: 1; }
@@ -211,7 +207,7 @@ select option {
 .md th, .md td { border: 1px solid var(--color-line-strong); padding: 0.35em 0.7em; text-align: left; }
 .md th { background: var(--color-surface); font-weight: 600; }
 .md input[type='checkbox'] { margin-right: 0.4em; }
-.codeblock { position: relative; margin: 0.7em 0; border: 1px solid var(--color-line); border-radius: 10px; background: #0f0f0f; overflow: hidden; }
+.codeblock { position: relative; margin: 0.7em 0; border: 1px solid var(--color-line); border-radius: 10px; background: var(--color-sidebar); overflow: hidden; }
 .codeblock .code-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; font-size: 11px; color: var(--color-fg-faint); border-bottom: 1px solid var(--color-line); background: rgb(255 255 255 / 0.03); }
 .codeblock pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; }
 .codeblock pre code { background: none; padding: 0; font-size: inherit; }
@@ -239,48 +235,22 @@ select option {
 .diff-meta { color: var(--color-fg-faint); }
 .md-pre { white-space: pre-wrap; word-break: break-word; }
 
-/* ── 精修层：统一质感（阴影 / 焦点 / 滚动条 / 动效）─────────────────────────
-   目的：不能只是「深色 + 能点」，要看起来是打磨过的产品。 */
-
-html,
-body {
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-/* 顶层加极淡光晕：纯 #171717 大面积铺开容易显脏显平 */
-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(900px 420px at 20% -12%, rgba(14, 165, 233, 0.075), transparent 62%),
-    radial-gradient(760px 400px at 92% 110%, rgba(99, 102, 241, 0.06), transparent 64%);
-}
-
 ::selection {
-  background: rgba(14, 165, 233, 0.32);
+  background: rgb(84 223 195 / 0.24);
 }
 
 :focus-visible {
-  outline: 2px solid rgba(14, 165, 233, 0.55);
+  outline: 2px solid var(--color-brand);
   outline-offset: 2px;
 }
 
-/*
- * 输入区例外：浏览器默认焦点环是一整块直角矩形，画在圆角卡片里会"戳出去"，
- * 看起来就像输入框的框超出了卡片，非常掉价。焦点提示统一交给 .composer-card 的
- * focus-within 边框 + 柔光，输入框自己不再画环（卡片内按钮仍保留正常焦点环）。
- */
-.composer-input:focus,
+/* 输入框所在容器已经显示焦点。 */
+#task-sidebar input[type=search]:focus-visible,
 .composer-input:focus-visible {
   outline: none;
 }
 
-/* 细滚动条：默认那条粗白条最掉价 */
+/* 自定义滚动条 */
 * {
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
@@ -304,24 +274,15 @@ body::before {
   background-clip: content-box;
 }
 
-/* 卡片立体感：一圈极淡内高光 + 柔和投影 */
-.elev {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.05),
-    0 1px 2px rgba(0, 0, 0, 0.35),
-    0 14px 36px -18px rgba(0, 0, 0, 0.72);
+.composer-card {
+  border-color: rgb(171 199 225 / 0.20);
+  box-shadow: 0 8px 24px -12px rgb(0 0 0 / 0.4);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
-/*
- * 输入卡片的焦点提示：用跟随圆角的描边 + 柔光，而不是浏览器那个直角矩形环。
- * 这里必须写在 .elev 之后的非 layer 规则里，否则优先级打不过 elev 的 box-shadow。
- */
 .composer-card:focus-within {
-  border-color: var(--color-line-strong);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.05),
-    0 0 0 1px rgba(14, 165, 233, 0.45),
-    0 10px 44px -14px rgba(14, 165, 233, 0.3);
+  border-color: rgb(84 223 195 / 0.65);
+  box-shadow: 0 0 0 3px rgb(84 223 195 / 0.055), 0 12px 36px -10px rgb(0 0 0 / 0.24);
 }
 
 @keyframes rise {
@@ -342,4 +303,39 @@ body::before {
   .anim-rise {
     animation: none;
   }
+}
+
+/* 工具栏按输入区域的实际宽度换行，在带右侧面板的任务页也能使用。 */
+.composer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 10px;
+}
+.composer-models,
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.composer-models {
+  min-width: 0;
+  flex: 1 1 min(240px, 100%);
+  justify-content: flex-end;
+}
+.composer-models > div {
+  min-width: 0;
+  max-width: min(210px, calc(50% - 2px));
+}
+.composer-models > div > button {
+  max-width: 100%;
+  min-height: 31px;
+}
+.composer-models > div > button > span:first-child {
+  flex-shrink: 0;
+}
+.composer-actions {
+  flex-wrap: wrap;
+  margin-left: auto;
 }

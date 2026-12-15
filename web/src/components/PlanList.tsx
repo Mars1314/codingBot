@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { Icon } from './Icon';
+import { useMediaQuery } from '../useMediaQuery';
 import type { PlanItem } from '../types';
 
 /**
@@ -28,8 +30,10 @@ export function PlanList({
   // 只有「步骤全绿 + 任务确实结束」才算全部完成；任务还在跑就是阶段完成
   const allDone = stepsDone && !taskActive;
   const stageDone = stepsDone && taskActive;
-  const current = items.find((i) => i.status === 'in_progress');
-  const [open, setOpen] = useState(!stepsDone);
+  const underway = items.filter((i) => i.status === 'in_progress');
+  const current = underway[0];
+  const phone = useMediaQuery('(max-width: 599px)');
+  const [open, setOpen] = useState(!stepsDone && !phone);
   const expanded = panel || open;
   const pct = items.length ? Math.round((done / items.length) * 100) : 0;
 
@@ -49,7 +53,7 @@ export function PlanList({
       {!panel && (
         <>
           <span className="min-w-0 flex-1 truncate text-[11px] text-fg-faint">
-            {!open && (current ? `进行中：${current.text}` : allDone ? '全部完成' : stageDone ? '阶段完成，班头继续推进' : '')}
+            {!open && (underway.length > 1 ? `${underway.length} 项并行中` : current ? `进行中：${current.text}` : allDone ? '全部完成' : stageDone ? '阶段完成，班头继续推进' : '')}
           </span>
           <span className="shrink-0 text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
         </>
@@ -74,19 +78,19 @@ export function PlanList({
       )}
 
       {expanded && (
-        <div className={panel ? undefined : 'px-3 pb-2'}>
-          <ol className="space-y-0.5">
+        <div className={panel ? undefined : 'max-h-[20vh] overflow-y-auto px-3 pb-2'}>
+          <ol className="space-y-1.5">
             {items.map((it, i) => {
               const running = it.status === 'in_progress';
               const finished = it.status === 'done';
               return (
                 <li key={i} className={`flex items-start gap-2 leading-5 ${panel ? 'text-[12.5px]' : 'text-[12px]'}`}>
                   <span className={`mt-[3px] shrink-0 ${finished ? 'text-ok' : running ? 'text-brand' : 'text-fg-faint'}`}>
-                    {finished ? '✓' : running ? <span className="inline-block animate-spin">◐</span> : '○'}
+                    {finished ? <Icon name="check" size={13} /> : <span className={`block size-3.5 rounded-full border-[1.5px] ${running ? 'animate-spin border-current border-r-transparent' : 'border-line-strong'}`} />}
                   </span>
                   <span
                     className={`min-w-0 flex-1 ${
-                      finished ? 'text-fg-faint line-through' : running ? 'font-medium text-fg' : 'text-fg-subtle'
+                      finished ? 'text-fg-faint' : running ? 'font-medium text-fg' : 'text-fg-subtle'
                     }`}
                   >
                     {it.text}
@@ -98,7 +102,7 @@ export function PlanList({
           </ol>
           {!current && !allDone && (
             <div className="mt-1 text-[11px] text-fg-faint">
-              {stageDone ? '这一段已完成，班头正在推进下一阶段' : '等待班头安排下一步'}
+              {stageDone ? '这一段已完成，班头正在推进下一阶段' : taskActive ? '等待班头安排下一步' : `仍有 ${items.length - done} 项待办`}
             </div>
           )}
         </div>
