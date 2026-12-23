@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { uncommittedFiles } from '../api';
+import { useCoversBrowser } from '../browserScene';
 import { useApp } from '../store';
 import { isDesktop } from '../platform';
 import type { ModelRef, PermissionMode, TaskMode } from '../types';
@@ -27,6 +28,7 @@ const MODE_HINT: Record<PermissionMode, string> = {
 
 /** 切到完全访问前的二次确认。 */
 function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
+  useCoversBrowser();
   const [checked, setChecked] = useState(false);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
@@ -73,6 +75,7 @@ export function UncommittedDialog({
   onIsolated: () => void;
   onCancel: () => void;
 }) {
+  useCoversBrowser();
   const shown = files.slice(0, 8);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>

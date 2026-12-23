@@ -5,8 +5,8 @@ import { createBrowserTool } from '../src/engine/browserTool.js';
 import type { AttachmentMeta, UiEvent } from '../src/types.js';
 
 /**
- * 内置浏览器工具：桥接（桌面版 Electron）用桩服务代替，验证「打开→截图→落附件→发事件」这条链路，
- * 以及桥接不可用时的诚实报错。
+ * 内置浏览器工具：桥接（桌面版 Electron）用桩服务代替，验证「操作→页面摘要→截图落附件→图片交给模型」这条链路，
+ * 请求里带上了谁在操作（班头 / 哪个工人），以及桥接不可用时的诚实报错。
  */
 
 const PNG_1x1 =
@@ -15,27 +15,48 @@ const PNG_1x1 =
 const servers: http.Server[] = [];
 
 async function stubBridge(opts: { token?: string; status?: number; body?: unknown } = {}) {
+  const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
   const server = http.createServer((req, res) => {
     const send = (code: number, obj: unknown) => {
       const text = JSON.stringify(obj);
       res.writeHead(code, { 'content-type': 'application/json' });
       res.end(text);
     };
-    if (req.headers['x-bridge-token'] !== (opts.token ?? 'tk')) return send(403, { error: '令牌不对' });
-    if (req.url !== '/shot') return send(404, { error: '没有这个接口' });
-    send(opts.status ?? 200, opts.body ?? { ok: true, url: 'http://127.0.0.1:9/', title: '页面标题', text: '正文第一段', png: PNG_1x1 });
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      if (req.headers['x-bridge-token'] !== (opts.token ?? 'tk')) return send(403, { error: '令牌不对' });
+      if (req.url !== '/act') return send(404, { error: '没有这个接口' });
+      seen.push({ url: String(req.url), body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown> });
+      send(
+        opts.status ?? 200,
+        opts.body ?? {
+          ok: true,
+          action: 'open',
+          url: 'http://127.0.0.1:9/',
+          title: '页面标题',
+          message: '打开了 127.0.0.1:9',
+          tabOwner: '工人·改登录页',
+          page: '页面：页面标题\n可操作元素（用 ref 编号点击 / 输入）：\n[1] button "登录"\n正文摘录：\n正文第一段',
+          image: PNG_1x1,
+          imageMime: 'image/png',
+          imageWidth: 1,
+          imageHeight: 1,
+        },
+      );
+    });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   servers.push(server);
   const port = (server.address() as AddressInfo).port;
-  return { baseUrl: `http://127.0.0.1:${port}`, token: opts.token ?? 'tk' };
+  return { baseUrl: `http://127.0.0.1:${port}`, token: opts.token ?? 'tk', seen };
 }
 
 afterEach(async () => {
   for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()));
 });
 
-type ExecResult = { isError?: boolean; content: Array<{ text: string }> };
+type ExecResult = { isError?: boolean; content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> };
 
 /** pi 的 execute 有 5 个参数，测试只关心前两个，这里统一包一层避免签名噪音 */
 function run(tool: unknown, params: Record<string, unknown>): Promise<ExecResult> {
@@ -57,6 +78,7 @@ function ctx(bridge: () => { baseUrl: string; token: string } | null) {
       },
       onEvent: (e) => events.push(e),
       scope: () => ({ scope: 'worker' as const, runId: 'r1' }),
+      actorLabel: () => '工人·改登录页',
       bridge,
       timeoutMs: 5000,
     }),
@@ -64,24 +86,45 @@ function ctx(bridge: () => { baseUrl: string; token: string } | null) {
 }
 
 describe('内置浏览器工具 browser', () => {
-  it('成功：截图存成附件、发出 browser_shot 事件，并把标题/正文回给模型', async () => {
+  it('打开网页：页面摘要回给模型，截图存成附件、发出 browser_shot 事件，并作为图片交给模型', async () => {
     const bridge = await stubBridge();
     const c = ctx(() => bridge);
     const r = await run(c.tool, { url: 'http://127.0.0.1:9/' });
 
     expect(r.isError).toBeFalsy();
-    expect(r.content[0].text).toContain('页面标题');
-    expect(r.content[0].text).toContain('正文第一段');
+    const text = r.content[0].text ?? '';
+    expect(text).toContain('页面标题');
+    expect(text).toContain('[1] button "登录"');
+    expect(text).toContain('工人·改登录页的标签页');
+    // 截图真的交给了模型（能看图的模型能看到；不能看图的由 pi 换成占位文字）
+    const image = r.content.find((p) => p.type === 'image');
+    expect(image).toMatchObject({ data: PNG_1x1, mimeType: 'image/png' });
 
     expect(c.saved.length).toBe(1);
     expect(c.saved[0].name).toMatch(/^browser-.*\.png$/);
-    expect(c.saved[0].bytes).toBeGreaterThan(0);
 
     const ev = c.events.find((e) => e.t === 'browser_shot');
-    expect(ev).toBeTruthy();
     expect(ev && 'title' in ev ? ev.title : '').toBe('页面标题');
     expect(ev && 'attachment' in ev ? ev.attachment.id : '').toBe('a_shot0001');
     expect(ev && 'runId' in ev ? ev.runId : '').toBe('r1');
+    expect(ev && 'text' in ev ? ev.text : '').toBe('正文第一段');
+
+    // 请求里带上了动作和操作者：桌面版据此给这个工人单独一个标签页
+    expect(bridge.seen[0].body).toMatchObject({ taskId: 't_browser001', action: 'open', url: 'http://127.0.0.1:9/', scope: 'worker', runId: 'r1', actorLabel: '工人·改登录页' });
+  }, 20000);
+
+  it('点击：按编号操作，原样转给桥；没有截图时只回文字，不发截图事件', async () => {
+    const bridge = await stubBridge({
+      body: { ok: true, action: 'click', url: 'http://127.0.0.1:9/', title: '页面标题', message: '点击了 [1] button 「登录」', page: '页面：页面标题' },
+    });
+    const c = ctx(() => bridge);
+    const r = await run(c.tool, { action: 'click', ref: 1 });
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toHaveLength(1);
+    expect(r.content[0].text).toContain('点击了 [1] button 「登录」');
+    expect(bridge.seen[0].body).toMatchObject({ action: 'click', ref: 1 });
+    expect(c.saved).toHaveLength(0);
+    expect(c.events.filter((e) => e.t === 'browser_shot')).toHaveLength(0);
   }, 20000);
 
   it('没有桥接（只跑 server 时）：明确报错，不假装成功', async () => {
@@ -93,18 +136,22 @@ describe('内置浏览器工具 browser', () => {
     expect(c.events.length).toBe(0);
   }, 20000);
 
-  it('网址不是 http(s)：直接拒绝', async () => {
+  it('网址不是 http(s)、动作不认识：直接拒绝', async () => {
     const c = ctx(() => ({ baseUrl: 'http://127.0.0.1:1', token: 'tk' }));
     const r = await run(c.tool, { url: 'file:///C:/Windows' });
     expect(r.isError).toBe(true);
     expect(r.content[0].text).toContain('http:// 或 https://');
+    const bad = await run(c.tool, { action: 'teleport' });
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0].text).toContain('action 只能是');
   }, 20000);
 
-  it('桥接返回错误码：把原因透传出来', async () => {
-    const bridge = await stubBridge({ status: 500, body: { error: '窗口被关了' } });
+  it('桥接返回错误码：把原因透传出来，模型知道下一步怎么办', async () => {
+    const bridge = await stubBridge({ status: 422, body: { error: '[5] 已经失效（页面变了或换了页面）。先用 action=snapshot 重新读一遍页面' } });
     const c = ctx(() => bridge);
-    const r = await run(c.tool, { url: 'http://127.0.0.1:9/' });
+    const r = await run(c.tool, { action: 'click', ref: 5 });
     expect(r.isError).toBe(true);
-    expect(r.content[0].text).toContain('窗口被关了');
+    expect(r.content[0].text).toContain('点击没成功');
+    expect(r.content[0].text).toContain('action=snapshot');
   }, 20000);
 });

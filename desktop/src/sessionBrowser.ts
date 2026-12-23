@@ -1,18 +1,24 @@
-// 会话浏览器：每个会话一个 WebContentsView，直接嵌在主窗口里，不再另开窗口。
+// 会话浏览器：每个会话（任务）一组标签页，嵌在主窗口任务页右侧的浏览器面板里。
 //
 // 几点设计决定：
-//   * 每个会话（任务）一个独立分区 `persist:codingbot-browser-<taskId>`：Cookie、localStorage、登录态互不共享，
-//     同一会话第二次打开还在原来的登录状态。分区名持久化，重启应用后仍然分开。
-//   * 「打开浏览器」= 切到主窗口的「浏览器」标签页，并把主界面已有的地址栏/步骤条一起亮出来；
-//     用户不会看到任何额外的系统窗口，关掉标签页视图就释放。
-//   * 同屏只亮一个：切到「对话」或别的标签时把视图摘下来（不销毁），回到「浏览器」再挂回去，状态各管各的。
-//   * 只会打开 http/https：file:、javascript: 等一律拒绝，避免把本地文件带进浏览器。
-//     打开新标签/新窗口的请求一律拒绝，避免模型借着页面跳出去开一堆视图。
-//   * 事件流保存每一步（正在打开/已加载/打不开/关闭/用户操作），界面据此实时显示「它在干什么」。
+//   * 每个会话一个独立分区 `persist:codingbot-browser-<taskId>`：Cookie、localStorage、登录态和别的会话互不共享，
+//     同一会话的标签页之间共享（和 Chrome 一样）。分区名持久化，重启应用后仍然分开。
+//   * 标签页按「谁在用」分：班头一个、每个工人一个、用户自己的若干个。并行的工人各点各的页面，不会互相把页面切走。
+//   * 视图一直挂在主窗口上，不显示时只设成不可见：实测摘下来（removeChildView）之后截图和点击都会失效。
+//     从没显示过的视图尺寸是 0，不显示期间用视口模拟给它一个尺寸（默认 1280×900，显示过就沿用最后的面板尺寸），
+//     页面照常排版、能读能点。但不显示的视图拍不到画面，这时截图改在同分区的隐藏窗口里按当前地址重新打开再拍。
+//   * 面板跟着模型走：模型操作哪个标签页，面板就显示哪个，用户看得到每一步，截图也能直接拍到。
+//   * 模型打开网页不再把界面拽走：只通知界面「这个会话打开了网页」，由界面决定要不要展开浏览器面板。
+//   * 只会打开 http/https：file:、javascript: 等一律拒绝。页面要开新窗口时在当前标签页打开，不另起窗口。
+//   * 网页申请摄像头、麦克风、定位、通知等权限一律拒绝：模型会在这些页面上点击，不能让它顺手把权限点开。
 import { BrowserWindow, WebContentsView } from 'electron';
-import type { Rectangle } from 'electron';
+import type { Rectangle, Session } from 'electron';
+import { formatSnapshot, ownerKey } from './pageTools.js';
+import type { BrowserAction, Target } from './pageTools.js';
+import { BrowserActionError, TabDriver, encode } from './tabDriver.js';
+import type { Shot } from './tabDriver.js';
 
-export type SessionBrowserEventKind = 'open' | 'loaded' | 'error' | 'navigate' | 'closed';
+export type SessionBrowserEventKind = 'open' | 'loaded' | 'error' | 'navigate' | 'closed' | 'tab' | Exclude<BrowserAction, 'open'>;
 
 export interface SessionBrowserEvent {
   seq: number;
@@ -22,40 +28,65 @@ export interface SessionBrowserEvent {
   taskId: string;
   url: string;
   title?: string;
-  /** 给人看的一句话，例如「正在打开 http://127.0.0.1:5173/」「页面加载完成」 */
+  /** 给人看的一句话，例如「点击了 [3] button 「登录」」 */
   detail: string;
   scope?: 'supervisor' | 'worker';
   runId?: string;
   sender?: 'agent' | 'user';
+  /** 谁做的：班头 / 工人·标题 / 你 */
+  actor?: string;
+  tabId?: string;
+  ok?: boolean;
 }
 
-export interface SessionBrowserSnapshot {
-  taskId: string;
-  url: string;
-  title: string;
-  loading: boolean;
-  /** png 的 base64，直接给 <img src> 用 */
-  png: string;
-  at: number;
-}
+export type { Actor } from './pageTools.js';
+import type { Actor } from './pageTools.js';
+export { ownerKey };
 
-export interface OpenOptions {
+export interface ActRequest {
   taskId: string;
-  url: string;
+  action: BrowserAction;
+  actor: Actor;
+  url?: string;
+  target?: Target | null;
+  text?: string;
+  value?: string;
+  key?: string;
+  direction?: string;
+  amount?: number;
+  x?: number;
+  y?: number;
+  double?: boolean;
+  force?: boolean;
+  clear?: boolean;
+  submit?: boolean;
+  ms?: number;
+  timeoutMs?: number;
+  waitText?: string;
+  waitSelector?: string;
   width?: number;
   height?: number;
-  /** 打开后等多久再提交给模型（毫秒） */
   waitMs?: number;
-  scope?: 'supervisor' | 'worker';
-  runId?: string;
-  sender?: 'agent' | 'user';
+  /** 要不要附截图；open / screenshot 默认要，其它动作默认不要 */
+  screenshot?: boolean;
 }
 
-export interface OpenOutcome {
+export interface ActOutcome {
+  ok: true;
+  action: BrowserAction;
+  tabId: string;
+  tabOwner: string;
   url: string;
   title: string;
-  text: string;
-  png: Buffer;
+  /** 这一步做了什么 */
+  message: string;
+  /** 给模型看的页面摘要（元素编号、滚动位置、正文摘录） */
+  page: string;
+  viewport: { width: number; height: number };
+  shot?: Shot;
+  /** 截图不是当场拍的（例如后台重新打开后截的），要告诉模型 */
+  shotNote?: string;
+  shotError?: string;
   actions: SessionBrowserEvent[];
 }
 
@@ -69,42 +100,97 @@ export interface AuditOutcomeInSession {
   consoleErrors: number;
 }
 
-/** 主界面报告给主进程：当前在哪个任务、什么标签、浏览器内容区多大 */
-export interface BrowserSessionState {
+/** 主界面报告：当前任务、浏览器面板是否显示、面板内容区（窗口内坐标） */
+export interface BrowserScene {
   taskId: string | null;
-  tab: string;
-  bounds: Rectangle;
+  visible: boolean;
+  bounds: Rectangle | null;
 }
 
-interface Entry {
+export interface BrowserTabInfo {
+  id: string;
+  title: string;
+  url: string;
+  loading: boolean;
+  owner: 'user' | 'supervisor' | 'worker';
+  ownerLabel: string;
+  busy: boolean;
+}
+
+export interface BrowserActivity {
+  tabId: string;
+  actor: string;
+  action: BrowserAction;
+  detail: string;
+  startedAt: number;
+}
+
+/** 推给界面的一个会话的浏览器状态 */
+export interface BrowserTaskState {
+  taskId: string;
+  /** 有没有标签页 */
+  open: boolean;
+  /** 现在是否显示在面板里 */
+  shown: boolean;
+  tabs: BrowserTabInfo[];
+  activeTabId: string | null;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  /** 当前标签页主框架加载失败 */
+  error: { code: number; description: string; url: string } | null;
+  /** 当前标签页上模型正在做的事 */
+  agent: BrowserActivity | null;
+}
+
+interface Tab {
+  id: string;
+  taskId: string;
+  /** user / supervisor / worker:<runId> */
+  owner: string;
+  ownerLabel: string;
   view: WebContentsView;
+  driver: TabDriver;
   address: string;
   title: string;
   loading: boolean;
+  error: BrowserTaskState['error'];
   destroyed: boolean;
-  consoleErrors: number;
+  lastUsed: number;
+  attached: boolean;
+  shown: boolean;
+  /** 不显示时的视口尺寸 */
+  size: { width: number; height: number };
+}
+
+interface TaskBrowser {
+  taskId: string;
+  tabs: Map<string, Tab>;
+  activeTabId: string | null;
+  activity: Map<string, BrowserActivity>;
+  /** 用过自己标签页的操作者：它的标签页被关掉后，不再借用用户的标签页 */
+  ownersSeen: Set<string>;
 }
 
 export type SessionBrowserHooks = {
   onEvent: (e: SessionBrowserEvent) => void;
-  /** 会话浏览器状态变了（加载中/标题/地址/前进后退可用性），通知界面刷新工具栏 */
-  onState?: (s: {
-    taskId: string;
-    active: boolean;
-    url: string;
-    title: string;
-    loading: boolean;
-    canGoBack: boolean;
-    canGoForward: boolean;
-  }) => void;
-  /** 想切到某个任务（用户让模型打开网页时会自动切过去） */
-  focusTask?: (taskId: string) => void;
+  /** 会话浏览器状态变了，通知界面刷新 */
+  onState?: (s: BrowserTaskState) => void;
+  /** 模型在某个会话里打开了网页：界面据此展开浏览器面板，但不切换会话 */
+  agentOpened?: (taskId: string) => void;
 };
 
 const MAX_ACTIONS = 60;
 const MAX_WAIT_MS = 15_000;
+const LOAD_TIMEOUT_MS = 30_000;
 const MIN_W = 240;
 const MIN_H = 160;
+const MAX_TABS_PER_TASK = 6;
+const MAX_LIVE_TABS = 12;
+const DEFAULT_SIZE = { width: 1280, height: 900 };
+const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write']);
 
 function clamp(v: unknown, def: number, min: number, max: number): number {
   const n = typeof v === 'number' ? v : Number(v);
@@ -112,7 +198,7 @@ function clamp(v: unknown, def: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
-function formatAddress(url: string): string {
+export function formatAddress(url: string): string {
   try {
     const u = new URL(url);
     const p = u.pathname === '/' ? '' : u.pathname;
@@ -148,8 +234,22 @@ export function normalizeHttpUrl(raw: unknown): string {
 export function normalizeAddressInput(raw: unknown): string {
   const text = String(raw ?? '').trim();
   if (!text) throw Object.assign(new Error('地址不能为空'), { status: 400 });
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text)) return normalizeHttpUrl(text);
-  return normalizeHttpUrl(`https://${text}`);
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text) && !/^(localhost|[\d.]+):\d/i.test(text)) return normalizeHttpUrl(text);
+  // 本机地址默认走 http，其它补 https
+  const local = /^(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(text);
+  return normalizeHttpUrl(`${local ? 'http' : 'https'}://${text}`);
+}
+
+
+function ownerKind(owner: string): BrowserTabInfo['owner'] {
+  if (owner === 'user') return 'user';
+  return owner.startsWith('worker:') ? 'worker' : 'supervisor';
+}
+
+function actorLabel(actor: Actor): string {
+  const label = String(actor.label ?? '').trim();
+  if (label) return label.slice(0, 40);
+  return actor.scope === 'worker' ? '工人' : '班头';
 }
 
 /** 把内容区夹进主窗口；界面上报的坐标可能因为窗口缩小而越界 */
@@ -164,166 +264,182 @@ function fitBounds(b: unknown): Rectangle | null {
   return { x, y, width, height };
 }
 
+const ACTION_VERB: Record<BrowserAction, string> = {
+  open: '打开网页',
+  snapshot: '读页面',
+  click: '点击',
+  type: '输入',
+  select: '选择',
+  press: '按键',
+  scroll: '滚动',
+  wait: '等待',
+  screenshot: '截图',
+  back: '后退',
+  forward: '前进',
+  reload: '刷新',
+};
+
 export class SessionBrowserManager {
-  private readonly entries = new Map<string, Entry>();
+  private readonly tasks = new Map<string, TaskBrowser>();
   private readonly actions = new Map<string, SessionBrowserEvent[]>();
+  private readonly hardened = new WeakSet<Session>();
   private seq = 0;
-  /** 当前任务 / 当前标签 / 浏览器内容区：由界面每次报告 */
-  private taskId: string | null = null;
-  private tab = 'chat';
-  private bounds: Rectangle | null = null;
+  private tabSeq = 0;
+  private scene: BrowserScene = { taskId: null, visible: false, bounds: null };
   /** 主界面窗口（浏览器视图挂在它身上）；由主进程在启动时注入 */
   private mainWindowGetter: () => BrowserWindow | null = () => null;
   private wired = new WeakSet<BrowserWindow>();
 
   constructor(private readonly hooks: SessionBrowserHooks) {}
 
-  /** 主界面窗口的取值函数：浏览器视图要挂到它上面，状态也要推给它 */
   bindMainWindow(getter: () => BrowserWindow | null): void {
     this.mainWindowGetter = getter;
   }
 
-  /** 某个会话最近的操作记录（给界面初始化用，避免刷新页面后看不到历史） */
+  /** 某个会话最近的操作记录 */
   getActions(taskId: string): SessionBrowserEvent[] {
     return [...(this.actions.get(taskId) ?? [])];
   }
 
   has(taskId: string): boolean {
-    const e = this.entries.get(taskId);
-    return !!e && !e.destroyed && !e.view.webContents.isDestroyed();
+    const tb = this.tasks.get(taskId);
+    return !!tb && [...tb.tabs.values()].some((t) => !t.destroyed);
   }
 
-  /** 当前挂着的任务（没有挂任何浏览器视图就是 null） */
+  /** 当前显示在面板里的会话 */
   getActive(): string | null {
-    const e = this.findMounted();
-    return e ? e.taskId : null;
+    for (const tb of this.tasks.values()) for (const t of tb.tabs.values()) if (t.shown) return tb.taskId;
+    return null;
   }
+
+  // ---------------------------------------------------------------- 界面布局
 
   /**
-   * 界面报告自己的布局：当前任务、当前标签、浏览器内容区（窗口内坐标）。
-   * 只有「当前任务 + 浏览器标签 + 有内容区」三者同时成立时才挂视图，否则摘下来。
+   * 界面报告自己的布局：当前任务、面板是否显示、面板内容区。
+   * 只有「当前任务 + 面板显示 + 有内容区 + 主窗口可见」同时成立时才显示当前标签页，否则都设成不可见。
    */
-  setScene(scene: Partial<BrowserSessionState>): void {
-    if ('taskId' in scene) this.taskId = typeof scene.taskId === 'string' && scene.taskId && scene.taskId !== 'new' ? scene.taskId : null;
-    if (typeof scene.tab === 'string') this.tab = scene.tab;
-    if ('bounds' in scene) this.bounds = fitBounds(scene.bounds);
+  setScene(scene: Partial<BrowserScene>): void {
+    if ('taskId' in scene) this.scene.taskId = typeof scene.taskId === 'string' && scene.taskId && scene.taskId !== 'new' ? scene.taskId : null;
+    if (typeof scene.visible === 'boolean') this.scene.visible = scene.visible;
+    if ('bounds' in scene) this.scene.bounds = fitBounds(scene.bounds);
     this.applyScene();
   }
 
-  getScene(): BrowserSessionState {
-    return { taskId: this.taskId, tab: this.tab, bounds: this.bounds ?? { x: 0, y: 0, width: 0, height: 0 } };
+  getScene(): BrowserScene {
+    return { ...this.scene };
   }
 
-  /** 只给验收/排查用：视图是否挂进主窗口、渲染是否活跃 */
-  debugState(): unknown {
-    const main = this.mainWindowGetter();
-    if (!main || main.isDestroyed()) return { main: false };
-    const children = main.contentView.children as unknown as WebContentsView[];
-    return {
-      main: true,
-      mainBounds: main.getContentBounds(),
-      children: children.length,
-      views: [...this.entries].map(([taskId, e]) => {
-        let bg = '';
-        try {
-          bg = e.view.webContents.isDestroyed() ? 'destroyed' : 'alive';
-        } catch {
-          bg = 'error';
-        }
-        return {
-          taskId,
-          destroyed: e.destroyed,
-          mounted: children.includes(e.view),
-          visible: (() => {
-            try {
-              return e.view.getVisible();
-            } catch {
-              return null;
-            }
-          })(),
-          bounds: (() => {
-            try {
-              return e.view.getBounds();
-            } catch {
-              return null;
-            }
-          })(),
-          wc: bg,
-        };
-      }),
-    };
-  }
-
-  /** 重新贴一下视图位置（窗口缩放时界面会重报 bounds，这里也能单独调） */
   refresh(): void {
     this.applyScene();
   }
 
-  /** 地址栏「打开」：在指定会话里导航到用户输入的地址 */
-  async navigateInput(taskId: string, raw: string): Promise<OpenOutcome> {
-    const url = normalizeAddressInput(raw);
-    return this.open({ taskId, url, sender: 'user', waitMs: 0 });
+  /** 只给验收/排查用 */
+  debugState(): unknown {
+    const main = this.mainWindowGetter();
+    return {
+      main: !!main && !main.isDestroyed(),
+      scene: this.scene,
+      tasks: [...this.tasks.values()].map((tb) => ({
+        taskId: tb.taskId,
+        activeTabId: tb.activeTabId,
+        tabs: [...tb.tabs.values()].map((t) => {
+          let bounds: Rectangle | null = null;
+          let visible: boolean | null = null;
+          try {
+            bounds = t.view.getBounds();
+            visible = t.view.getVisible();
+          } catch {
+            /* 视图已销毁 */
+          }
+          return { id: t.id, owner: t.owner, url: t.address, shown: t.shown, attached: t.attached, visible, bounds, size: t.size };
+        }),
+      })),
+    };
   }
 
-  /** 工具栏按钮：后退 / 前进 / 刷新 / 停止 */
+  // ---------------------------------------------------------------- 用户操作（地址栏 / 工具栏 / 标签栏）
+
+  /** 地址栏回车：在用户自己的标签页里打开，不等加载完（进度和出错由状态推送告诉界面） */
+  navigateInput(taskId: string, raw: string): { ok: true; url: string; tabId: string } {
+    const url = normalizeAddressInput(raw);
+    const tb = this.taskBrowser(taskId);
+    const active = tb.activeTabId ? tb.tabs.get(tb.activeTabId) : undefined;
+    // 当前标签页属于模型时另用用户自己的标签页，不打断它正在做的事
+    const tab = active && active.owner === 'user' ? active : this.latestTab(tb, (t) => t.owner === 'user') ?? this.createTab(tb, 'user', '你');
+    tb.activeTabId = tab.id;
+    tab.lastUsed = Date.now();
+    this.applyScene();
+    void this.load(tab, url).catch(() => undefined);
+    this.record(taskId, { kind: 'open', taskId, url, detail: `打开 ${formatAddress(url)}`, sender: 'user', actor: '你', tabId: tab.id, ok: true });
+    this.sendState(taskId);
+    return { ok: true, url, tabId: tab.id };
+  }
+
+  /** 工具栏：后退 / 前进 / 刷新 / 停止（作用于当前标签页） */
   control(taskId: string, action: 'back' | 'forward' | 'reload' | 'stop'): { ok: boolean; error?: string } {
-    const e = this.entries.get(taskId);
-    if (!e || e.destroyed || e.view.webContents.isDestroyed()) return { ok: false, error: '这个会话还没有打开过浏览器' };
-    const wc = e.view.webContents;
+    const tab = this.activeTab(taskId);
+    if (!tab) return { ok: false, error: '这个会话还没有打开过网页' };
+    const wc = tab.view.webContents;
     if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     else if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
-    else if (action === 'reload') wc.reload();
-    else if (action === 'stop') wc.stop();
+    else if (action === 'reload') {
+      tab.error = null;
+      if (wc.getURL()) wc.reload();
+      else if (tab.address) void this.load(tab, tab.address).catch(() => undefined);
+    } else if (action === 'stop') wc.stop();
     this.sendState(taskId);
     return { ok: true };
   }
 
-  /** 轻量状态（不截屏，给工具栏与顶部标签指示灯用） */
-  getState(taskId: string): {
-    ok: boolean;
-    open: boolean;
-    url: string;
-    title: string;
-    loading: boolean;
-    canGoBack: boolean;
-    canGoForward: boolean;
-    error?: string;
-  } {
-    const e = this.entries.get(taskId);
-    if (!e || e.destroyed || e.view.webContents.isDestroyed()) {
-      return { ok: false, open: false, url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: '这个会话还没有打开过浏览器' };
+  /** 标签栏：切换 / 关闭 / 新建 */
+  tabOp(taskId: string, op: 'select' | 'close' | 'new', tabId?: string): { ok: boolean; tabId?: string; error?: string } {
+    const tb = this.taskBrowser(taskId);
+    if (op === 'new') {
+      const tab = this.createTab(tb, 'user', '你');
+      tb.activeTabId = tab.id;
+      this.applyScene();
+      this.sendState(taskId);
+      return { ok: true, tabId: tab.id };
     }
-    const wc = e.view.webContents;
-    let canGoBack = false;
-    let canGoForward = false;
-    try {
-      canGoBack = wc.navigationHistory.canGoBack();
-      canGoForward = wc.navigationHistory.canGoForward();
-    } catch {
-      /* 忽略 */
+    const tab = tabId ? tb.tabs.get(tabId) : undefined;
+    if (!tab) return { ok: false, error: '没有这个标签页' };
+    if (op === 'select') {
+      tb.activeTabId = tab.id;
+      tab.lastUsed = Date.now();
+      this.applyScene();
+      this.sendState(taskId);
+      return { ok: true, tabId: tab.id };
     }
-    return {
-      ok: true,
-      open: true,
-      url: wc.getURL() || e.address,
-      title: e.title,
-      loading: e.loading,
-      canGoBack,
-      canGoForward,
-    };
+    this.destroyTab(tb, tab, `关闭了${tab.owner === 'user' ? '' : ` ${tab.ownerLabel} 的`}标签页`, 'user');
+    this.applyScene();
+    this.sendState(taskId);
+    return { ok: true };
   }
 
-  /** 截图（面板/工具栏用）。内嵌视图直接 capturePage，不需要临时显示窗口。 */
-  async capture(taskId: string): Promise<{ png: string; url: string; title: string; loading: boolean; at: number } | null> {
-    const e = this.entries.get(taskId);
-    if (!e || e.destroyed || e.view.webContents.isDestroyed()) return null;
+  getState(taskId: string): BrowserTaskState & { ok: boolean } {
+    return { ok: true, ...this.buildState(taskId) };
+  }
+
+  /** 当前标签页的画面（界面在弹窗盖住面板时用它垫底，看起来不闪） */
+  async capture(
+    taskId: string,
+    opts: { format?: 'png' | 'jpeg' } = {},
+  ): Promise<{ png: string; mime: string; url: string; title: string; loading: boolean; at: number } | null> {
+    const tab = this.activeTab(taskId);
+    if (!tab) return null;
     try {
-      const img = await e.view.webContents.capturePage();
+      const img = await Promise.race([
+        tab.view.webContents.capturePage(),
+        new Promise<null>((r) => setTimeout(() => r(null), 1500)),
+      ]);
+      if (!img || img.isEmpty()) return null;
+      const jpeg = opts.format === 'jpeg';
       return {
-        png: img.toPNG().toString('base64'),
-        url: e.view.webContents.getURL() || e.address,
-        title: e.title,
-        loading: e.loading,
+        png: (jpeg ? img.toJPEG(82) : img.toPNG()).toString('base64'),
+        mime: jpeg ? 'image/jpeg' : 'image/png',
+        url: tab.view.webContents.getURL() || tab.address,
+        title: tab.title,
+        loading: tab.loading,
         at: Date.now(),
       };
     } catch {
@@ -331,141 +447,234 @@ export class SessionBrowserManager {
     }
   }
 
-  /** 关闭某个会话的浏览器（删除任务或用户点关闭时调用） */
+  /** 关掉某个会话的整个浏览器（删除任务时调用） */
   close(taskId: string): void {
+    const tb = this.tasks.get(taskId);
     this.actions.delete(taskId);
-    const e = this.entries.get(taskId);
-    if (!e) return;
-    this.destroyEntry(taskId, e, '已关闭这个会话的浏览器');
+    if (!tb) return;
+    for (const tab of [...tb.tabs.values()]) this.destroyTab(tb, tab, '已关闭这个会话的浏览器', 'agent', false);
+    this.tasks.delete(taskId);
   }
 
   closeAll(): void {
-    const main = this.mainWindowGetter();
-    for (const [id, e] of [...this.entries]) {
-      e.destroyed = true;
-      if (main && !main.isDestroyed()) {
-        try {
-          main.contentView.removeChildView(e.view);
-        } catch {
-          /* 已经摘下来了 */
-        }
+    for (const id of [...this.tasks.keys()]) {
+      const tb = this.tasks.get(id)!;
+      for (const tab of [...tb.tabs.values()]) {
+        tab.destroyed = true;
+        this.detach(tab);
+        if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
       }
-      if (!e.view.webContents.isDestroyed()) e.view.webContents.close();
-      this.entries.delete(id);
+      tb.tabs.clear();
     }
+    this.tasks.clear();
   }
 
+  // ---------------------------------------------------------------- 模型操作
+
   /**
-   * 打开网址：切到浏览器标签、在内容区里加载。
-   * 返回：最终地址、标题、正文、截图、以及这次产生的操作记录（模型要把步骤告诉用户）。
+   * 模型的一步浏览器操作。open 在操作者自己的标签页里打开（没有就新建）；
+   * 其它动作作用于操作者自己的标签页，还没有的话作用于当前显示的标签页（用户先打开了页面，让模型看看）。
+   * 做完读一遍页面，按需截图，返回给模型。
    */
-  async open(opts: OpenOptions): Promise<OpenOutcome> {
-    const { taskId } = opts;
-    const url = normalizeHttpUrl(opts.url);
-    const waitMs = clamp(opts.waitMs, 0, 0, MAX_WAIT_MS);
-    const scope = opts.scope ?? 'supervisor';
-    const sender = opts.sender ?? 'agent';
-    const e = this.getOrCreate(taskId);
-    const actions: SessionBrowserEvent[] = [];
-    const emit = (kind: SessionBrowserEventKind, detail: string, extra: Partial<SessionBrowserEvent> = {}) => {
-      const ev: SessionBrowserEvent = {
-        seq: ++this.seq,
-        ts: Date.now(),
-        kind,
-        taskId,
-        url: extra.url ?? e.address,
-        scope,
-        runId: opts.runId,
-        sender,
-        detail,
-        ...(extra.title ? { title: extra.title } : {}),
-      };
-      actions.push(ev);
-      this.record(taskId, ev);
-      try {
-        this.hooks.onEvent(ev);
-      } catch {
-        /* 主进程回调不应该影响模型流程 */
-      }
+  async act(req: ActRequest): Promise<ActOutcome> {
+    const tb = this.taskBrowser(req.taskId);
+    const owner = ownerKey(req.actor);
+    const label = actorLabel(req.actor);
+    const scope = req.actor.scope;
+    const runId = req.actor.runId;
+    const events: SessionBrowserEvent[] = [];
+    const emit = (e: Omit<SessionBrowserEvent, 'seq' | 'ts' | 'taskId' | 'scope' | 'runId' | 'sender' | 'actor'>) => {
+      const ev = this.record(req.taskId, { ...e, taskId: req.taskId, scope, ...(runId ? { runId } : {}), sender: 'agent', actor: label });
+      events.push(ev);
     };
 
-    emit('open', `正在打开 ${url}`);
-    this.taskId = taskId;
-    this.tab = 'browser';
-    this.applyScene();
-    emit('navigate', '切换到浏览器标签');
-    try {
-      this.hooks.focusTask?.(taskId);
-    } catch {
-      /* 界面不在就不管 */
+    let tab: Tab;
+    if (req.action === 'open') {
+      tab = this.latestTab(tb, (t) => t.owner === owner) ?? this.createTab(tb, owner, label);
+    } else {
+      const own = this.latestTab(tb, (t) => t.owner === owner);
+      const active = tb.activeTabId ? tb.tabs.get(tb.activeTabId) : undefined;
+      if (own) tab = own;
+      else if (tb.ownersSeen.has(owner)) {
+        throw new BrowserActionError('你之前用的标签页已经被关掉了。需要的话先用 action=open 重新打开网页。', 409);
+      } else if (active) tab = active;
+      else throw new BrowserActionError('这个会话还没有打开网页，先用 action=open 和 url 打开一个页面。', 409);
     }
+    tb.ownersSeen.add(owner);
+    tab.lastUsed = Date.now();
+    // 只有调用方给了名字才更新（同一个工人后面的请求没带名字时，别把「工人·标题」改回「工人」）
+    if (tab.owner === owner && req.actor.label) tab.ownerLabel = label;
 
-    try {
-      await this.load(taskId, e, url);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      emit('error', `打不开这个网址：${msg}`);
-      throw Object.assign(new Error(`打开网页失败：${msg}`), { status: 502, actions });
-    }
-
-    if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-
-    const wc = e.view.webContents;
-    const title = wc.getTitle() || (await wc.executeJavaScript('document.title').catch(() => '')) || '';
-    e.title = String(title);
-    const text = String(
-      await wc.executeJavaScript('document.body ? document.body.innerText.slice(0, 4000) : ""').catch(() => ''),
-    );
-    const finalUrl = wc.getURL() || url;
-    e.address = finalUrl;
-    emit('loaded', `加载完成：${e.title || formatAddress(finalUrl)}`, { url: finalUrl, title: e.title });
-
-    const image = await wc.capturePage();
-    return { url: finalUrl, title: e.title || finalUrl, text, png: image.toPNG(), actions };
-  }
-
-  /** 打开评审/自检用的网址，等一下、截一张图，不额外产生操作记录（操作记录由 open 负责）。 */
-  async preview(taskId: string, opts: { url: string; width?: number; height?: number; waitMs?: number }): Promise<{ png: Buffer; url: string; title: string }> {
-    const url = normalizeHttpUrl(opts.url);
-    const waitMs = clamp(opts.waitMs, 800, 0, MAX_WAIT_MS);
-    const e = this.getOrCreate(taskId);
-    this.taskId = taskId;
-    this.tab = 'browser';
+    const what = this.describeRequest(req);
+    tb.activity.set(tab.id, { tabId: tab.id, actor: label, action: req.action, detail: what, startedAt: Date.now() });
+    // 跟着模型：面板显示它正在操作的标签页，用户看得到每一步，截图也能直接拍到画面
+    tb.activeTabId = tab.id;
     this.applyScene();
-    await this.load(taskId, e, url);
-    if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-    const img = await e.view.webContents.capturePage();
-    return { png: img.toPNG(), url: e.view.webContents.getURL() || url, title: e.title };
+    if (req.action === 'open') {
+      // 打开网页时请界面展开这个会话的浏览器面板（不切换会话）
+      try {
+        this.hooks.agentOpened?.(req.taskId);
+      } catch {
+        /* 界面不在就不管 */
+      }
+    }
+    this.sendState(req.taskId);
+
+    const d = tab.driver;
+    try {
+      let message = '';
+      switch (req.action) {
+        case 'open': {
+          const url = normalizeHttpUrl(req.url);
+          await this.load(tab, url);
+          const extra = clamp(req.waitMs, 0, 0, MAX_WAIT_MS);
+          if (extra > 0) await new Promise((r) => setTimeout(r, extra));
+          await d.settle({ maxMs: 2500 });
+          message = tab.error ? `打开 ${url} 失败：${tab.error.description}（${tab.error.code}）` : `打开了 ${formatAddress(tab.view.webContents.getURL() || url)}`;
+          if (tab.error) throw new BrowserActionError(message, 502);
+          break;
+        }
+        case 'snapshot':
+          message = '读了一遍页面';
+          break;
+        case 'click':
+          message = await d.click(req.target ?? null, { ...(req.x !== undefined ? { x: req.x } : {}), ...(req.y !== undefined ? { y: req.y } : {}), double: req.double === true, force: req.force === true });
+          await d.settle();
+          break;
+        case 'type':
+          message = await d.type(req.target ?? null, String(req.text ?? ''), { clear: req.clear !== false, submit: req.submit === true });
+          await d.settle();
+          break;
+        case 'select': {
+          if (!req.target) throw new BrowserActionError('select 要指定下拉框：传 ref、label 或 selector');
+          message = await d.selectOption(req.target, String(req.value ?? req.text ?? ''));
+          await d.settle();
+          break;
+        }
+        case 'press':
+          message = await d.press(String(req.key ?? ''));
+          await d.settle();
+          break;
+        case 'scroll': {
+          const viewport = await this.viewportOf(tab);
+          message = await d.scroll({ target: req.target ?? null, ...(req.direction ? { direction: req.direction } : {}), ...(req.amount !== undefined ? { amount: req.amount } : {}), viewport });
+          break;
+        }
+        case 'wait':
+          message = await d.waitFor({
+            ...(req.ms !== undefined ? { ms: req.ms } : {}),
+            ...(req.waitText ? { text: req.waitText } : {}),
+            ...(req.waitSelector ? { selector: req.waitSelector } : {}),
+            ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+          });
+          break;
+        case 'screenshot':
+          message = '截了一张图';
+          break;
+        case 'back':
+        case 'forward':
+        case 'reload': {
+          const wc = tab.view.webContents;
+          const h = wc.navigationHistory;
+          if (req.action === 'back') {
+            if (!h.canGoBack()) throw new BrowserActionError('已经是第一页，没法后退');
+            h.goBack();
+          } else if (req.action === 'forward') {
+            if (!h.canGoForward()) throw new BrowserActionError('后面没有页面，没法前进');
+            h.goForward();
+          } else {
+            tab.error = null;
+            wc.reload();
+          }
+          await d.settle({ maxMs: 2500 });
+          message = `${ACTION_VERB[req.action]}到 ${formatAddress(wc.getURL())}`;
+          break;
+        }
+      }
+
+      const snap = await d.snapshot();
+      tab.title = snap.title || tab.title;
+      const wantShot = req.screenshot ?? (req.action === 'open' || req.action === 'screenshot');
+      let shot: Shot | undefined;
+      let shotError: string | undefined;
+      let shotNote: string | undefined;
+      if (wantShot) {
+        try {
+          const got = await this.shoot(tab, req, snap.viewport);
+          shot = got.shot;
+          shotNote = got.note;
+        } catch (e) {
+          shotError = (e as Error).message;
+        }
+      }
+      emit({ kind: req.action === 'open' ? 'loaded' : req.action, url: snap.url, title: snap.title, detail: message, tabId: tab.id, ok: true });
+      return {
+        ok: true,
+        action: req.action,
+        tabId: tab.id,
+        tabOwner: tab.ownerLabel,
+        url: snap.url,
+        title: snap.title,
+        message,
+        page: formatSnapshot(snap),
+        viewport: snap.viewport,
+        ...(shot ? { shot } : {}),
+        ...(shotNote ? { shotNote } : {}),
+        ...(shotError ? { shotError } : {}),
+        actions: events,
+      };
+    } catch (e) {
+      const err = e instanceof BrowserActionError ? e : new BrowserActionError((e as Error).message, (e as { status?: number }).status ?? 500);
+      emit({ kind: req.action === 'open' ? 'error' : req.action, url: tab.view.webContents.isDestroyed() ? tab.address : tab.view.webContents.getURL() || tab.address, detail: `${what}失败：${err.message}`, tabId: tab.id, ok: false });
+      throw Object.assign(err, { actions: events });
+    } finally {
+      tb.activity.delete(tab.id);
+      this.sendState(req.taskId);
+    }
   }
 
   /**
-   * 审查页面：可见视图里照常打开给用户看，但测量放在同分区的隐藏窗口里做。
+   * 审查页面：在操作者的标签页里打开给用户看，测量放在同分区的隐藏窗口里做。
    * 视口尺寸由参数决定，不受界面有没有显示浏览器、窗口有没有最小化影响。
    */
   async inspect(
     taskId: string,
-    opts: { url: string; width?: number; height?: number; waitMs?: number; script: string },
+    opts: { url: string; width?: number; height?: number; waitMs?: number; script: string; actor?: Actor },
   ): Promise<AuditOutcomeInSession> {
     const url = normalizeHttpUrl(opts.url);
     const width = clamp(opts.width, 1280, 320, 2400);
     const height = clamp(opts.height, 900, 240, 2400);
     const waitMs = clamp(opts.waitMs, 800, 0, MAX_WAIT_MS);
-    const e = this.getOrCreate(taskId);
-    this.taskId = taskId;
-    this.tab = 'browser';
+    const actor = opts.actor ?? { scope: 'supervisor' };
+    const tb = this.taskBrowser(taskId);
+    const owner = ownerKey(actor);
+    const label = actorLabel(actor);
+    const tab = this.latestTab(tb, (t) => t.owner === owner) ?? this.createTab(tb, owner, label);
+    tb.ownersSeen.add(owner);
+    tb.activeTabId = tab.id;
     this.applyScene();
-    // 用户仍然看得到这次打开的页面；可见视图打不开不影响审查结果
     try {
-      await this.load(taskId, e, url);
-      await this.pushEvent({
+      this.hooks.agentOpened?.(taskId);
+    } catch {
+      /* 忽略 */
+    }
+    // 用户仍然看得到这次审查的页面；可见标签页打不开不影响审查结果
+    try {
+      await this.load(tab, url);
+      this.record(taskId, {
         kind: 'loaded',
         taskId,
-        url: e.address || url,
-        detail: `审查页面：${formatAddress(e.address || url)}`,
+        url: tab.address || url,
+        detail: `审查页面：${formatAddress(tab.address || url)}`,
         sender: 'agent',
+        actor: label,
+        scope: actor.scope,
+        ...(actor.runId ? { runId: actor.runId } : {}),
+        tabId: tab.id,
+        ok: true,
       });
     } catch {
-      /* 可见视图只是给用户看的，审查用隐藏窗口 */
+      /* 可见标签页只是给用户看的，审查用隐藏窗口 */
     }
 
     const win = new BrowserWindow({
@@ -538,235 +747,470 @@ export class SessionBrowserManager {
     }
   }
 
-  private findMounted(): { taskId: string; entry: Entry } | null {
-    const main = this.mainWindowGetter();
-    if (!main || main.isDestroyed()) return null;
-    const children = main.contentView.children as unknown as WebContentsView[];
-    for (const [taskId, entry] of this.entries) {
-      if (entry.destroyed) continue;
-      if (children.includes(entry.view)) return { taskId, entry };
-    }
-    return null;
-  }
+  // ---------------------------------------------------------------- 截图
 
-  /** 按当前场景挂/摘视图。任何一步出错都降级为「不显示」，不让界面崩。 */
-  private applyScene(): void {
-    const main = this.mainWindowGetter();
-    if (!main || main.isDestroyed()) return;
-    this.wireMain(main);
-    const want = this.taskId && this.tab === 'browser' ? this.entries.get(this.taskId) : undefined;
-    const show = want && !want.destroyed && !want.view.webContents.isDestroyed() && this.bounds ? want : null;
-    const children = main.contentView.children as unknown as WebContentsView[];
-
-    for (const [id, e] of this.entries) {
-      if (e.destroyed) continue;
-      const mounted = children.includes(e.view);
-      const shouldMount = show === e;
-      if (mounted && !shouldMount) {
-        try {
-          main.contentView.removeChildView(e.view);
-        } catch {
-          /* 忽略 */
-        }
-        this.sendState(id);
-      } else if (!mounted && shouldMount) {
-        try {
-          // z-order 显式放最上层：Windows 上后加的视图未必总在最前
-          main.contentView.addChildView(e.view, main.contentView.children.length);
-        } catch {
-          /* 忽略 */
-        }
-        this.sendState(id);
-      }
-      if (shouldMount && this.bounds) {
-        try {
-          e.view.setBounds(this.bounds);
-          e.view.setVisible(true);
-        } catch {
-          /* 忽略 */
-        }
+  /**
+   * 给模型截图。实测没显示在界面上的视图 Chromium 不出画面，截图要么是空图要么一直等不到，所以：
+   *   * 标签页显示在面板上：直接截（指定 width/height 时临时模拟视口再截，页面状态不丢）；
+   *   * 没显示（面板收着、用户在看别的会话、窗口缩到托盘、弹窗盖着）：在同分区的隐藏窗口里按当前地址重新打开再截，
+   *     并告诉模型这张图不含刚才在页面里做的输入。点击、输入、读页面不受影响，照常在原标签页里做。
+   */
+  private async shoot(tab: Tab, req: ActRequest, viewport: { width: number; height: number }): Promise<{ shot: Shot; note?: string }> {
+    const size = req.width || req.height ? { width: req.width ?? viewport.width, height: req.height ?? viewport.height } : undefined;
+    // 模型刚打开网页时界面可能正在展开面板，等它贴上来
+    if (!tab.shown && this.scene.taskId === tab.taskId) await this.waitShown(tab, 900);
+    if (tab.shown) {
+      await new Promise((r) => setTimeout(r, 80)); // 刚显示出来要等一帧画面
+      if (size) return { shot: await tab.driver.captureCdp(size) };
+      try {
+        return { shot: await tab.driver.captureShown(viewport.width) };
+      } catch {
+        return { shot: await tab.driver.captureCdp(undefined, 4_000) };
       }
     }
-  }
-
-  /** 主窗口缩放/最大化时，界面重新量一遍内容区再报上来；这里兜底跟随一次 */
-  private wireMain(main: BrowserWindow): void {
-    if (this.wired.has(main)) return;
-    this.wired.add(main);
-    const bump = () => {
-      if (this.bounds) this.applyScene();
+    const url = tab.view.webContents.isDestroyed() ? tab.address : tab.view.webContents.getURL() || tab.address;
+    const shot = await this.shootDetached(tab.taskId, url, size ?? tab.size);
+    return {
+      shot,
+      note: '浏览器面板上当时没有显示这个标签页，这张图是在后台按当前地址重新打开拍的：刚才在页面里输入、展开的内容不会出现在图里，页面状态以页面摘要为准。',
     };
-    main.on('resize', bump);
-    main.on('maximize', bump);
-    main.on('unmaximize', bump);
   }
 
-  private record(taskId: string, ev: SessionBrowserEvent): void {
-    const list = this.actions.get(taskId) ?? [];
-    list.push(ev);
-    if (list.length > MAX_ACTIONS) list.splice(0, list.length - MAX_ACTIONS);
-    this.actions.set(taskId, list);
+  private async waitShown(tab: Tab, ms: number): Promise<void> {
+    const end = Date.now() + ms;
+    while (!tab.shown && !tab.destroyed && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
   }
 
-  private getOrCreate(taskId: string): Entry {
-    const existing = this.entries.get(taskId);
-    if (existing && !existing.destroyed && !existing.view.webContents.isDestroyed()) {
-      // LRU：把最近使用的视图移到 Map 尾部
-      this.entries.delete(taskId);
-      this.entries.set(taskId, existing);
-      return existing;
-    }
-    // 控制常驻 Chromium 视图上限（最多 5 个），超出的自动回收最久未用的非当前会话
-    const MAX_LIVE_VIEWS = 5;
-    if (this.entries.size >= MAX_LIVE_VIEWS) {
-      for (const [oldId, oldEntry] of this.entries) {
-        if (oldId !== taskId && oldId !== this.taskId) {
-          this.destroyEntry(oldId, oldEntry, '长时间未切换，已释放后台页面内存');
-          break;
-        }
-      }
-    }
-
-    const view = new WebContentsView({
+  private async shootDetached(taskId: string, url: string, size: { width: number; height: number }): Promise<Shot> {
+    if (!/^https?:\/\//i.test(url)) throw new BrowserActionError('这个标签页还没有打开网页，没法截图', 409);
+    const width = clamp(size.width, DEFAULT_SIZE.width, 320, 2400);
+    const height = clamp(size.height, DEFAULT_SIZE.height, 240, 2400);
+    const win = new BrowserWindow({
+      show: false,
+      width,
+      height,
       webPreferences: {
-        // 每个会话一个分区：Cookie/登录态互不共享，且同一会话重启后仍在
         partition: partitionName(taskId),
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
         webSecurity: true,
-        spellcheck: false,
+        backgroundThrottling: false,
       },
     });
-    // 跟主界面底色一致：网页首帧画出来之前就是这个色，不会闪一块白
-    view.setBackgroundColor('#171717');
-    const entry: Entry = {
-      view,
-      address: '',
-      title: '',
-      loading: true,
-      destroyed: false,
-      consoleErrors: 0,
-    };
-    this.entries.set(taskId, entry);
-
-    const wc = view.webContents;
-
-    // 不许页面自己弹新窗（模型需要开新页面时再调 browser 工具，这样每一步都看得见）
+    const wc = win.webContents;
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     wc.on('will-navigate', (ev, target) => {
       if (!/^https?:\/\//i.test(target)) ev.preventDefault();
     });
+    try {
+      win.setContentSize(width, height);
+      let timer: NodeJS.Timeout | null = null;
+      await Promise.race([
+        win.loadURL(url).catch(() => undefined),
+        new Promise<void>((r) => {
+          timer = setTimeout(r, LOAD_TIMEOUT_MS);
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+      await new Promise((r) => setTimeout(r, 800));
+      const img = await Promise.race([wc.capturePage(), new Promise<null>((r) => setTimeout(() => r(null), 5_000))]);
+      if (!img || img.isEmpty()) throw new BrowserActionError('后台截图失败：页面没有画出来', 502);
+      return encode(img, width);
+    } finally {
+      if (!win.isDestroyed()) win.destroy();
+    }
+  }
+
+  // ---------------------------------------------------------------- 内部
+
+  private describeRequest(req: ActRequest): string {
+    const verb = ACTION_VERB[req.action];
+    const t = req.target;
+    const target = t ? (t.ref !== undefined ? `[${t.ref}]` : t.label ? `「${t.label}」` : t.selector ?? '') : '';
+    switch (req.action) {
+      case 'open':
+        return `${verb} ${formatAddress(String(req.url ?? ''))}`;
+      case 'type':
+        return `${verb}${target ? ` ${target}` : ''}`;
+      case 'press':
+        return `${verb} ${String(req.key ?? '')}`;
+      case 'scroll':
+        return target ? `滚到 ${target}` : `${verb}${req.direction ? ` ${req.direction}` : ''}`;
+      case 'wait':
+        return req.waitText ? `等「${req.waitText}」出现` : req.waitSelector ? `等 ${req.waitSelector} 出现` : verb;
+      default:
+        return target ? `${verb} ${target}` : verb;
+    }
+  }
+
+  private async viewportOf(tab: Tab): Promise<{ width: number; height: number }> {
+    const v = await tab.driver.iso<[number, number]>('[innerWidth, innerHeight]', 3000).catch(() => null);
+    if (Array.isArray(v) && v[0] > 0 && v[1] > 0) return { width: v[0], height: v[1] };
+    return tab.shown && this.scene.bounds ? { width: this.scene.bounds.width, height: this.scene.bounds.height } : tab.size;
+  }
+
+  private taskBrowser(taskId: string): TaskBrowser {
+    partitionName(taskId);
+    let tb = this.tasks.get(taskId);
+    if (!tb) {
+      tb = { taskId, tabs: new Map(), activeTabId: null, activity: new Map(), ownersSeen: new Set() };
+      this.tasks.set(taskId, tb);
+    }
+    return tb;
+  }
+
+  private activeTab(taskId: string): Tab | undefined {
+    const tb = this.tasks.get(taskId);
+    if (!tb || !tb.activeTabId) return undefined;
+    const t = tb.tabs.get(tb.activeTabId);
+    return t && !t.destroyed && !t.view.webContents.isDestroyed() ? t : undefined;
+  }
+
+  private latestTab(tb: TaskBrowser, pick: (t: Tab) => boolean): Tab | undefined {
+    let best: Tab | undefined;
+    for (const t of tb.tabs.values()) {
+      if (t.destroyed || t.view.webContents.isDestroyed() || !pick(t)) continue;
+      if (!best || t.lastUsed > best.lastUsed) best = t;
+    }
+    return best;
+  }
+
+  private harden(ses: Session): void {
+    if (this.hardened.has(ses)) return;
+    this.hardened.add(ses);
+    ses.setPermissionRequestHandler((_wc, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
+    ses.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
+  }
+
+  /** 控制常驻标签页数量：每个会话最多 6 个，全局最多 12 个，超出时回收最久没用、没在干活的 */
+  private makeRoom(tb: TaskBrowser): void {
+    const evictable = (t: Tab, owner: TaskBrowser) => !owner.activity.has(t.id) && !t.shown && owner.activeTabId !== t.id;
+    if (tb.tabs.size >= MAX_TABS_PER_TASK) {
+      const victim = [...tb.tabs.values()].filter((t) => evictable(t, tb)).sort((a, b) => a.lastUsed - b.lastUsed)[0];
+      if (!victim) throw new BrowserActionError(`这个会话已经开了 ${MAX_TABS_PER_TASK} 个标签页，而且都在用，先关掉一个`, 429);
+      this.destroyTab(tb, victim, '标签页太多，关掉了最久没用的一个', 'agent');
+    }
+    let live = 0;
+    for (const x of this.tasks.values()) live += x.tabs.size;
+    while (live >= MAX_LIVE_TABS) {
+      // 别的会话里没在干活、也没显示的标签页都可以回收（包括它们的当前标签页）
+      let victim: { tb: TaskBrowser; tab: Tab } | null = null;
+      for (const x of this.tasks.values()) {
+        if (x === tb || x.taskId === this.scene.taskId) continue;
+        for (const t of x.tabs.values()) {
+          if (x.activity.has(t.id) || t.shown) continue;
+          if (!victim || t.lastUsed < victim.tab.lastUsed) victim = { tb: x, tab: t };
+        }
+      }
+      if (!victim) break;
+      this.destroyTab(victim.tb, victim.tab, '长时间没用，已释放这个标签页的内存', 'agent');
+      live -= 1;
+    }
+  }
+
+  private createTab(tb: TaskBrowser, owner: string, label: string): Tab {
+    this.makeRoom(tb);
+    const view = new WebContentsView({
+      webPreferences: {
+        partition: partitionName(tb.taskId),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+        spellcheck: false,
+        // 不显示时也要照常跑定时器和动画，模型才能在后台操作
+        backgroundThrottling: false,
+      },
+    });
+    // 跟主界面底色一致：网页首帧画出来之前就是这个色，不会闪一块白
+    view.setBackgroundColor('#10161e');
+    view.setVisible(false);
+    const wc = view.webContents;
+    this.harden(wc.session);
+    const lastBounds = this.scene.bounds;
+    const tab: Tab = {
+      id: `tab_${++this.tabSeq}`,
+      taskId: tb.taskId,
+      owner,
+      ownerLabel: label,
+      view,
+      driver: new TabDriver(wc),
+      address: '',
+      title: '',
+      loading: false,
+      error: null,
+      destroyed: false,
+      lastUsed: Date.now(),
+      attached: false,
+      shown: false,
+      size: lastBounds ? { width: lastBounds.width, height: lastBounds.height } : { ...DEFAULT_SIZE },
+    };
+    tb.tabs.set(tab.id, tab);
+    if (!tb.activeTabId) tb.activeTabId = tab.id;
+
+    const taskId = tb.taskId;
+    // 页面要开新窗口（target=_blank、window.open）：在当前标签页打开，用户和模型都不会跟丢
+    wc.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) {
+        setImmediate(() => {
+          if (!tab.destroyed && !wc.isDestroyed()) void this.load(tab, url).catch(() => undefined);
+        });
+      }
+      return { action: 'deny' };
+    });
+    wc.on('will-navigate', (ev, target) => {
+      if (!/^https?:\/\//i.test(target)) ev.preventDefault();
+    });
     wc.on('did-start-loading', () => {
-      entry.loading = true;
+      tab.loading = true;
       this.sendState(taskId);
     });
-    wc.on('did-finish-load', () => {
-      entry.loading = false;
-      entry.address = wc.getURL() || entry.address;
-      entry.title = wc.getTitle() || entry.title;
+    wc.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) tab.error = null;
+    });
+    wc.on('did-stop-loading', () => {
+      tab.loading = false;
+      tab.address = wc.getURL() || tab.address;
+      tab.title = wc.getTitle() || tab.title;
       this.sendState(taskId);
     });
     wc.on('did-fail-load', (_ev, code, desc, validatedURL, isMainFrame) => {
       // -3 是「被中止」，通常是页面重定向，不算失败
       if (!isMainFrame || code === -3) return;
-      entry.loading = false;
+      tab.loading = false;
+      tab.error = { code, description: desc || '加载失败', url: validatedURL || tab.address };
       this.sendState(taskId);
-      void this.pushEvent({
-        kind: 'error',
-        taskId,
-        url: validatedURL || entry.address,
-        detail: `页面没加载成功：${code} ${desc}`,
-        sender: 'agent',
-      });
     });
     wc.on('did-navigate', (_ev, url) => {
-      entry.address = url;
+      tab.address = url;
+      // 换了渲染进程的跨站跳转可能丢掉视口模拟：没显示的标签页补一次，免得页面按 0 宽度排版
+      if (!tab.shown) void tab.driver.reapplyEmulation().catch(() => undefined);
       this.sendState(taskId);
     });
-    wc.on('did-navigate-in-page', (_ev, url) => {
-      entry.address = url;
+    wc.on('did-navigate-in-page', (_ev, url, isMainFrame) => {
+      if (!isMainFrame) return;
+      tab.address = url;
       this.sendState(taskId);
     });
     wc.on('page-title-updated', (_ev, title) => {
-      entry.title = title;
+      tab.title = title;
       this.sendState(taskId);
     });
-    wc.on('console-message', (...args: unknown[]) => {
-      const second = args[1] as unknown;
-      const level = typeof second === 'object' && second !== null ? (second as { level?: unknown }).level : second;
-      const isError = level === 3 || level === 'error' || String(level).toLowerCase() === 'error';
-      if (isError) entry.consoleErrors += 1;
-    });
-    wc.on('render-process-gone', () => {
-      entry.consoleErrors += 1;
-      entry.loading = false;
+    wc.on('render-process-gone', (_ev, details) => {
+      tab.loading = false;
+      tab.error = { code: -1, description: `页面进程退出了（${details.reason}），点刷新重新加载`, url: tab.address };
       this.sendState(taskId);
     });
-    return entry;
+
+    this.attach(tab);
+    void tab.driver.setEmulation(tab.size).catch(() => undefined);
+    this.record(taskId, {
+      kind: 'tab',
+      taskId,
+      url: '',
+      detail: owner === 'user' ? '新建了标签页' : `给${label}开了一个标签页`,
+      sender: owner === 'user' ? 'user' : 'agent',
+      actor: label,
+      tabId: tab.id,
+      ok: true,
+    });
+    return tab;
   }
 
-  private async load(taskId: string, e: Entry, url: string): Promise<void> {
-    if (e.destroyed || e.view.webContents.isDestroyed()) throw new Error('浏览器已经不在了');
-    e.loading = true;
-    e.address = url;
-    this.sendState(taskId);
+  private attach(tab: Tab): void {
+    if (tab.attached || tab.destroyed) return;
+    const main = this.mainWindowGetter();
+    if (!main || main.isDestroyed()) return;
     try {
-      await e.view.webContents.loadURL(url);
-    } catch (err) {
-      // 页面自己跳转到别的地址时，loadURL 会以 ERR_ABORTED 失败，但视图已经在新地址上了，应该算成功
-      const now = e.view.webContents.getURL();
-      if (now && now !== url && /^https?:\/\//i.test(now)) {
-        e.address = now;
-        return;
-      }
-      e.loading = false;
-      throw err;
-    } finally {
-      e.loading = false;
+      main.contentView.addChildView(tab.view);
+      tab.attached = true;
+      // 先给一个不挡界面的位置；真正显示时再贴到面板上
+      const b = this.scene.bounds ?? { x: 0, y: 0, width: tab.size.width, height: tab.size.height };
+      tab.view.setBounds({ x: b.x, y: b.y, width: Math.max(MIN_W, b.width), height: Math.max(MIN_H, b.height) });
+    } catch {
+      /* 主窗口还没就绪，下次 applyScene 再挂 */
     }
-    this.sendState(taskId);
   }
 
-  private async pushEvent(e: Omit<SessionBrowserEvent, 'seq' | 'ts'>): Promise<void> {
+  private detach(tab: Tab): void {
+    if (!tab.attached) return;
+    const main = this.mainWindowGetter();
+    tab.attached = false;
+    if (!main || main.isDestroyed()) return;
+    try {
+      main.contentView.removeChildView(tab.view);
+    } catch {
+      /* 已经摘下来了 */
+    }
+  }
+
+  /** 按当前场景显示 / 隐藏各标签页。任何一步出错都降级为「不显示」，不让界面崩。 */
+  private applyScene(): void {
+    const main = this.mainWindowGetter();
+    if (!main || main.isDestroyed()) return;
+    this.wireMain(main);
+    const mainVisible = main.isVisible();
+    const sceneTask = this.scene.taskId ? this.tasks.get(this.scene.taskId) : undefined;
+    const bounds = this.scene.bounds;
+    const want = mainVisible && this.scene.visible && bounds && sceneTask?.activeTabId ? sceneTask.tabs.get(sceneTask.activeTabId) : undefined;
+    const changed = new Set<string>();
+
+    for (const tb of this.tasks.values()) {
+      for (const tab of tb.tabs.values()) {
+        if (tab.destroyed) continue;
+        this.attach(tab);
+        if (!tab.attached) continue;
+        if (tab === want && bounds) {
+          try {
+            if (!tab.shown) main.contentView.addChildView(tab.view); // 再加一次 = 放到最上层
+            tab.view.setBounds(bounds);
+            tab.view.setVisible(true);
+          } catch {
+            continue;
+          }
+          tab.size = { width: bounds.width, height: bounds.height };
+          if (!tab.shown) changed.add(tb.taskId);
+          tab.shown = true;
+          // 先贴好真实尺寸再清掉视口模拟，避免页面先按 0 宽度排一遍把滚动位置弄丢
+          void tab.driver.setEmulation(null).catch(() => undefined);
+        } else {
+          if (tab.shown) {
+            try {
+              tab.view.setVisible(false);
+            } catch {
+              /* 忽略 */
+            }
+            tab.shown = false;
+            changed.add(tb.taskId);
+          }
+          void tab.driver.setEmulation(tab.size).catch(() => undefined);
+        }
+      }
+    }
+    for (const id of changed) this.sendState(id);
+  }
+
+  /** 主窗口隐藏到托盘 / 恢复时重新安排：隐藏期间标签页不显示，用视口模拟保持可操作 */
+  private wireMain(main: BrowserWindow): void {
+    if (this.wired.has(main)) return;
+    this.wired.add(main);
+    const again = () => this.applyScene();
+    main.on('show', again);
+    main.on('hide', again);
+    main.on('restore', again);
+  }
+
+  private record(taskId: string, e: Omit<SessionBrowserEvent, 'seq' | 'ts'>): SessionBrowserEvent {
     const ev: SessionBrowserEvent = { ...e, seq: ++this.seq, ts: Date.now() };
-    this.record(e.taskId, ev);
+    const list = this.actions.get(taskId) ?? [];
+    list.push(ev);
+    if (list.length > MAX_ACTIONS) list.splice(0, list.length - MAX_ACTIONS);
+    this.actions.set(taskId, list);
     try {
       this.hooks.onEvent(ev);
     } catch {
-      /* 忽略 */
+      /* 主进程回调不应该影响模型流程 */
+    }
+    return ev;
+  }
+
+  /** 加载网址：最多等 30 秒；超时但页面已经出来了就算打开，页面自己跳转（ERR_ABORTED）也算成功 */
+  private async load(tab: Tab, url: string): Promise<void> {
+    const wc = tab.view.webContents;
+    if (tab.destroyed || wc.isDestroyed()) throw new BrowserActionError('标签页已经关掉了', 409);
+    tab.error = null;
+    tab.loading = true;
+    tab.address = url;
+    this.sendState(tab.taskId);
+    const p = wc.loadURL(url);
+    p.catch(() => undefined);
+    let timer: NodeJS.Timeout | null = null;
+    try {
+      await Promise.race([
+        p,
+        new Promise<never>((_r, rej) => {
+          timer = setTimeout(() => rej(Object.assign(new Error('timeout'), { timeout: true })), LOAD_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (err) {
+      const now = wc.isDestroyed() ? '' : wc.getURL();
+      // tab.error 由 did-fail-load 在等待期间写入，这里重新读一次
+      const failed = tab.error as BrowserTaskState['error'];
+      if ((err as { timeout?: boolean }).timeout) {
+        if (now && /^https?:\/\//i.test(now)) return; // 还在加载图片等资源，页面本身已经可以用了
+        throw new BrowserActionError(`页面 ${Math.round(LOAD_TIMEOUT_MS / 1000)} 秒还没打开`, 504);
+      }
+      if (now && now !== url && /^https?:\/\//i.test(now) && !failed) {
+        tab.address = now;
+        return;
+      }
+      if (failed) throw new BrowserActionError(`打不开：${failed.description}（${failed.code}）`, 502);
+      throw new BrowserActionError(`打不开：${(err as Error).message}`, 502);
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (!wc.isDestroyed() && !wc.isLoading()) tab.loading = false;
+      this.sendState(tab.taskId);
     }
   }
 
-  /** 告诉主界面某个会话的浏览器状态变了（loading/标题/画面/前进后退），工具栏据此刷新 */
-  private sendState(taskId: string): void {
-    const e = this.entries.get(taskId);
-    const main = this.mainWindowGetter();
-    if (!e || e.destroyed || !main || main.isDestroyed()) return;
-    const wc = e.view.webContents;
-    const alive = !wc.isDestroyed();
+  private buildState(taskId: string): BrowserTaskState {
+    const tb = this.tasks.get(taskId);
+    const tabs: BrowserTabInfo[] = [];
+    if (tb) {
+      for (const t of tb.tabs.values()) {
+        if (t.destroyed) continue;
+        const alive = !t.view.webContents.isDestroyed();
+        tabs.push({
+          id: t.id,
+          title: t.title,
+          url: alive ? t.view.webContents.getURL() || t.address : t.address,
+          loading: t.loading,
+          owner: ownerKind(t.owner),
+          ownerLabel: t.ownerLabel,
+          busy: tb.activity.has(t.id),
+        });
+      }
+    }
+    const active = tb?.activeTabId ? tb.tabs.get(tb.activeTabId) : undefined;
     let canGoBack = false;
     let canGoForward = false;
-    try {
-      canGoBack = alive && wc.navigationHistory.canGoBack();
-      canGoForward = alive && wc.navigationHistory.canGoForward();
-    } catch {
-      /* 导航历史还没就绪 */
+    if (active && !active.view.webContents.isDestroyed()) {
+      try {
+        canGoBack = active.view.webContents.navigationHistory.canGoBack();
+        canGoForward = active.view.webContents.navigationHistory.canGoForward();
+      } catch {
+        /* 导航历史还没就绪 */
+      }
     }
-    const state = {
+    const info = active ? tabs.find((t) => t.id === active.id) : undefined;
+    return {
       taskId,
-      active: this.taskId === taskId && this.tab === 'browser',
-      url: alive ? wc.getURL() || e.address : e.address,
-      title: e.title,
-      loading: e.loading,
+      open: tabs.length > 0,
+      shown: !!active?.shown,
+      tabs,
+      activeTabId: active?.id ?? null,
+      url: info?.url ?? '',
+      title: info?.title ?? '',
+      loading: info?.loading ?? false,
       canGoBack,
       canGoForward,
+      error: active?.error ?? null,
+      agent: active ? tb?.activity.get(active.id) ?? null : null,
     };
+  }
+
+  /** 告诉主界面某个会话的浏览器状态变了 */
+  private sendState(taskId: string): void {
+    const state = this.buildState(taskId);
     try {
       this.hooks.onState?.(state);
     } catch {
       /* 忽略 */
     }
+    const main = this.mainWindowGetter();
+    if (!main || main.isDestroyed()) return;
     try {
       main.webContents.send('browser:state', state);
     } catch {
@@ -774,18 +1218,27 @@ export class SessionBrowserManager {
     }
   }
 
-  private destroyEntry(taskId: string, e: Entry, detail: string): void {
-    e.destroyed = true;
-    this.entries.delete(taskId);
-    const main = this.mainWindowGetter();
-    if (main && !main.isDestroyed()) {
-      try {
-        main.contentView.removeChildView(e.view);
-      } catch {
-        /* 没挂上 */
-      }
+  private destroyTab(tb: TaskBrowser, tab: Tab, detail: string, sender: 'agent' | 'user', notify = true): void {
+    tab.destroyed = true;
+    tb.tabs.delete(tab.id);
+    tb.activity.delete(tab.id);
+    if (tb.activeTabId === tab.id) {
+      const next = this.latestTab(tb, () => true);
+      tb.activeTabId = next?.id ?? null;
     }
-    if (!e.view.webContents.isDestroyed()) e.view.webContents.close();
-    void this.pushEvent({ kind: 'closed', taskId, url: e.address, detail, sender: 'agent' });
+    this.detach(tab);
+    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+    if (notify) {
+      this.record(tb.taskId, {
+        kind: 'closed',
+        taskId: tb.taskId,
+        url: tab.address,
+        detail,
+        sender,
+        actor: sender === 'user' ? '你' : tab.ownerLabel,
+        tabId: tab.id,
+        ok: true,
+      });
+    }
   }
 }

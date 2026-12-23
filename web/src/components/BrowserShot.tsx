@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useCoversBrowser } from '../browserScene';
 import type { AttachmentMeta } from '../types';
 
 /**
@@ -19,6 +20,7 @@ export function BrowserShot({
   text?: string;
 }) {
   const [zoom, setZoom] = useState(false);
+  useCoversBrowser(zoom);
   useEffect(() => {
     if (!zoom) return;
     const onKey = (e: KeyboardEvent) => {

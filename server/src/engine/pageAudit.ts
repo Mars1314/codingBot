@@ -21,6 +21,8 @@ export interface PageAuditCtx {
   taskId: () => string;
   onEvent: (e: UiEvent) => void;
   scope: () => { scope: Scope; runId?: string };
+  /** 浏览器面板标签页上显示的操作者名字：审查的页面在操作者自己的标签页里打开 */
+  actorLabel?: () => string;
   /** 测试可注入；不传则走发现逻辑 */
   bridge?: () => BrowserBridge | null;
   timeoutMs?: number;
@@ -36,7 +38,7 @@ const NO_BRIDGE_HINT =
 export async function auditPage(
   body: { taskId: string; url: string; width?: number; height?: number; waitMs?: number },
   bridge: BrowserBridge,
-  opts: { timeoutMs?: number; signal?: AbortSignal; scope?: Scope; runId?: string } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal; scope?: Scope; runId?: string; actorLabel?: string } = {},
 ): Promise<PageAuditResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -54,6 +56,7 @@ export async function auditPage(
         waitMs: body.waitMs ?? 800,
         scope: opts.scope ?? 'supervisor',
         ...(opts.runId ? { runId: opts.runId } : {}),
+        ...(opts.actorLabel ? { actorLabel: opts.actorLabel } : {}),
       }),
       signal: controller.signal,
     });
@@ -111,6 +114,7 @@ export function createPageAuditTool(ctx: PageAuditCtx) {
             timeoutMs: ctx.timeoutMs,
             scope: ctx.scope().scope,
             ...(ctx.scope().runId ? { runId: ctx.scope().runId } : {}),
+            ...(ctx.actorLabel ? { actorLabel: ctx.actorLabel() } : {}),
             ...(signal ? { signal } : {}),
           },
         );

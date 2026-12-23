@@ -48,12 +48,24 @@ describe('会话浏览器并发导航', () => {
     const browsers = {
       has: vi.fn((id: string) => pages.has(id)),
       close: (id: string) => pages.delete(id),
-      open: vi.fn(async ({ taskId, url }: { taskId: string; url: string }) => {
+      act: vi.fn(async ({ taskId, url }: { taskId: string; url: string }) => {
         pages.set(taskId, url);
         if (url.endsWith('/slow')) await gate.wait;
         const current = pages.get(taskId);
         if (!current) throw new Error('已关闭');
-        return { url: current, title: current, text: current, png: Buffer.from(current), actions: [] };
+        return {
+          ok: true,
+          action: 'open',
+          tabId: 'tab_1',
+          tabOwner: '班头',
+          url: current,
+          title: current,
+          message: '打开了 ' + current,
+          page: current,
+          viewport: { width: 1280, height: 900 },
+          shot: { data: Buffer.from(current), mime: 'image/jpeg', width: 1, height: 1 },
+          actions: [],
+        };
       }),
       inspect: vi.fn(async (id: string, { url }: { url: string }) => {
         pages.set(id, url);
@@ -68,7 +80,7 @@ describe('会话浏览器并发导航', () => {
     bridge = await startBrowserBridge({ browsers: manager });
     const shot = post('/shot', 'a', 'slow');
     try {
-      await vi.waitFor(() => expect(browsers.open).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(browsers.act).toHaveBeenCalledTimes(1));
       const audit = post('/audit', 'a', 'audit');
       await vi.waitFor(() => expect(browsers.has).toHaveBeenCalledTimes(2));
       const other = await post('/shot', 'b', 'other');
@@ -87,14 +99,14 @@ describe('会话浏览器并发导航', () => {
     bridge = await startBrowserBridge({ browsers: manager });
     const shot = post('/shot', 'a', 'slow');
     try {
-      await vi.waitFor(() => expect(browsers.open).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(browsers.act).toHaveBeenCalledTimes(1));
       const queued = post('/shot', 'a', 'queued');
       await vi.waitFor(() => expect(browsers.has).toHaveBeenCalledTimes(2));
       expect((await post('/close', 'a', '')).status).toBe(200);
       gate.release();
       expect((await shot).ok).toBe(false);
       expect((await queued).status).toBe(409);
-      expect(browsers.open).toHaveBeenCalledTimes(1);
+      expect(browsers.act).toHaveBeenCalledTimes(1);
       expect((await post('/shot', 'a', 'new')).ok).toBe(true);
     } finally {
       gate.release();

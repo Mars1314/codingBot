@@ -20,15 +20,6 @@ export type TimelineItem =
   /** 班头想跑检查，但这个项目没配检查命令 */
   | { kind: 'check_missing'; seq: number; projectPath: string; suggested: string | null }
 | { kind: 'browser_shot'; seq: number; url: string; title: string; attachment: AttachmentMeta; text?: string }
-  /** 会话浏览器的每一步（打开 / 加载完成 / 打不开 / 切换标签 / 关闭）：用户看得到它操作浏览器的过程 */
-  | {
-      kind: 'browser_action';
-      seq: number;
-      action: 'open' | 'loaded' | 'error' | 'navigate' | 'closed';
-      detail: string;
-      url: string;
-      title?: string;
-    }
   | { kind: 'audit'; seq: number; url: string; title?: string; ok: boolean; issues: AuditIssue[]; counts?: AuditCounts; consoleErrors?: number }
   /** 交付审查：不只看做没做，还判该不该这么做、位置对不对 */
   | {
@@ -362,7 +353,7 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
         items.push({ kind: 'browser_shot', seq, url: e.url, title: e.title, attachment: e.attachment, text: e.text });
         break;
       case 'browser_action':
-        items.push({ kind: 'browser_action', seq, action: e.kind, detail: e.detail, url: e.url, ...(e.title ? { title: e.title } : {}) });
+        // 浏览器的每一步记在浏览器面板的操作记录里，不进对话时间线，免得把连续的工具调用切成好几组
         break;
       case 'audit':
         items.push({ kind: 'audit', seq, url: e.url, title: e.title, ok: e.ok, issues: e.issues ?? [], counts: e.counts, consoleErrors: e.consoleErrors });

@@ -23,7 +23,8 @@ import { maskProxyUrl, publicSettings, resolveProxy, restoreProxyPassword, testC
 import { AttachmentError, MAX_ATTACHMENTS_PER_MESSAGE, MAX_OTHER_BYTES } from '../storage/attachmentStore.js';
 import { isValidAttachmentId } from '../paths.js';
 import type { Services } from '../services.js';
-import type { StoredEvent } from '../types.js';
+import { BROWSER_ACTION_KINDS } from '../types.js';
+import type { BrowserActionKind, StoredEvent } from '../types.js';
 
 class HttpError extends Error {
   constructor(
@@ -530,13 +531,26 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
     const kind = body.kind;
-    if (kind !== 'open' && kind !== 'loaded' && kind !== 'error' && kind !== 'navigate' && kind !== 'closed') {
-      throw new HttpError(400, 'kind 只能是 open / loaded / error / navigate / closed');
+    if (typeof kind !== 'string' || !(BROWSER_ACTION_KINDS as readonly string[]).includes(kind)) {
+      throw new HttpError(400, `kind 只能是 ${BROWSER_ACTION_KINDS.join(' / ')}`);
     }
-    const detail = typeof body.detail === 'string' ? body.detail.slice(0, 500) : '';
-    const url = typeof body.url === 'string' ? body.url.slice(0, 2000) : '';
-    const title = typeof body.title === 'string' && body.title ? body.title.slice(0, 300) : undefined;
-    await r.recordBrowserAction({ kind, detail, url, ...(title ? { title } : {}) });
+    const str = (v: unknown, max: number) => (typeof v === 'string' && v ? v.slice(0, max) : undefined);
+    const title = str(body.title, 300);
+    const runId = str(body.runId, 80);
+    const actor = str(body.actor, 60);
+    const tabId = str(body.tabId, 40);
+    await r.recordBrowserAction({
+      kind: kind as BrowserActionKind,
+      detail: str(body.detail, 500) ?? '',
+      url: str(body.url, 2000) ?? '',
+      ...(title ? { title } : {}),
+      ...(body.sender === 'user' || body.sender === 'agent' ? { sender: body.sender } : {}),
+      ...(body.scope === 'worker' || body.scope === 'supervisor' ? { scope: body.scope } : {}),
+      ...(runId ? { runId } : {}),
+      ...(actor ? { actor } : {}),
+      ...(tabId ? { tabId } : {}),
+      ...(typeof body.ok === 'boolean' ? { ok: body.ok } : {}),
+    });
     return { ok: true };
   });
 

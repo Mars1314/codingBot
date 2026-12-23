@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { useCoversBrowser } from '../browserScene';
 
 const PAD = 8;
 
@@ -40,6 +41,8 @@ export function Popover({
   children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  // 浮层可能伸进浏览器面板：挂着期间面板换成静态画面，免得被原生网页盖住
+  useCoversBrowser(open);
   const [pos, setPos] = useState<null | { left: number; width: number; maxHeight: number; top?: number; bottom?: number }>(null);
 
   const place = useCallback(() => {

@@ -10,11 +10,13 @@ import type {
   ApprovalDecision,
   ApprovalInfo,
   AttachmentMeta,
+  BrowserActionKind,
   ChangesResult,
   ContextUsageInfo,
   ModelRef,
   PermissionMode,
   PlanItem,
+  Scope,
   Settings,
   StoredEvent,
   TaskMode,
@@ -100,6 +102,8 @@ const SUPERVISOR_TOOLS = [
   'dispatch_worker',
   'dispatch_batch',
   'wait_workers',
+  // 验收用：打开页面、点一遍流程、看截图。浏览器不改项目文件，和 inspect_page 一样属于验收工具
+  'browser',
   'run_check',
   'inspect_page',
   'review_delivery',
@@ -107,6 +111,12 @@ const SUPERVISOR_TOOLS = [
   'note_project',
   'update_plan',
 ];
+
+/** 工人在浏览器面板标签页上的名字：「工人·工单标题」，太长截断 */
+export function workerActorLabel(title: string): string {
+  const t = String(title ?? '').replace(/\s+/g, ' ').trim();
+  return t ? `工人·${t.length > 14 ? `${t.slice(0, 14)}…` : t}` : '工人';
+}
 /**
  * 单干模式：班头自己带全套手脚（能改文件、能跑命令），不再派工。
  * 验收三件套（run_check / inspect_page / review_delivery）照样保留——那是查质量，跟分工无关。
@@ -1202,6 +1212,15 @@ export class TaskRunner {
       taskId: () => t.id,
       onEvent: (e) => void this.emit(e),
       scope: () => ({ scope: 'supervisor' as const }),
+      actorLabel: () => '班头',
+    });
+    // 浏览器：单干时自己实测，带队时用来验收（打开页面、点一遍流程、看截图）
+    const browser = createBrowserTool({
+      taskId: () => t.id,
+      saveShot: (taskId, png, name) => this.saveBrowserShot(taskId, png, name),
+      onEvent: (e: UiEvent) => void this.emit(e),
+      scope: () => ({ scope: 'supervisor' as const }),
+      actorLabel: () => '班头',
     });
     const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
     const noteProject = createNoteProjectTool({ projectPath: () => this.task.projectPath });
@@ -1236,22 +1255,8 @@ export class TaskRunner {
       thinkingLevel: ref.thinkingLevel,
       tools: supervisorToolsFor(this.task.mode),
       customTools: (solo
-        ? [
-            // 单干模式班头自己带手脚，验收也要能开浏览器实测，不能只靠 inspect_page
-            createBrowserTool({
-              taskId: () => t.id,
-              saveShot: (taskId, png, name) => this.saveBrowserShot(taskId, png, name),
-              onEvent: (e: UiEvent) => void this.emit(e),
-              scope: () => ({ scope: 'supervisor' as const }),
-            }),
-            runCheck,
-            pageAudit,
-            reviewTool,
-            proposeMemory,
-            noteProject,
-            updatePlan,
-          ]
-        : [dispatch, dispatchBatch, waitWorkers, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]) as never,
+        ? [browser, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]
+        : [dispatch, dispatchBatch, waitWorkers, browser, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
@@ -1638,10 +1643,12 @@ export class TaskRunner {
     return (await this.deps.attachments.moveToTask(taskId, staged.id)) ?? staged;
   }
 
-  private async createWorkerSession(_title: string, runId: string): Promise<PiSession> {
+  private async createWorkerSession(title: string, runId: string): Promise<PiSession> {
     const t = this.task;
     const ref = t.models.worker;
     const model = this.deps.models.getUsableModel(ref, '工人');
+    // 浏览器面板的标签页上显示「工人·工单标题」，并行的几个工人各有各的标签页
+    const actorLabel = () => workerActorLabel(title);
     const { session } = await createAgentSession({
       cwd: t.workDir,
       agentDir: paths.piAgentDir(),
@@ -1655,12 +1662,14 @@ export class TaskRunner {
           saveShot: (taskId, png, name) => this.saveBrowserShot(taskId, png, name),
           onEvent: (e: UiEvent) => void this.emit(e),
           scope: () => ({ scope: 'worker' as const, runId }),
+          actorLabel,
         }),
         // 打工自己也要能测：改完先自检，别把毛坯交上去
         createPageAuditTool({
           taskId: () => t.id,
           onEvent: (e: UiEvent) => void this.emit(e),
           scope: () => ({ scope: 'worker' as const, runId }),
+          actorLabel,
         }),
       ] as never,
       resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT, { compact: true }), [
@@ -1826,18 +1835,29 @@ export class TaskRunner {
    * 不属于任何一次模型调用，所以不挂 runId。
    */
   async recordBrowserAction(a: {
-    kind: 'open' | 'loaded' | 'error' | 'navigate' | 'closed';
+    kind: BrowserActionKind;
     detail: string;
     url: string;
     title?: string;
+    sender?: 'agent' | 'user';
+    scope?: Scope;
+    runId?: string;
+    actor?: string;
+    tabId?: string;
+    ok?: boolean;
   }): Promise<void> {
     await this.emit({
       t: 'browser_action',
-      scope: 'supervisor',
+      scope: a.scope ?? 'supervisor',
+      ...(a.runId ? { runId: a.runId } : {}),
       kind: a.kind,
       detail: String(a.detail ?? '').slice(0, 500),
       url: String(a.url ?? ''),
       ...(a.title ? { title: a.title } : {}),
+      ...(a.sender ? { sender: a.sender } : {}),
+      ...(a.actor ? { actor: a.actor } : {}),
+      ...(a.tabId ? { tabId: a.tabId } : {}),
+      ...(typeof a.ok === 'boolean' ? { ok: a.ok } : {}),
     });
   }
 

@@ -1,4 +1,8 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { setSplitCapable, useCoversBrowser } from '../browserScene';
+import { isDesktop } from '../platform';
+import { browserToolText } from '../runPhase';
 import { useApp } from '../store';
 import { buildTimeline, latestPlan, pendingApprovals, supervisorRetry } from '../timeline';
 import type { RunDetail, TimelineItem } from '../timeline';
@@ -21,6 +25,7 @@ import { Icon } from './Icon';
 import { RunNavigation } from './RunNavigation';
 import { TaskSidePanel } from './TaskSidePanel';
 import { WorkerRunCard } from './WorkerRunCard';
+import { BrowserPane, useBrowserState } from './BrowserPane';
 import { BatchBoard } from './BatchBoard';
 import { useMediaQuery } from '../useMediaQuery';
 
@@ -34,6 +39,7 @@ function MessageAttachments({ attachments }: { attachments: AttachmentMeta[] }) 
   const { state } = useApp();
   const taskId = state.currentId;
   const [zoom, setZoom] = useState<{ url: string; name: string } | null>(null);
+  useCoversBrowser(zoom !== null);
 
   useEffect(() => {
     if (!zoom) return;
@@ -192,10 +198,11 @@ export function CheckMissingCard({ it }: { it: Extract<TimelineItem, { kind: 'ch
   );
 }
 
-const TOOL_LABEL: Record<string, string> = { read: '读取', grep: '搜索', find: '查找', ls: '列目录', edit: '修改', write: '写入', bash: '运行命令' };
+const TOOL_LABEL: Record<string, string> = { read: '读取', grep: '搜索', find: '查找', ls: '列目录', edit: '修改', write: '写入', bash: '运行命令', browser: '浏览器' };
 
-function briefArgs(args: unknown): string {
+function briefArgs(args: unknown, name?: string): string {
   if (!args || typeof args !== 'object') return '';
+  if (name === 'browser') return browserToolText(args);
   const a = args as Record<string, unknown>;
   const v = a.path ?? a.pattern ?? a.command ?? Object.values(a)[0];
   const s = typeof v === 'string' ? v : '';
@@ -216,7 +223,7 @@ function ToolGroup({ tools }: { tools: Array<{ name: string; args: unknown; done
   // 一条工具就这么一项，直接显示，不必折叠
   if (tools.length === 1) {
     const t = tools[0];
-    const arg = briefArgs(t.args);
+    const arg = briefArgs(t.args, t.name);
     return (
       <div className="my-1 flex min-h-[24px] items-center gap-1.5 pl-9 text-[12px] text-fg-subtle" title={arg || undefined}>
         <span className={`shrink-0 ${markCls}`}>{mark}</span>
@@ -229,7 +236,7 @@ function ToolGroup({ tools }: { tools: Array<{ name: string; args: unknown; done
   const counts = new Map<string, number>();
   for (const t of tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
   const summary = [...counts.entries()].map(([n, c]) => `${TOOL_LABEL[n] ?? n} ${c}`).join(' · ');
-  const lastArg = briefArgs(tools[tools.length - 1].args);
+  const lastArg = briefArgs(tools[tools.length - 1].args, tools[tools.length - 1].name);
   return (
     <div className="my-1 pl-9 text-[12px] text-fg-subtle">
       <button
@@ -246,7 +253,7 @@ function ToolGroup({ tools }: { tools: Array<{ name: string; args: unknown; done
       <div className={`collapse ${open ? 'open' : ''}`}>
         <div className="collapse-inner">
           {tools.map((t, i) => {
-            const arg = briefArgs(t.args);
+            const arg = briefArgs(t.args, t.name);
             return (
               <div key={i} className="flex min-h-[24px] items-center gap-1.5 px-1" title={arg || undefined}>
                 <span className={`shrink-0 ${t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}`}>
@@ -415,9 +422,25 @@ export function TaskView() {
   const [showPanel, setShowPanel] = useState(true);
   // ≥1280px 时把清单、工单、花费、工作区收进右侧信息栏；窄屏仍是单列
   const wide = useMediaQuery('(min-width: 1280px)');
-  const panel = wide && showPanel;
+  // 浏览器面板：和对话左右并排（参考 Antigravity）；任务页太窄放不下两栏时盖在对话上
+  const desktopEnv = isDesktop();
+  const paneOpen = desktopEnv && state.browserPanes[state.currentId] === true;
+  // 用回调 ref：任务还没加载完时这一层不渲染，元素出现后才开始量
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const rootW = useWidth(root);
+  const canSplit = rootW >= SPLIT_MIN_WIDTH;
+  const split = paneOpen && canSplit;
+  const [ratio, setRatio] = useState(readSplitRatio);
+  const [dragging, setDragging] = useState(false);
+  const chatW = chatWidthFor(rootW, ratio);
+  // 浏览器面板打开时信息栏让位，清单回到输入框上方
+  const panel = wide && showPanel && !paneOpen;
   const approvals = pendingApprovals(items);
   const working = Object.values(runs).some((d) => d.run.status === 'running');
+
+  useEffect(() => {
+    if (rootW > 0) setSplitCapable(canSplit);
+  }, [rootW, canSplit]);
 
   useEffect(() => {
     stick.current = true;
@@ -438,7 +461,12 @@ export function TaskView() {
 
   return (
     <RunNavigation key={task.id}>
-    <div className="flex min-w-0 flex-1 flex-col">
+    <div ref={setRoot} className="relative flex min-w-0 flex-1">
+    <div
+      className="flex min-w-0 flex-col"
+      style={split ? { width: chatW, flex: 'none' } : { flex: '1 1 0%' }}
+      inert={paneOpen && !split}
+    >
       <header className="flex h-[54px] shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
         <StatusDot status={task.status} />
         <div className="min-w-0 flex-1" title={task.projectPath}>
@@ -449,7 +477,7 @@ export function TaskView() {
             <span className="truncate">{task.isolation === 'worktree' ? (task.branch ?? '独立 worktree') : task.projectPath.split(/[\\/]/).filter(Boolean).pop() || '原目录'}</span>
           </div>
         </div>
-        {!panel && (
+        {!panel && !split && (
           <div
             className="hidden shrink-0 flex-col items-end whitespace-nowrap text-[12px] tabular-nums text-fg-subtle min-[650px]:flex"
             title={anyUnpriced ? '有模型未定价，合计只包含已定价的模型' : '按模型返回的用量和模型目录单价估算'}
@@ -460,7 +488,7 @@ export function TaskView() {
             </span>
           </div>
         )}
-        {!panel && <button
+        {!panel && !split && <button
           type="button"
           onClick={() => void actions.openInExplorer(task.workDir)}
           className="grid size-8 shrink-0 place-items-center rounded-lg text-fg-subtle hover:bg-hover hover:text-fg"
@@ -468,6 +496,14 @@ export function TaskView() {
         >
           <Icon name="folder" />
         </button>}
+        {desktopEnv && (
+          <BrowserToggle
+            taskId={task.id}
+            open={paneOpen}
+            attention={state.browserAttention[task.id] === true}
+            onToggle={() => actions.setBrowserPane(task.id, !paneOpen)}
+          />
+        )}
         <button
           type="button" onClick={() => setShowChanges(true)}
           className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
@@ -493,7 +529,7 @@ export function TaskView() {
             中止
           </button>
         )}
-        {wide && <button type="button" aria-expanded={panel} title={panel ? '收起任务详情' : '展开任务详情'}
+        {wide && !paneOpen && <button type="button" aria-expanded={panel} title={panel ? '收起任务详情' : '展开任务详情'}
           className="grid size-8 place-items-center rounded-lg text-fg-subtle hover:bg-hover hover:text-fg"
           onClick={() => setShowPanel((v) => !v)}>
           <Icon name="panel" className="rotate-180" />
@@ -735,12 +771,176 @@ export function TaskView() {
         </div>
         {panel && <TaskSidePanel task={task} plan={plan} runs={runs} active={active} onOpenChanges={() => setShowChanges(true)} />}
       </div>
+    </div>
+    {split && (
+      <PaneSplitter
+        root={root}
+        onDragging={setDragging}
+        onRatio={setRatio}
+        onReset={() => setRatio(saveSplitRatio(DEFAULT_SPLIT_RATIO))}
+      />
+    )}
+    {paneOpen && (
+      <BrowserPane
+        taskId={task.id}
+        mode={split ? 'split' : 'overlay'}
+        dragging={dragging}
+        {...(split ? { width: Math.max(0, rootW - chatW - SPLITTER_WIDTH) } : {})}
+        onClose={() => actions.setBrowserPane(task.id, false)}
+      />
+    )}
+    </div>
       {showChanges && (
         <Suspense fallback={null}>
           <ChangesPanel taskId={task.id} onClose={() => setShowChanges(false)} />
         </Suspense>
       )}
-    </div>
     </RunNavigation>
+  );
+}
+
+// ------------------------------------------------------------------ 对话 / 浏览器分栏
+
+/** 两栏的最小宽度：对话不窄于 360，浏览器不窄于 420，再加分隔条 */
+const CHAT_MIN_WIDTH = 360;
+const BROWSER_MIN_WIDTH = 420;
+const SPLITTER_WIDTH = 6;
+export const SPLIT_MIN_WIDTH = CHAT_MIN_WIDTH + BROWSER_MIN_WIDTH + SPLITTER_WIDTH;
+/** 默认对话占四成，浏览器占六成（和 Antigravity 的比例接近） */
+const DEFAULT_SPLIT_RATIO = 0.4;
+const SPLIT_KEY = 'maban.browserSplit';
+
+function readSplitRatio(): number {
+  try {
+    const v = Number(localStorage.getItem(SPLIT_KEY));
+    return Number.isFinite(v) && v >= 0.15 && v <= 0.85 ? v : DEFAULT_SPLIT_RATIO;
+  } catch {
+    return DEFAULT_SPLIT_RATIO;
+  }
+}
+
+function saveSplitRatio(v: number): number {
+  const r = Math.min(0.85, Math.max(0.15, v));
+  try {
+    localStorage.setItem(SPLIT_KEY, String(Math.round(r * 1000) / 1000));
+  } catch {
+    /* 存不了就只在这次会话里生效 */
+  }
+  return r;
+}
+
+/** 对话栏宽度：按比例算，再夹到两边的最小宽度之间 */
+export function chatWidthFor(total: number, ratio: number): number {
+  const max = Math.max(CHAT_MIN_WIDTH, total - BROWSER_MIN_WIDTH - SPLITTER_WIDTH);
+  return Math.round(Math.min(max, Math.max(CHAT_MIN_WIDTH, total * ratio)));
+}
+
+/** 元素的实时宽度（jsdom 里没有 ResizeObserver，就只量一次） */
+function useWidth(el: HTMLElement | null): number {
+  const [w, setW] = useState(0);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const measure = () => setW(el.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
+  return w;
+}
+
+/**
+ * 对话和浏览器之间的分隔条：拖动调宽度（记住比例），双击恢复默认。
+ * 拖动期间浏览器面板换成静态画面，原生网页不会把鼠标事件吃掉。
+ */
+function PaneSplitter({
+  root,
+  onDragging,
+  onRatio,
+  onReset,
+}: {
+  root: HTMLElement | null;
+  onDragging: (v: boolean) => void;
+  onRatio: (v: number) => void;
+  onReset: () => void;
+}) {
+  const start = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!root || e.button !== 0) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* 拿不到指针捕获也没关系：下面在 window 上收事件 */
+    }
+    onDragging(true);
+    const rect = root.getBoundingClientRect();
+    let last = readSplitRatio();
+    let frame = 0;
+    const move = (ev: PointerEvent) => {
+      const x = Math.min(rect.width - BROWSER_MIN_WIDTH - SPLITTER_WIDTH, Math.max(CHAT_MIN_WIDTH, ev.clientX - rect.left));
+      last = x / rect.width;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        onRatio(last);
+      });
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      if (frame) cancelAnimationFrame(frame);
+      onRatio(saveSplitRatio(last));
+      onDragging(false);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  };
+  const nudge = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    onRatio(saveSplitRatio(readSplitRatio() + (e.key === 'ArrowLeft' ? -0.03 : 0.03)));
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖动调整对话和浏览器的宽度，双击恢复默认"
+      tabIndex={0}
+      onPointerDown={start}
+      onDoubleClick={onReset}
+      onKeyDown={nudge}
+      className="group relative z-10 w-[6px] shrink-0 cursor-col-resize touch-none bg-sidebar"
+      title="拖动调整宽度，双击恢复默认"
+    >
+      <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-line transition-colors group-hover:bg-brand/70 group-focus-visible:bg-brand" />
+    </div>
+  );
+}
+
+/** 任务标题栏上的「浏览器」开关：有加载 / 模型在操作时转圈，面板收着时模型打开了网页就亮个点 */
+function BrowserToggle({ taskId, open, attention, onToggle }: { taskId: string; open: boolean; attention: boolean; onToggle: () => void }) {
+  const bs = useBrowserState(taskId);
+  const busy = bs.loading || bs.agent !== null;
+  return (
+    <button
+      type="button"
+      data-browser-toggle=""
+      aria-pressed={open}
+      aria-controls="browser-pane"
+      onClick={onToggle}
+      title={open ? '收起浏览器（Ctrl+2）' : '打开浏览器（Ctrl+2）'}
+      className={`relative flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] hover:bg-hover ${open ? 'bg-brand/10 text-brand' : 'text-fg-subtle hover:text-fg'}`}
+    >
+      <Icon name="browser" size={15} />
+      <span className="hidden min-[900px]:inline">浏览器</span>
+      {busy ? (
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand" aria-label="浏览器正在加载或被操作" />
+      ) : attention && !open ? (
+        <span className="h-1.5 w-1.5 rounded-full bg-warn" aria-label="模型打开了网页" />
+      ) : null}
+    </button>
   );
 }

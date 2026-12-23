@@ -1,37 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useApp } from '../store';
 import { desktop, isDesktop } from '../platform';
 import { Icon } from './Icon';
-
-const TABS = [
-  { id: 'chat', label: '对话' },
-  { id: 'browser', label: '浏览器' },
-] as const;
-
-/** 当前会话的浏览器有没有正在加载：标签上点个小圆点做提示 */
-function useBrowserBusy(taskId: string): boolean {
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const d = desktop();
-    if (!d || taskId === 'new') {
-      setBusy(false);
-      return;
-    }
-    let alive = true;
-    const off = d.onBrowserState((s) => {
-      if (alive && s.taskId === taskId) setBusy(s.loading);
-    });
-    const read = d.browserState ? d.browserState(taskId) : d.browserSnapshot(taskId);
-    void read.then((r) => {
-      if (alive) setBusy(r.ok && r.loading === true);
-    }).catch(() => undefined);
-    return () => {
-      alive = false;
-      off();
-    };
-  }, [taskId]);
-  return busy;
-}
 
 /** 任务等待审批时仍持有任务名额。等待依赖、文件或空位的工单尚未开工。 */
 function Capacity() {
@@ -80,9 +50,6 @@ function Capacity() {
 }
 
 export function TopTabs({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
-  const { state, actions } = useApp();
-  const busy = useBrowserBusy(state.currentId);
-  const hasTask = state.currentId !== 'new';
   const mac = desktop()?.platform === 'darwin';
   return (
     <header className={`drag flex h-[50px] shrink-0 items-center border-b border-line bg-sidebar ${isDesktop() && !mac ? 'pr-[160px]' : 'pr-3'}`}>
@@ -100,30 +67,6 @@ export function TopTabs({ expanded, onToggle }: { expanded: boolean; onToggle: (
           <Icon name="panel" size={17} />
         </button>
       </div>
-      <nav className="no-drag flex h-full items-stretch gap-2 min-[800px]:ml-4" aria-label="视图标签">
-        {TABS.map((t) => {
-          const on = state.tab === t.id;
-          const off = t.id === 'browser' && !hasTask;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              aria-pressed={on}
-              disabled={off}
-              title={off ? '先新建或打开一个会话，浏览器按会话隔离' : undefined}
-              onClick={() => actions.setTab(t.id)}
-              className={`relative flex items-center gap-1.5 px-2 text-[13px] transition-colors min-[480px]:px-3 ${
-                on ? 'text-brand' : off ? 'text-fg-faint' : 'text-fg-subtle hover:text-fg'
-              }`}
-            >
-              <Icon name={t.id} />
-              {t.label}
-              {t.id === 'browser' && hasTask && busy && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand" aria-label="正在加载" />}
-              {on && <span className="absolute inset-x-1 bottom-0 h-[2px] rounded bg-brand" aria-hidden />}
-            </button>
-          );
-        })}
-      </nav>
       <Capacity />
     </header>
   );

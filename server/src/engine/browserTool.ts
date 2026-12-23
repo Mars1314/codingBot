@@ -1,4 +1,4 @@
-// 内置浏览器：让打工模型能打开链接、或者打开本地刚启动的服务，截图 + 读页面文字来做真实界面验证。
+// 内置浏览器：让班头和工人在用户看得见的浏览器面板里打开网页、点击、输入、滚动、读页面、截图，做真实的界面验证。
 // 真正的浏览器内核是桌面版的 Electron（应用自带 Chromium）；服务端通过本机回环桥接进程调用它，
 // 所以没有安装 Chrome/Edge 的机器也能用。桥接不可用时（例如只跑 server）会明确报错而不是假装成功。
 import { readFileSync } from 'node:fs';
@@ -16,24 +16,34 @@ export interface BrowserBridge {
 export interface BrowserToolCtx {
   taskId: () => string;
   /** 把截图存成任务附件，返回元数据（界面据此显示图片） */
-  saveShot: (taskId: string, png: Buffer, name: string) => Promise<AttachmentMeta>;
+  saveShot: (taskId: string, image: Buffer, name: string) => Promise<AttachmentMeta>;
   onEvent: (e: UiEvent) => void;
   scope: () => { scope: Scope; runId?: string };
+  /** 浏览器面板标签页上显示的操作者名字，例如「工人·改登录页」 */
+  actorLabel?: () => string;
   /** 测试可注入；不传则走发现逻辑 */
   bridge?: () => BrowserBridge | null;
   timeoutMs?: number;
 }
 
-/** 桌面版返回的一步操作（会话浏览器看得见，同时记进对话） */
-interface BridgeAction {
-  kind?: unknown;
-  detail?: unknown;
-  url?: unknown;
-  title?: unknown;
-}
-
 const DEFAULT_TIMEOUT_MS = 60_000;
 const TEXT_EXCERPT = 1500;
+
+export const BROWSER_TOOL_ACTIONS = [
+  'open',
+  'snapshot',
+  'click',
+  'type',
+  'select',
+  'press',
+  'scroll',
+  'wait',
+  'screenshot',
+  'back',
+  'forward',
+  'reload',
+] as const;
+type Action = (typeof BROWSER_TOOL_ACTIONS)[number];
 
 /** 找桌面版留下的桥接地址：先看环境变量，再看数据目录里的发现文件 */
 export function findBrowserBridge(): BrowserBridge | null {
@@ -55,24 +65,103 @@ export function findBrowserBridge(): BrowserBridge | null {
 const NO_BRIDGE_HINT =
   '这台机器上没有可用的内置浏览器（内置浏览器由桌面版提供）。可以改用 run_check 做静态检查，或让用户自己在界面里打开看。';
 
+const DESCRIPTION = `操作内置浏览器。页面显示在用户看得见的浏览器面板里（每个会话一个独立浏览器，Cookie 和登录态与其它会话互不共享；你有自己的标签页，不会和别的工人抢页面）。
+用法：先 open 打开网址，返回里有「可操作元素」列表，每个元素前面的 [编号] 就是 ref；再用 click / type / select 按 ref 操作。每次操作后都会返回新的元素列表，页面变了就用新编号。
+- open：url 必填。可以打开外网，也可以打开自己在本地启动的服务（如 http://127.0.0.1:5173/）。默认附一张截图。
+- snapshot：重新读一遍页面（元素编号、滚动位置、正文摘录）。
+- click：ref / label（看得见的文字）/ selector（CSS）三选一，或者 x、y 坐标（截图上的像素位置）。被弹窗挡住时会报出来，不会盲点；double=true 双击。
+- type：在 ref / label / selector 指定的输入框里填 text（默认先清空原内容，clear=false 改成追加）；submit=true 填完按回车。不指定元素时输入到当前焦点。
+- select：在下拉框（select 元素）里选 value 那一项（按选项文字或值匹配）。
+- press：key，例如 Enter、Tab、Escape、Backspace、ArrowDown、Control+A。
+- scroll：direction=down/up/left/right，amount 像素（默认一屏）；或传 ref / label 滚到那个元素。
+- wait：等 text（文字出现）或 selector（元素出现），最多 timeoutMs（默认 10 秒）；或者只等 ms 毫秒。
+- screenshot：截一张图。width / height 指定视口时临时按这个尺寸排版再拍（比如 1280 和 375 各看一次），拍完恢复，页面状态不丢。
+- back / forward / reload：后退、前进、刷新。
+截图会作为图片返回（当前模型能看图时你能直接看到）；click / type 等动作默认不截图，需要时传 screenshot=true 或单独调 screenshot。
+回答用户时用一句话说明你在浏览器里做了什么、看到了什么，不要只丢一个截图。`;
+
+function asAction(v: unknown, hasUrl: boolean): Action | null {
+  if (v === undefined || v === null || v === '') return hasUrl ? 'open' : 'snapshot';
+  return (BROWSER_TOOL_ACTIONS as readonly string[]).includes(String(v)) ? (String(v) as Action) : null;
+}
+
+const ACTION_TEXT: Record<Action, string> = {
+  open: '打开网页',
+  snapshot: '读页面',
+  click: '点击',
+  type: '输入',
+  select: '选择',
+  press: '按键',
+  scroll: '滚动',
+  wait: '等待',
+  screenshot: '截图',
+  back: '后退',
+  forward: '前进',
+  reload: '刷新',
+};
+
+interface BridgeReply {
+  ok?: boolean;
+  url?: string;
+  title?: string;
+  message?: string;
+  page?: string;
+  text?: string;
+  tabOwner?: string;
+  viewport?: { width?: number; height?: number };
+  image?: string;
+  imageMime?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  png?: string;
+  shotNote?: string;
+  shotError?: string;
+  error?: string;
+}
+
 export function createBrowserTool(ctx: BrowserToolCtx) {
   return defineTool({
     name: 'browser',
-    label: '打开网页',
-    description:
-      '用内置浏览器打开一个网址，页面会出现在用户看得见的浏览器窗口里（每个会话一个独立浏览器，Cookies 和登录态互不共享），同时截图并读回页面标题和正文。可以打开外网链接，也可以打开自己刚在本地启动的服务（如 http://127.0.0.1:5173）来做真实界面验证。回答用户时要写清这次在浏览器里打开了什么、看到什么。',
+    label: '浏览器',
+    description: DESCRIPTION,
     parameters: Type.Object({
-      url: Type.String({ description: '要打开的网址，必须是 http:// 或 https://，例如 http://127.0.0.1:5173/' }),
-      width: Type.Optional(Type.Number({ description: '视口宽度，默认 1280' })),
-      height: Type.Optional(Type.Number({ description: '视口高度，默认 900' })),
-      waitMs: Type.Optional(Type.Number({ description: '打开后等多久再截图（毫秒），默认 800，页面有动画时可加大' })),
+      action: Type.Optional(
+        Type.Union(
+          BROWSER_TOOL_ACTIONS.map((a) => Type.Literal(a)),
+          { description: '要做的事，默认 open（传了 url 时）或 snapshot' },
+        ),
+      ),
+      url: Type.Optional(Type.String({ description: 'open 用：要打开的网址，必须是 http:// 或 https://' })),
+      ref: Type.Optional(Type.Number({ description: '元素编号：open / snapshot 返回的列表里 [编号]' })),
+      label: Type.Optional(Type.String({ description: '按看得见的文字找元素（按钮文字、输入框的标签或占位提示）' })),
+      selector: Type.Optional(Type.String({ description: 'CSS 选择器；wait 时表示等这个元素出现' })),
+      text: Type.Optional(Type.String({ description: 'type 用：要输入的文字；wait 时表示等这段文字出现' })),
+      value: Type.Optional(Type.String({ description: 'select 用：要选的选项文字或值' })),
+      key: Type.Optional(Type.String({ description: 'press 用：按键，如 Enter、Tab、Escape、Control+A' })),
+      direction: Type.Optional(Type.String({ description: 'scroll 用：down / up / left / right' })),
+      amount: Type.Optional(Type.Number({ description: 'scroll 用：滚动多少像素，默认一屏' })),
+      x: Type.Optional(Type.Number({ description: 'click 用：按坐标点击（截图上的像素）' })),
+      y: Type.Optional(Type.Number({ description: 'click 用：按坐标点击（截图上的像素）' })),
+      double: Type.Optional(Type.Boolean({ description: 'click 用：双击' })),
+      force: Type.Optional(Type.Boolean({ description: 'click 用：元素被挡住也照点' })),
+      clear: Type.Optional(Type.Boolean({ description: 'type 用：先清空原内容，默认 true' })),
+      submit: Type.Optional(Type.Boolean({ description: 'type 用：输入后按回车' })),
+      ms: Type.Optional(Type.Number({ description: 'wait 用：只等这么多毫秒（最多 15000）' })),
+      timeoutMs: Type.Optional(Type.Number({ description: 'wait 用：最多等多久，默认 10000' })),
+      width: Type.Optional(Type.Number({ description: 'open / screenshot 用：截图视口宽度（不传就是面板当前大小）' })),
+      height: Type.Optional(Type.Number({ description: 'open / screenshot 用：截图视口高度' })),
+      waitMs: Type.Optional(Type.Number({ description: 'open 用：打开后再多等多久（毫秒），页面有动画时可加大' })),
+      screenshot: Type.Optional(Type.Boolean({ description: '这一步做完要不要附截图；open / screenshot 默认要，其它默认不要' })),
     }),
     executionMode: 'sequential',
     execute: async (_id, params, signal) => {
       const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {}, isError: true });
+      const p = params as Record<string, unknown>;
 
-      const url = String(params.url ?? '').trim();
-      if (!/^https?:\/\//i.test(url)) return fail(`网址必须是 http:// 或 https:// 开头，收到的是：${url || '(空)'}`);
+      const url = typeof p.url === 'string' ? p.url.trim() : '';
+      const action = asAction(p.action, !!url);
+      if (!action) return fail(`action 只能是 ${BROWSER_TOOL_ACTIONS.join(' / ')}`);
+      if (action === 'open' && !/^https?:\/\//i.test(url)) return fail(`网址必须是 http:// 或 https:// 开头，收到的是：${url || '(空)'}`);
 
       const bridge = ctx.bridge ? ctx.bridge() : findBrowserBridge();
       if (!bridge) return fail(NO_BRIDGE_HINT);
@@ -80,61 +169,71 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
       const controller = new AbortController();
       const onAbort = () => controller.abort();
       signal?.addEventListener('abort', onAbort);
-      const timer = setTimeout(() => controller.abort(), ctx.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+      const waitBudget = action === 'wait' ? Math.min(30_000, Number(p.timeoutMs ?? p.ms ?? 10_000) || 10_000) : 0;
+      const timer = setTimeout(() => controller.abort(), (ctx.timeoutMs ?? DEFAULT_TIMEOUT_MS) + waitBudget);
+      const scope = ctx.scope();
+      const body: Record<string, unknown> = { taskId: ctx.taskId(), action, scope: scope.scope };
+      if (scope.runId) body.runId = scope.runId;
+      const label = ctx.actorLabel?.();
+      if (label) body.actorLabel = label;
+      for (const k of ['url', 'ref', 'label', 'selector', 'text', 'value', 'key', 'direction', 'amount', 'x', 'y', 'double', 'force', 'clear', 'submit', 'ms', 'timeoutMs', 'width', 'height', 'waitMs', 'screenshot']) {
+        if (p[k] !== undefined) body[k] = p[k];
+      }
 
       try {
-        const res = await fetch(`${bridge.baseUrl}/shot`, {
+        const res = await fetch(`${bridge.baseUrl}/act`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-bridge-token': bridge.token },
-          body: JSON.stringify({
-            taskId: ctx.taskId(),
-            url,
-            width: Number(params.width ?? 1280),
-            height: Number(params.height ?? 900),
-            waitMs: Number(params.waitMs ?? 800),
-          }),
+          body: JSON.stringify(body),
           signal: controller.signal,
         });
         const raw = await res.text();
-        if (!res.ok) return fail(`内置浏览器打不开这个网址（HTTP ${res.status}）：${raw.slice(0, 300)}`);
-
-        let data: { png?: string; title?: string; text?: string; url?: string; actions?: BridgeAction[] } = {};
+        let data: BridgeReply = {};
         try {
-          data = JSON.parse(raw) as typeof data;
+          data = JSON.parse(raw) as BridgeReply;
         } catch {
-          return fail(`内置浏览器返回了无法解析的内容：${raw.slice(0, 200)}`);
+          return fail(`内置浏览器返回了无法解析的内容（HTTP ${res.status}）：${raw.slice(0, 200)}`);
         }
-        if (!data.png) return fail('内置浏览器没有返回截图：' + raw.slice(0, 200));
+        if (!res.ok) {
+          const why = data.error ?? raw.slice(0, 300);
+          return fail(`${ACTION_TEXT[action]}没成功：${why}`);
+        }
 
-        const png = Buffer.from(data.png, 'base64');
-        if (png.length === 0) return fail('截图字节为空，可能是页面加载失败');
-
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const meta = await ctx.saveShot(ctx.taskId(), png, `browser-${stamp}.png`);
         const title = (data.title ?? '').trim() || '(无标题)';
-        const text = (data.text ?? '').replace(/\s+/g, ' ').trim();
-        // 步骤记录由桌面端会话浏览器直接上报（/api/tasks/:id/browser-actions），这里只用来给模型拼文字
-        const actions = Array.isArray(data.actions) ? data.actions : [];
-        ctx.onEvent({
-          t: 'browser_shot',
-          ...ctx.scope(),
-          url: data.url ?? url,
-          title,
-          attachment: meta,
-          text: text.slice(0, TEXT_EXCERPT),
-        });
-
-        const lines = [
-          `已在用户可见的内置浏览器里打开 ${data.url ?? url}`,
-          `标题：${title}`,
-          `截图已保存并显示在对话里（附件 ${meta.id}，${Math.round(png.length / 1024)} KB）`,
-        ];
-        if (actions.length > 0) {
-          lines.push(`浏览器步骤：${actions.map((a) => `${a.kind ?? 'open'} ${String(a.url ?? '')}`.trim()).join(' → ')}`);
+        const pageText = String(data.page ?? data.text ?? '');
+        const imageB64 = data.image ?? data.png;
+        const mime = data.imageMime === 'image/png' ? 'image/png' : 'image/jpeg';
+        let meta: AttachmentMeta | null = null;
+        if (imageB64) {
+          const img = Buffer.from(imageB64, 'base64');
+          if (img.length > 0) {
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            meta = await ctx.saveShot(ctx.taskId(), img, `browser-${stamp}.${mime === 'image/png' ? 'png' : 'jpg'}`);
+            ctx.onEvent({
+              t: 'browser_shot',
+              ...scope,
+              url: data.url ?? url,
+              title,
+              attachment: meta,
+              text: excerpt(pageText),
+            });
+          }
         }
-        if (text) lines.push(`正文开头：${text.slice(0, TEXT_EXCERPT)}`);
-        lines.push('回答用户时请用一句话说明这次在浏览器里打开了什么页面，不要只丢一个截图。');
-        return { content: [{ type: 'text' as const, text: lines.join('\n') }], details: {} };
+
+        const lines = [`${data.message ?? ACTION_TEXT[action]}（${data.tabOwner ? `${data.tabOwner}的标签页，` : ''}用户在浏览器面板里看得到）`];
+        if (pageText) lines.push(pageText);
+        if (meta) {
+          const size = data.imageWidth && data.imageHeight ? `${data.imageWidth}×${data.imageHeight}，` : '';
+          lines.push(`截图（${size}已显示在对话里，附件 ${meta.id}）见下图。坐标和 click 的 x / y 一致。`);
+          if (data.shotNote) lines.push(data.shotNote);
+        } else if (data.shotError) {
+          lines.push(`这次没截到图：${data.shotError}`);
+        }
+        const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
+          { type: 'text', text: lines.join('\n') },
+        ];
+        if (imageB64 && meta) content.push({ type: 'image', data: imageB64, mimeType: mime });
+        return { content, details: {} };
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (controller.signal.aborted) return fail(`内置浏览器操作超时或被中止：${msg}`);
@@ -145,4 +244,11 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
       }
     },
   });
+}
+
+/** 截图卡片下面给人看的一小段正文：取页面摘要里「正文摘录」之后的部分 */
+function excerpt(page: string): string {
+  const i = page.indexOf('正文摘录：');
+  const body = i >= 0 ? page.slice(i + '正文摘录：'.length) : page;
+  return body.replace(/\s+/g, ' ').trim().slice(0, TEXT_EXCERPT);
 }

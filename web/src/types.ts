@@ -5,6 +5,7 @@ export type {
   AttachmentMeta,
   AuditCounts,
   AuditIssue,
+  BrowserActionKind,
   ChangedFile,
   ChangesResult,
   ContextUsageInfo,

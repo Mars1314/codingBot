@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { api, getModels, getProjects, getProviders, getSettings, getTask, getTasks, uncommittedFiles } from './api';
+import { isSplitCapable } from './browserScene';
 import { desktop } from './platform';
 import { TaskSocket } from './socket';
 import type {
@@ -24,7 +25,10 @@ interface State {
   projects: ProjectInfo[];
   tasks: TaskRecord[];
   currentId: string; // 'new' 表示首页
-  tab: string; // 顶部标签：chat | browser …
+  /** 每个任务的浏览器面板开没开（任务页右侧，和对话左右并排） */
+  browserPanes: Record<string, boolean>;
+  /** 面板收着时模型打开了网页：浏览器按钮上亮个点提醒 */
+  browserAttention: Record<string, boolean>;
   events: Record<string, StoredEvent[]>;
   context: Record<string, ContextUsageInfo | null>;
   settingsOpen: boolean;
@@ -47,11 +51,12 @@ type Action =
   | { type: 'draftProject'; path: string }
   | { type: 'toast'; text: string | null }
   | { type: 'online'; online: boolean }
-  | { type: 'tab'; tab: string }
+  | { type: 'browserPane'; id: string; open: boolean }
+  | { type: 'browserAttention'; id: string; on: boolean }
   | { type: 'removeTask'; id: string };
 
 const initial: State = {
-  settings: null, models: [], providers: [], projects: [], tasks: [], currentId: 'new', tab: 'chat', events: {}, context: {},
+  settings: null, models: [], providers: [], projects: [], tasks: [], currentId: 'new', browserPanes: {}, browserAttention: {}, events: {}, context: {},
   settingsOpen: false, draftProject: '', toast: null, online: false,
 };
 
@@ -153,9 +158,13 @@ function reducer(s: State, a: Action): State {
     case 'projects':
       return { ...s, projects: a.projects };
     case 'select':
-      return { ...s, currentId: a.id, tab: 'chat' };
-    case 'tab':
-      return { ...s, tab: a.tab };
+      return { ...s, currentId: a.id };
+    case 'browserPane': {
+      const attention = a.open && s.browserAttention[a.id] ? { ...s.browserAttention, [a.id]: false } : s.browserAttention;
+      return { ...s, browserPanes: { ...s.browserPanes, [a.id]: a.open }, browserAttention: attention };
+    }
+    case 'browserAttention':
+      return s.browserAttention[a.id] === a.on ? s : { ...s, browserAttention: { ...s.browserAttention, [a.id]: a.on } };
     case 'task': {
       const exists = s.tasks.some((t) => t.id === a.task.id);
       const prev = s.events[a.task.id] ?? [];
@@ -187,7 +196,9 @@ function reducer(s: State, a: Action): State {
     case 'removeTask': {
       const { [a.id]: _removed, ...rest } = s.events;
       const back = s.currentId === a.id;
-      return { ...s, tasks: s.tasks.filter((t) => t.id !== a.id), events: rest, currentId: back ? 'new' : s.currentId, tab: back ? 'chat' : s.tab };
+      const { [a.id]: _pane, ...panes } = s.browserPanes;
+      const { [a.id]: _attention, ...attention } = s.browserAttention;
+      return { ...s, tasks: s.tasks.filter((t) => t.id !== a.id), events: rest, currentId: back ? 'new' : s.currentId, browserPanes: panes, browserAttention: attention };
     }
   }
 }
@@ -225,8 +236,10 @@ export interface Actions {
   pickFolder: () => Promise<void>;
   openInExplorer: (path: string) => Promise<void>;
   openSettings: (open: boolean) => void;
-  /** 切顶部标签：chat（对话）/ browser（内置浏览器） */
-  setTab: (tab: string) => void;
+  /** 展开 / 收起某个任务的浏览器面板 */
+  setBrowserPane: (taskId: string, open: boolean) => void;
+  /** 模型在某个任务里打开了网页：放得下两栏就展开面板，放不下就在浏览器按钮上提醒 */
+  browserOpened: (taskId: string) => void;
   toast: (text: string | null) => void;
 }
 
@@ -378,12 +391,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } else if (k === ',') {
         e.preventDefault();
         dispatch({ type: 'settingsOpen', open: true });
-      } else if (k === '1') {
+      } else if ((k === '1' || k === '2') && stateRef.current.currentId !== 'new' && desktop()) {
+        // Ctrl+1 收起浏览器回到对话，Ctrl+2 展开 / 收起浏览器面板
         e.preventDefault();
-        dispatch({ type: 'tab', tab: 'chat' });
-      } else if (k === '2' && stateRef.current.currentId !== 'new') {
-        e.preventDefault();
-        dispatch({ type: 'tab', tab: 'browser' });
+        const id = stateRef.current.currentId;
+        dispatch({ type: 'browserPane', id, open: k === '2' ? !stateRef.current.browserPanes[id] : false });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -490,7 +502,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           fail(e);
         }
       },
-      setTab: (tab) => dispatch({ type: 'tab', tab }),
+      setBrowserPane: (taskId, open) => dispatch({ type: 'browserPane', id: taskId, open }),
+      browserOpened: (taskId) => {
+        if (stateRef.current.browserPanes[taskId]) return;
+        if (isSplitCapable()) dispatch({ type: 'browserPane', id: taskId, open: true });
+        else dispatch({ type: 'browserAttention', id: taskId, on: true });
+      },
       resolveApproval: async (taskId, approvalId, decision, feedback) => {
         try {
           await api('POST', `/api/tasks/${taskId}/approvals/${approvalId}`, { decision, feedback });

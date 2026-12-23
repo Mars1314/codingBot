@@ -12,42 +12,112 @@ export interface DesktopApi {
   /** 主进程请求弹关闭确认框；busy 为正在运行的任务数 */
   onQuitPrompt(cb: (info: { busy: number }) => void): () => void;
   onOpenTask(cb: (taskId: string) => void): () => void;
-  /** 某个会话浏览器的轻量状态（不截屏） */
-  browserState?(
+  /** 某个会话浏览器的状态（不截屏），用 readBrowserState 整理后再用 */
+  browserState?(taskId: string): Promise<unknown>;
+  /** 当前标签页的画面（弹窗盖住面板时拿来垫底） */
+  browserSnapshot(
     taskId: string,
-  ): Promise<{ ok: boolean; open?: boolean; url?: string; title?: string; loading?: boolean; canGoBack?: boolean; canGoForward?: boolean; error?: string }>;
-  /** 某个会话浏览器的实时画面（面板轮询用） */
-  browserSnapshot(taskId: string): Promise<{ ok: boolean; png?: string; url?: string; title?: string; loading?: boolean; at?: number; error?: string }>;
-  /** 关掉某个会话的浏览器窗口 */
+    opts?: { format?: 'png' | 'jpeg' },
+  ): Promise<{ ok: boolean; png?: string; mime?: string; url?: string; title?: string; loading?: boolean; at?: number; error?: string }>;
+  /** 关掉某个会话的浏览器 */
   browserClose(taskId: string): Promise<{ ok: boolean; error?: string }>;
   /** 任务被删：关掉它的浏览器并释放状态 */
   browserDrop(taskId: string): Promise<{ ok: boolean; error?: string }>;
-  /** 同步界面布局：当前任务 / 当前标签 / 浏览器内容区（窗口内坐标），主进程据此挂/摘内嵌浏览器视图 */
+  /** 同步界面布局：当前任务 / 面板是否显示 / 面板内容区（窗口内坐标） */
   browserScene(scene: {
-    taskId: string | null;
-    tab: string;
-    bounds?: { x: number; y: number; width: number; height: number };
+    taskId?: string | null;
+    visible?: boolean;
+    bounds?: { x: number; y: number; width: number; height: number } | null;
   }): Promise<{ ok: boolean; error?: string }>;
-  /** 地址栏「打开」：在指定会话里导航（只允许 http/https） */
-  browserNavigate(taskId: string, url: string): Promise<{ ok: boolean; url?: string; title?: string; error?: string }>;
+  /** 地址栏回车：在用户自己的标签页里打开（只允许 http/https） */
+  browserNavigate(taskId: string, url: string): Promise<{ ok: boolean; url?: string; tabId?: string; error?: string }>;
   /** 工具栏：后退 / 前进 / 刷新 / 停止 */
   browserControl(taskId: string, action: 'back' | 'forward' | 'reload' | 'stop'): Promise<{ ok: boolean; error?: string }>;
-  /** 当前亮着的是哪个会话的浏览器 */
+  /** 标签栏：切换 / 关闭 / 新建 */
+  browserTab?(taskId: string, op: 'select' | 'close' | 'new', tabId?: string): Promise<{ ok: boolean; tabId?: string; error?: string }>;
+  /** 当前显示在面板里的是哪个会话的浏览器 */
   browserActive(): Promise<{ taskId: string | null }>;
-  /** 主进程让界面切到某个任务的浏览器标签（模型打开了网页） */
-  onBrowserFocusTask(cb: (taskId: string) => void): () => void;
-  /** 浏览器状态变化（加载中 / 标题变了 / 切到了别的会话） */
-  onBrowserState(
-    cb: (s: {
-      taskId: string;
-      active: boolean;
-      url: string;
-      title: string;
-      loading: boolean;
-      canGoBack: boolean;
-      canGoForward: boolean;
-    }) => void,
-  ): () => void;
+  /** 模型在某个会话里打开了网页（界面据此展开浏览器面板，不切换会话） */
+  onBrowserAgentOpened?(cb: (taskId: string) => void): () => void;
+  /** 浏览器状态变化（标签页、加载、标题、出错、模型正在操作），用 readBrowserState 整理 */
+  onBrowserState(cb: (s: unknown) => void): () => void;
+}
+
+export interface BrowserTabInfo {
+  id: string;
+  title: string;
+  url: string;
+  loading: boolean;
+  owner: 'user' | 'supervisor' | 'worker';
+  ownerLabel: string;
+  busy: boolean;
+}
+
+/** 一个会话的浏览器状态（主进程推送，结构见 desktop/src/sessionBrowser.ts 的 BrowserTaskState） */
+export interface BrowserTaskState {
+  taskId: string;
+  open: boolean;
+  shown: boolean;
+  tabs: BrowserTabInfo[];
+  activeTabId: string | null;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  error: { code: number; description: string; url: string } | null;
+  agent: { tabId: string; actor: string; action: string; detail: string; startedAt: number } | null;
+}
+
+export const EMPTY_BROWSER_STATE = (taskId: string): BrowserTaskState => ({
+  taskId,
+  open: false,
+  shown: false,
+  tabs: [],
+  activeTabId: null,
+  url: '',
+  title: '',
+  loading: false,
+  canGoBack: false,
+  canGoForward: false,
+  error: null,
+  agent: null,
+});
+
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+
+/** 主进程推来的状态是跨进程数据：逐字段校验，缺的补默认值 */
+export function readBrowserState(raw: unknown): BrowserTaskState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.taskId !== 'string' || !o.taskId) return null;
+  const tabs: BrowserTabInfo[] = Array.isArray(o.tabs)
+    ? o.tabs.flatMap((t): BrowserTabInfo[] => {
+        if (!t || typeof t !== 'object') return [];
+        const x = t as Record<string, unknown>;
+        if (typeof x.id !== 'string') return [];
+        const owner = x.owner === 'user' || x.owner === 'worker' ? x.owner : 'supervisor';
+        return [{ id: x.id, title: str(x.title), url: str(x.url), loading: x.loading === true, owner, ownerLabel: str(x.ownerLabel), busy: x.busy === true }];
+      })
+    : [];
+  const err = o.error && typeof o.error === 'object' ? (o.error as Record<string, unknown>) : null;
+  const agent = o.agent && typeof o.agent === 'object' ? (o.agent as Record<string, unknown>) : null;
+  return {
+    taskId: o.taskId,
+    open: o.open === true || tabs.length > 0,
+    shown: o.shown === true,
+    tabs,
+    activeTabId: typeof o.activeTabId === 'string' ? o.activeTabId : null,
+    url: str(o.url),
+    title: str(o.title),
+    loading: o.loading === true,
+    canGoBack: o.canGoBack === true,
+    canGoForward: o.canGoForward === true,
+    error: err ? { code: Number(err.code ?? 0), description: str(err.description) || '加载失败', url: str(err.url) } : null,
+    agent: agent
+      ? { tabId: str(agent.tabId), actor: str(agent.actor), action: str(agent.action), detail: str(agent.detail), startedAt: Number(agent.startedAt ?? 0) }
+      : null,
+  };
 }
 
 declare global {

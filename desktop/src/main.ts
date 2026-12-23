@@ -2,6 +2,8 @@ import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { createWriteStream, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { WriteStream } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { isAllowedOpenPath, isExternalHttpUrl, isTrustedSender } from './security.js';
@@ -99,14 +101,25 @@ let browserBridge: BridgeHandle | null = null;
 /** 会话浏览器：每个任务一个可见窗口，切会话跟着切 */
 let browsers: SessionBrowserManager | null = null;
 
-/** 把浏览器的一步操作转成对话事件：用户能在时间线里看到「它打开了什么、加载完成没有」 */
+/** 把浏览器的一步操作记进任务：浏览器面板的操作记录按它显示，刷新页面、重启后也看得到 */
 async function reportBrowserAction(ev: SessionBrowserEvent): Promise<void> {
   if (port === null) return;
   try {
     await fetch(`http://127.0.0.1:${port}/api/tasks/${encodeURIComponent(ev.taskId)}/browser-actions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ kind: ev.kind, detail: ev.detail, url: ev.url, ...(ev.title ? { title: ev.title } : {}) }),
+      body: JSON.stringify({
+        kind: ev.kind,
+        detail: ev.detail,
+        url: ev.url,
+        ...(ev.title ? { title: ev.title } : {}),
+        ...(ev.sender ? { sender: ev.sender } : {}),
+        ...(ev.scope ? { scope: ev.scope } : {}),
+        ...(ev.runId ? { runId: ev.runId } : {}),
+        ...(ev.actor ? { actor: ev.actor } : {}),
+        ...(ev.tabId ? { tabId: ev.tabId } : {}),
+        ...(typeof ev.ok === 'boolean' ? { ok: ev.ok } : {}),
+      }),
     });
   } catch {
     /* 服务还没起来 / 已经退出：浏览器本身照常工作，只是这条记录丢了 */
@@ -118,8 +131,8 @@ async function ensureBrowserBridge(): Promise<void> {
   try {
     browsers = new SessionBrowserManager({
       onEvent: (ev) => void reportBrowserAction(ev),
-      // 用户让模型打开网页时，主界面自动切到这个会话、这个标签，用户不会错过
-      focusTask: (taskId) => win?.webContents.send('browser:focusTask', taskId),
+      // 模型打开了网页：界面展开这个会话的浏览器面板，但不切换会话、不打断用户
+      agentOpened: (taskId) => win?.webContents.send('browser:agentOpened', taskId),
     });
     browsers.bindMainWindow(() => win);
     // 操作记录统一由会话浏览器管理器的 onEvent 上报（单一来源，避免同一动作记录两遍）
@@ -323,25 +336,30 @@ function registerIpc() {
       // cancel：什么都不做，窗口保持原样
     }),
   );
-  // 会话浏览器：面板轮询取截图 / 用户在面板里关闭 / 主界面切到某个会话
+  // 会话浏览器：状态 / 垫底画面 / 布局同步 / 地址栏 / 工具栏 / 标签栏
+  const browserTaskId = (raw: unknown): string => {
+    const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+    return String((o ? o.taskId : raw) ?? '').trim();
+  };
   ipcMain.handle(
     'browser:state',
     guard((_e, rawId: unknown) => {
       if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
-      const taskId = String(rawId ?? '').trim();
+      const taskId = browserTaskId(rawId);
       if (!taskId) return { ok: false, error: '缺少会话 id' };
       return browsers.getState(taskId);
     }),
   );
   ipcMain.handle(
     'browser:snapshot',
-    guard(async (_e, rawId: unknown) => {
+    guard(async (_e, rawId: unknown, rawOpts: unknown) => {
       if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
-      const taskId = String(rawId ?? '').trim();
+      const taskId = browserTaskId(rawId);
       if (!taskId) return { ok: false, error: '缺少会话 id' };
+      const o = rawOpts && typeof rawOpts === 'object' ? (rawOpts as Record<string, unknown>) : {};
       try {
-        const shot = await browsers.capture(taskId);
-        return shot ? { ok: true, ...shot } : { ok: false, error: '这个会话还没有打开过浏览器' };
+        const shot = await browsers.capture(taskId, { format: o.format === 'jpeg' ? 'jpeg' : 'png' });
+        return shot ? { ok: true, ...shot } : { ok: false, error: '这个会话还没有打开过网页' };
       } catch (e) {
         return { ok: false, error: (e as Error).message };
       }
@@ -350,44 +368,46 @@ function registerIpc() {
   ipcMain.handle(
     'browser:close',
     guard((_e, rawId: unknown) => {
-      const taskId = String(rawId ?? '').trim();
+      const taskId = browserTaskId(rawId);
       if (!taskId) return { ok: false, error: '缺少会话 id' };
       browsers?.close(taskId);
       return { ok: true };
     }),
   );
   /**
-   * 界面布局同步：当前任务 / 当前标签（chat|browser|…）/ 浏览器内容区（窗口内坐标）。
-   * 只有「浏览器标签 + 有内容区」时才把会话浏览器视图挂上去，切走就摘下来（状态保留）。
+   * 界面布局同步：当前任务 / 浏览器面板是否显示 / 面板内容区（窗口内坐标）。
+   * 面板显示且有内容区时才把当前标签页贴上去，否则设成不可见（页面状态保留，模型照样能操作）。
    */
   ipcMain.handle(
     'browser:scene',
     guard((_e, scene: unknown) => {
       if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
       const o = scene && typeof scene === 'object' ? (scene as Record<string, unknown>) : {};
-      const taskId = typeof o.taskId === 'string' && o.taskId && o.taskId !== 'new' ? o.taskId : null;
-      const tab = typeof o.tab === 'string' ? o.tab.slice(0, 24) : 'chat';
-      const raw = o.bounds && typeof o.bounds === 'object' ? (o.bounds as Record<string, unknown>) : null;
-      const bounds =
-        raw && [raw.x, raw.y, raw.width, raw.height].every((n) => typeof n === 'number' && Number.isFinite(n))
-          ? { x: Number(raw.x), y: Number(raw.y), width: Number(raw.width), height: Number(raw.height) }
-          : undefined;
-      browsers.setScene({ taskId, tab, ...(bounds ? { bounds } : {}) });
+      const patch: { taskId?: string | null; visible?: boolean; bounds?: { x: number; y: number; width: number; height: number } | null } = {};
+      if ('taskId' in o) patch.taskId = typeof o.taskId === 'string' && o.taskId && o.taskId !== 'new' ? o.taskId : null;
+      if (typeof o.visible === 'boolean') patch.visible = o.visible;
+      if ('bounds' in o) {
+        const raw = o.bounds && typeof o.bounds === 'object' ? (o.bounds as Record<string, unknown>) : null;
+        patch.bounds =
+          raw && [raw.x, raw.y, raw.width, raw.height].every((n) => typeof n === 'number' && Number.isFinite(n))
+            ? { x: Number(raw.x), y: Number(raw.y), width: Number(raw.width), height: Number(raw.height) }
+            : null;
+      }
+      browsers.setScene(patch);
       return { ok: true };
     }),
   );
   ipcMain.handle('browser:active', guard(() => ({ taskId: browsers?.getActive() ?? null })));
-  /** 地址栏「打开」：在当前会话里导航（只有 http/https） */
+  /** 地址栏回车：在用户自己的标签页里打开（只有 http/https），不等加载完 */
   ipcMain.handle(
     'browser:navigate',
-    guard(async (_e, raw: unknown) => {
+    guard((_e, raw: unknown) => {
       if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
       const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
       const taskId = String(o.taskId ?? '').trim();
       if (!taskId) return { ok: false, error: '缺少会话 id' };
       try {
-        const out = await browsers.navigateInput(taskId, String(o.url ?? ''));
-        return { ok: true, url: out.url, title: out.title };
+        return browsers.navigateInput(taskId, String(o.url ?? ''));
       } catch (e) {
         return { ok: false, error: (e as Error).message };
       }
@@ -408,10 +428,27 @@ function registerIpc() {
       return browsers.control(taskId, action);
     }),
   );
+  /** 标签栏：切换 / 关闭 / 新建 */
+  ipcMain.handle(
+    'browser:tab',
+    guard((_e, raw: unknown) => {
+      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const taskId = String(o.taskId ?? '').trim();
+      const op = String(o.op ?? '');
+      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      if (op !== 'select' && op !== 'close' && op !== 'new') return { ok: false, error: '不认识的操作' };
+      try {
+        return browsers.tabOp(taskId, op, typeof o.tabId === 'string' ? o.tabId : undefined);
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    }),
+  );
   ipcMain.handle(
     'browser:drop',
     guard((_e, rawId: unknown) => {
-      const taskId = String(rawId ?? '').trim();
+      const taskId = browserTaskId(rawId);
       if (taskId) browsers?.close(taskId);
       return { ok: true };
     }),
@@ -493,8 +530,8 @@ function showMainWindow() {
 async function requestQuitConfirm() {
   if (!win) return;
   showMainWindow();
-  // 先摘下原生浏览器视图，避免挡住应用内退出确认弹窗
-  browsers?.setScene({ taskId: null, tab: 'chat' });
+  // 先把网页设成不可见，避免挡住应用内退出确认弹窗（弹窗关掉后界面会重新报告布局）
+  browsers?.setScene({ visible: false });
   const busy = await busyTaskCount();
   const url = win.webContents.getURL();
   if (port !== null && url.startsWith(`http://127.0.0.1:${port}/`)) {
@@ -625,10 +662,10 @@ async function runShots(dir: string) {
     for (const t of sorted) {
       await goto(`#/task/${t.id}`);
       await shoot(`${String(++idx + 1).padStart(2, '0')}-task-${t.status}`);
-      // 顺手截一张这个任务的「浏览器」标签：页面还没打开时是引导页，打开过就能看到内嵌网页和步骤条
+      // 顺手截一张这个任务展开浏览器面板的样子：页面还没打开时是引导页，打开过就能看到内嵌网页和操作记录
       await win!.webContents
         .executeJavaScript(
-          "(() => { const btns = [...document.querySelectorAll('nav[aria-label=\"视图标签\"] button')]; const b = btns.find((x) => (x.textContent || '').includes('浏览器')); if (b && !b.disabled) { b.click(); return true; } return false; })()",
+          "(() => { const b = document.querySelector('[data-browser-toggle]'); if (b && b.getAttribute('aria-pressed') !== 'true') { b.click(); return true; } return false; })()",
         )
         .catch(() => undefined);
       await new Promise((r) => setTimeout(r, 900));
@@ -646,42 +683,24 @@ async function runShots(dir: string) {
   app.exit(result.ok ? 0 : 1);
 }
 
-/**
- * 验收：把浏览器嵌进主界面截图。
- * 用独立的 HOME 跑（不碰用户真实会话）：灌一个演示会话 → 让服务端记浏览器事件 →
- * 通过会话浏览器（和模型走的同一条路径）打开一个真实网页 → 截主界面的「浏览器」标签。
- */
-async function runEmbedShot(dir: string) {
-  const deadline = Date.now() + 60000;
-  while (port === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 300));
-  const result: Record<string, unknown> = { ok: false, port };
-  if (port === null || !win) {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ ...result, error: '服务没有起来' }, null, 2));
-    quitting = true;
-    app.exit(1);
-    return;
-  }
-  mkdirSync(dir, { recursive: true });
-  const base = `http://127.0.0.1:${port}`;
-  // 必须符合服务端任务 id 规则：t_ + 6~40 位小写字母或数字
-  const taskId = 't_demo4browser';
+/** 验收用的演示会话 id（必须符合服务端任务 id 规则：t_ + 6~40 位小写字母或数字） */
+const EMBED_TASK_ID = 't_demo4browser';
+
+/** 验收前把演示会话写进数据目录：服务端启动时才会加载已有任务，所以要在启动服务之前写 */
+function seedEmbedTask(): void {
+  const taskId = EMBED_TASK_ID;
   const now = Date.now();
-  // 直接写成服务端 task.json 的形状（不跨包引用类型，免得 desktop 的 rootDir 被打穿）
   const task = {
     id: taskId,
-    title: '演示：内置浏览器嵌在程序里',
-    projectPath: 'C:\\Users\\Administrator\\Desktop\\codingBot',
-    workDir: 'C:\\Users\\Administrator\\Desktop\\codingBot',
+    title: '演示：浏览器面板和模型操作网页',
+    projectPath: DATA_DIR,
+    workDir: DATA_DIR,
     isolation: 'none',
     branch: null,
     status: 'idle',
     createdAt: now,
     updatedAt: now,
-    models: {
-      supervisor: { provider: 'demo', modelId: 'demo' },
-      worker: { provider: 'demo', modelId: 'demo' },
-    },
+    models: { supervisor: { provider: 'demo', modelId: 'demo' }, worker: { provider: 'demo', modelId: 'demo' } },
     cost: { supervisor: 0, worker: 0 },
     supervisorSessionFile: null,
     workerRuns: [],
@@ -699,97 +718,224 @@ async function runEmbedShot(dir: string) {
   writeFileSync(path.join(taskDir, 'task.json'), JSON.stringify(task, null, 2), 'utf8');
   writeFileSync(
     path.join(taskDir, 'events.jsonl'),
-    JSON.stringify({
-      taskId,
-      seq: 1,
-      ts: now - 60_000,
-      event: { t: 'user_message', text: '打开 https://www.baidu.com/ 看看页面对不对' },
-    }) + '\n',
+    [
+      { seq: 1, ts: now - 60_000, event: { t: 'user', text: '打开本地的注册页，填一个邮箱提交，看看提示对不对' } },
+      { seq: 2, ts: now - 59_000, event: { t: 'assistant_end', scope: 'supervisor', text: '好的，我在右边的浏览器里打开注册页，填邮箱后提交，再看页面给出的提示。' } },
+    ]
+      .map((e) => JSON.stringify({ taskId, ...e }))
+      .join('\n') + '\n',
     'utf8',
   );
+}
 
-  const record = (kind: string, detail: string, url: string, title?: string) =>
-    fetch(`${base}/api/tasks/${taskId}/browser-actions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ kind, detail, url, ...(title ? { title } : {}) }),
-    }).catch(() => undefined);
+/**
+ * 验收：浏览器面板 + 模型操作网页，真实渲染截图。
+ * 用独立的数据目录跑（CODINGBOT_HOME 指向临时目录，不碰用户真实会话）：灌一个演示会话 →
+ * 在本机起一个演示网页 → 走和模型同一条路径（会话浏览器的 act）打开、读页面、输入、点击、截图 →
+ * 分别在几种窗口宽度下截主窗口，并在面板收起、窗口隐藏时再操作一次，确认后台也能用。
+ */
+async function runEmbedShot(dir: string) {
+  const deadline = Date.now() + 60000;
+  while (port === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 300));
+  const result: Record<string, unknown> = { ok: false, port };
+  mkdirSync(dir, { recursive: true });
+  const finish = async () => {
+    result.logTail = logTail.slice(-1200);
+    writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2));
+    quitting = true;
+    await stopServer();
+    app.exit(result.ok ? 0 : 1);
+  };
+  if (port === null || !win || !browsers) {
+    result.error = '服务或会话浏览器没有起来';
+    await finish();
+    return;
+  }
+  const mgr = browsers;
+  const base = `http://127.0.0.1:${port}`;
+  const taskId = EMBED_TASK_ID;
+
+  // 演示网页：一个表单、一个结果区、一个新窗口链接
+  const page = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>注册 · 演示站</title>
+<style>body{font:15px system-ui,'Microsoft YaHei';margin:0;background:#f6f7fb;color:#1f2430}main{max-width:520px;margin:48px auto;background:#fff;border-radius:14px;padding:28px 32px;box-shadow:0 8px 30px rgba(0,0,0,.08)}
+h1{font-size:22px;margin:0 0 18px}label{display:block;margin:14px 0 6px;font-weight:600}input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cfd5e3;border-radius:8px;font-size:15px}
+button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#2d6cdf;color:#fff;font-size:15px;cursor:pointer}#msg{margin-top:16px;min-height:22px;color:#18794e}a{color:#2d6cdf}</style></head>
+<body><main><h1>注册账号</h1><form id="f"><label for="email">邮箱</label><input id="email" placeholder="you@example.com">
+<label for="name">昵称</label><input id="name" placeholder="怎么称呼你"><button type="submit">提交注册</button></form>
+<div id="msg"></div><p><a href="/next" target="_blank">在新窗口打开下一页</a></p></main>
+<script>document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();const v=document.getElementById('email').value;document.getElementById('msg').textContent=v.includes('@')?'注册成功：'+v:'邮箱格式不对';});</script></body></html>`;
+  const next = `<!doctype html><html><head><meta charset="utf-8"><title>第二页 · 演示站</title></head><body style="font:15px system-ui;padding:40px"><h1>第二页</h1><p>新窗口链接在当前标签页打开了。</p></body></html>`;
+  const demo = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(req.url === '/next' ? next : page);
+  });
+  await new Promise<void>((r) => demo.listen(0, '127.0.0.1', () => r()));
+  const demoUrl = `http://127.0.0.1:${(demo.address() as AddressInfo).port}/`;
+
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const js = <T>(code: string): Promise<T | null> => win!.webContents.executeJavaScript(code).catch(() => null) as Promise<T | null>;
+  const shotWindow = async (): Promise<Buffer | null> => {
+    try {
+      const id = win!.getMediaSourceId();
+      const b = win!.getBounds();
+      const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: Math.round(b.width * 1.25), height: Math.round(b.height * 1.25) } });
+      const src = sources.find((s) => s.id === id) ?? sources.find((s) => s.name.includes('码班'));
+      if (src && !src.thumbnail.isEmpty()) return src.thumbnail.toPNG();
+    } catch {
+      /* 退回到 WebContents 截图（不含内嵌网页） */
+    }
+    try {
+      return (await win!.webContents.capturePage()).toPNG();
+    } catch {
+      return null;
+    }
+  };
+  const save = async (name: string) => {
+    await sleep(700);
+    const png = await shotWindow();
+    if (png) writeFileSync(path.join(dir, `${name}.png`), png);
+  };
+  const steps: Array<Record<string, unknown>> = [];
+  const act = async (label: string, req: Omit<Parameters<SessionBrowserManager['act']>[0], 'taskId' | 'actor'>) => {
+    const t0 = Date.now();
+    try {
+      const out = await mgr.act({ taskId, actor: { scope: 'supervisor', label: '班头' }, ...req });
+      if (out.shot) writeFileSync(path.join(dir, `agent-${label}.jpg`), out.shot.data);
+      steps.push({
+        label,
+        ok: true,
+        ms: Date.now() - t0,
+        message: out.message,
+        url: out.url,
+        viewport: out.viewport,
+        shot: out.shot ? `${out.shot.width}x${out.shot.height}${out.shotNote ? '（后台重开）' : ''}` : out.shotError ?? null,
+      });
+      return out;
+    } catch (e) {
+      steps.push({ label, ok: false, ms: Date.now() - t0, error: (e as Error).message });
+      return null;
+    }
+  };
 
   try {
-    if (browsers) {
-      await record('open', '正在打开 https://www.baidu.com/', 'https://www.baidu.com/');
-      await browsers.open({ taskId, url: 'https://www.baidu.com/', waitMs: 1500, sender: 'agent' });
-      await record('loaded', '加载完成：百度一下，你就知道', 'https://www.baidu.com/', '百度一下，你就知道');
-    }
-    // 主进程自己驱动：先确保页面加载完演示会话，再点真实的「浏览器」标签（与用户操作同一路径）
-    const goto = async (hash: string) => {
-      await win!.webContents.loadURL('about:blank').catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 200));
-      await win!.webContents.loadURL(`${base}/${hash}`).catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 2600));
-    };
-    await goto(`#/task/${taskId}`);
-    const tabResult = await win.webContents
-      .executeJavaScript(
-        "(() => { const b = [...document.querySelectorAll('nav[aria-label=\"视图标签\"] button')].find((x) => (x.textContent || '').includes('浏览器')); if (!b) return 'no-tab'; if (b.disabled) return 'disabled'; b.click(); return 'clicked'; })()",
-      )
-      .catch(() => 'error');
-    result.tabClick = tabResult;
-    await new Promise((r) => setTimeout(r, 4000));
-    // 整窗（含内嵌视图）：截图模式的窗口是隐藏的，先无害显示，等系统合成出子视图（网页是白底，不是深色）
-    let png: Buffer | null = null;
     if (!win.isVisible()) win.showInactive();
-    const shotWindow = async (): Promise<Buffer | null> => {
-      try {
-        const id = win!.getMediaSourceId();
-        const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 1702, height: 1078 } });
-        const src = sources.find((s) => s.id === id) ?? sources.find((s) => s.name.includes('码班'));
-        if (src && !src.thumbnail.isEmpty()) return src.thumbnail.toPNG();
-      } catch {
-        /* 退回到下面的 WebContents 截图 */
-      }
-      try {
-        return (await win!.webContents.capturePage()).toPNG();
-      } catch {
-        return null;
-      }
-    };
-    // 最多等 12 秒：网页白底出现说明子视图已经合成进来
-    for (let i = 0; i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 600));
-      const shot = await shotWindow();
-      if (!shot || shot.length < 200) continue;
-      const p = nativeImage.createFromBuffer(shot);
-      const size = p.getSize();
-      const mid = p.crop({ x: Math.round(size.width * 0.55), y: Math.round(size.height * 0.3), width: 40, height: 40 }).toBitmap();
-      // 中间偏右区域：百度页面是白色，没合成时是深色
-      let bright = 0;
-      for (let k = 0; k < mid.length; k += 4) bright += mid[k] + mid[k + 1] + mid[k + 2];
-      if (bright / (mid.length / 4) > 380) {
-        png = shot;
-        break;
-      }
-      png = png ?? shot;
+    win.setSize(1360, 860);
+    await win.webContents.loadURL('about:blank').catch(() => undefined);
+    await win.webContents.loadURL(`${base}/#/task/${taskId}`).catch(() => undefined);
+    await sleep(2600);
+
+    // 1) 模型打开网页：界面应该自己展开浏览器面板，对话仍在左边
+    const opened = await act('open', { action: 'open', url: demoUrl });
+    await sleep(800);
+    result.paneAfterOpen = await js('!!document.querySelector("[data-browser-pane]")');
+    const snap = await act('snapshot', { action: 'snapshot' });
+    result.snapshotHead = snap?.page.split('\n').slice(0, 12).join('\n') ?? null;
+    const emailRef = Number(/\[(\d+)\] textbox "邮箱"/.exec(snap?.page ?? '')?.[1] ?? NaN);
+    await act('type-email', { action: 'type', target: Number.isFinite(emailRef) ? { ref: emailRef } : { label: '邮箱' }, text: 'demo@maban.dev' });
+    await act('type-name', { action: 'type', target: { label: '昵称' }, text: '码班' });
+    const clicked = await act('click-submit', { action: 'click', target: { label: '提交注册' }, screenshot: true });
+    result.afterSubmit = /注册成功：demo@maban\.dev/.test(clicked?.page ?? '');
+    await save('01-split-1360');
+
+    // 2) 几种窗口宽度
+    for (const [w, h] of [[1280, 800], [1600, 900], [1920, 1080]] as const) {
+      win.setSize(w, h);
+      await sleep(900);
+      await save(`02-split-${w}`);
     }
-    if (!SELF_TEST && !EMBED_SHOT) win.hide();
-    if (png) writeFileSync(path.join(dir, 'browser-embed.png'), png);
-    const snap = await browsers?.capture(taskId);
-    if (snap?.png) writeFileSync(path.join(dir, 'browser-view.png'), Buffer.from(snap.png, 'base64'));
-    const scene = browsers?.getScene();
-    const diag = browsers?.debugState();
-    result.view = snap ? { url: snap.url, title: snap.title, loading: snap.loading } : null;
-    result.scene = scene ?? null;
-    result.diag = diag ?? null;
-    result.actions = browsers?.getActions(taskId).map((a) => a.kind) ?? [];
-    result.ok = !!png && !!snap && scene?.tab === 'browser';
+    win.setSize(1360, 860);
+    await sleep(600);
+
+    // 3) 窄窗口：浏览器盖在对话上
+    win.setSize(1000, 760);
+    await sleep(900);
+    result.narrowMode = await js('document.querySelector("[data-browser-pane]")?.getAttribute("data-mode") ?? null');
+    await save('03-overlay-1000');
+    win.setSize(1360, 860);
+    await sleep(800);
+
+    // 4) 新窗口链接在当前标签页打开
+    await act('click-new-window-link', { action: 'click', target: { label: '在新窗口打开下一页' } });
+    await sleep(600);
+    result.newWindowStayed = (await act('snapshot-after-link', { action: 'snapshot' }))?.url.endsWith('/next') ?? false;
+    await act('back', { action: 'back' });
+
+    // 5) 收起面板后模型照样能操作和截图
+    await js('document.querySelector("[data-browser-toggle]")?.click()');
+    await sleep(700);
+    result.paneClosed = !(await js('!!document.querySelector("[data-browser-pane]")'));
+    await act('hidden-type', { action: 'type', target: { label: '邮箱' }, text: 'hidden@maban.dev', submit: true });
+    const hiddenShot = await act('hidden-screenshot', { action: 'screenshot' });
+    result.hiddenWorks = /注册成功：hidden@maban\.dev/.test(hiddenShot?.page ?? '') && !!hiddenShot?.shot;
+    await save('04-pane-closed');
+
+    // 6) 窗口隐藏（相当于缩到托盘）时也能操作
+    win.hide();
+    await sleep(700);
+    const trayShot = await act('tray-screenshot', { action: 'screenshot', width: 1280, height: 800 });
+    result.trayWorks = !!trayShot?.shot;
+    win.showInactive();
+    await sleep(800);
+    await js('document.querySelector("[data-browser-toggle]")?.click()');
+    await sleep(900);
+    await save('05-pane-reopened');
+
+    // 7) 面板重新显示后直接截图，以及临时按 375 宽的视口截一张（页面状态不丢）
+    const shownShot = await act('shown-screenshot', { action: 'screenshot' });
+    result.shownShotDirect = !!shownShot?.shot && !shownShot.shotNote;
+    const narrowShot = await act('screenshot-375', { action: 'screenshot', width: 375, height: 812 });
+    result.narrowShot = narrowShot?.shot ? `${narrowShot.shot.width}x${narrowShot.shot.height}` : narrowShot?.shotError ?? null;
+    result.afterNarrowViewport = await mgr.act({ taskId, actor: { scope: 'supervisor' }, action: 'snapshot' }).then((o) => o.viewport).catch(() => null);
+
+    // 8) 弹窗打开时网页换成静态画面，弹窗不会被网页盖住
+    await js('[...document.querySelectorAll("header button")].find((b) => (b.textContent || "").includes("改动"))?.click()');
+    await sleep(900);
+    result.sceneWithDialog = mgr.getScene();
+    await save('06-dialog-over-pane');
+    // 点弹窗外的遮罩关掉它（改动面板在遮罩上按下鼠标就关）
+    await js('(() => { const m = document.querySelector(".fixed.inset-0"); m?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); return !!m; })()');
+    await sleep(900);
+    result.sceneAfterDialog = mgr.getScene();
+
+    // 9) 拖分隔条：拖动期间网页换成静态画面（鼠标事件才不会被网页吃掉），松手后按新宽度贴回去
+    const beforeDrag = mgr.getScene().bounds;
+    await js(
+      '(() => { const s = document.querySelector("[role=separator]"); if (!s) return false; const r = s.getBoundingClientRect(); window.__dragX = r.left + r.width / 2; s.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: window.__dragX, clientY: r.top + 200, pointerId: 1 })); return true; })()',
+    );
+    await sleep(500);
+    const midDrag = mgr.getScene();
+    await js('window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: window.__dragX - 160, clientY: 300, pointerId: 1 }))');
+    await sleep(300);
+    await js('window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: window.__dragX - 160, clientY: 300, pointerId: 1 }))');
+    await sleep(900);
+    const afterDrag = mgr.getScene();
+    result.drag = { before: beforeDrag, midVisible: midDrag.visible, after: afterDrag.bounds, afterVisible: afterDrag.visible };
+    await save('07-after-drag');
+
+    result.opened = !!opened;
+    result.steps = steps;
+    result.state = mgr.getState(taskId);
+    result.diag = mgr.debugState();
+    result.actions = mgr.getActions(taskId).map((a) => `${a.kind}:${a.ok === false ? 'fail' : 'ok'}`);
+    result.ok =
+      !!opened &&
+      result.paneAfterOpen === true &&
+      result.afterSubmit === true &&
+      result.hiddenWorks === true &&
+      result.trayWorks === true &&
+      result.shownShotDirect === true &&
+      (result.sceneWithDialog as { visible?: boolean } | undefined)?.visible === false &&
+      (result.sceneAfterDialog as { visible?: boolean } | undefined)?.visible === true &&
+      midDrag.visible === false &&
+      afterDrag.visible === true &&
+      // 往左拖 160px，对话栏会停在最小宽度 360，所以浏览器至少变宽几十像素
+      (afterDrag.bounds?.width ?? 0) > (beforeDrag?.width ?? 0) + 50;
   } catch (e) {
-    result.error = (e as Error).message;
+    result.error = (e as Error).stack ?? String(e);
+    result.steps = steps;
   }
-  result.logTail = logTail.slice(-1200);
-  writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2));
-  quitting = true;
-  await stopServer();
-  app.exit(result.ok ? 0 : 1);
+  demo.close();
+  await finish();
 }
 
 
@@ -804,6 +950,7 @@ if (gotSingleLock) {
     registerIpc();
     createWindow();
     createTray();
+    if (EMBED_SHOT) seedEmbedTask();
     void startServer();
     if (SELF_TEST) void runSelfTest(SELF_TEST);
     else if (SHOTS_DIR) void runShots(SHOTS_DIR);

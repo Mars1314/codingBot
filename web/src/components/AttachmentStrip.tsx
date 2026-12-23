@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useCoversBrowser } from '../browserScene';
 import type { AttachmentMeta } from '../types';
 
 /** 与后端保持一致的限制 */
@@ -120,6 +121,7 @@ export function AttachmentStrip({
 }) {
   const preview = useRef<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
+  useCoversBrowser(zoom !== null);
   useEffect(() => {
     if (!zoom) return;
     const onKey = (e: KeyboardEvent) => {

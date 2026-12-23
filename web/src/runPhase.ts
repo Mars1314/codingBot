@@ -40,8 +40,60 @@ export function toolSummary(t: Pick<WorkerTool, 'name' | 'args'>, history = fals
     case 'find':
     case 'ls':
       return prefix + '查找文件';
+    case 'browser':
+      return prefix + browserToolText(t.args);
     default:
       return `${prefix}执行 ${t.name}`;
+  }
+}
+
+const BROWSER_VERB: Record<string, string> = {
+  open: '打开',
+  snapshot: '读页面',
+  click: '点击',
+  type: '输入',
+  select: '选择',
+  press: '按键',
+  scroll: '滚动',
+  wait: '等待',
+  screenshot: '截图',
+  back: '后退',
+  forward: '前进',
+  reload: '刷新',
+};
+
+/** browser 工具的一句话说明：「打开 127.0.0.1:5173」「点击 [3]」「输入 「邮箱」」 */
+export function browserToolText(args: unknown): string {
+  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+  const url = typeof a.url === 'string' ? a.url : '';
+  const action = typeof a.action === 'string' ? a.action : url ? 'open' : 'snapshot';
+  const verb = BROWSER_VERB[action] ?? action;
+  const short = (s: string, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  const target =
+    typeof a.ref === 'number'
+      ? `[${a.ref}]`
+      : typeof a.label === 'string' && a.label
+        ? `「${short(a.label, 24)}」`
+        : typeof a.selector === 'string' && a.selector
+          ? short(a.selector, 30)
+          : '';
+  switch (action) {
+    case 'open':
+      return `浏览器${verb} ${short(url.replace(/^https?:\/\//, ''), 60)}`;
+    case 'type': {
+      const text = typeof a.text === 'string' ? `「${short(a.text, 24)}」` : '';
+      return `浏览器${verb}${target ? ` ${target}` : ''}${text ? ` ${text}` : ''}`;
+    }
+    case 'press':
+      return `浏览器${verb} ${typeof a.key === 'string' ? a.key : ''}`.trim();
+    case 'wait':
+      return `浏览器${verb}${typeof a.text === 'string' ? ` 「${short(a.text, 24)}」` : typeof a.ms === 'number' ? ` ${a.ms}ms` : ''}`;
+    case 'scroll':
+      return `浏览器${verb}${target ? ` 到 ${target}` : typeof a.direction === 'string' ? ` ${a.direction}` : ''}`;
+    case 'screenshot':
+      return `浏览器${verb}${typeof a.width === 'number' ? ` ${a.width}${typeof a.height === 'number' ? `×${a.height}` : ''}` : ''}`;
+    default:
+      return `浏览器${verb}${target ? ` ${target}` : ''}`;
   }
 }
 

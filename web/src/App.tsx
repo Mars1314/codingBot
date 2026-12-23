@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { updateBrowserScene, useCoversBrowser } from './browserScene';
 import { Home } from './components/Home';
 import { DraftProvider } from './components/Composer';
 import { QuitConfirmDialog } from './components/QuitConfirmDialog';
@@ -10,15 +11,23 @@ import { useMediaQuery } from './useMediaQuery';
 
 // 首页先加载输入区与任务列表。首次打开任务时再加载时间线和 Markdown 高亮。
 const TaskView = lazy(() => import('./components/TaskView').then((m) => ({ default: m.TaskView })));
-const BrowserTab = lazy(() => import('./components/BrowserTab').then((m) => ({ default: m.BrowserTab })));
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })));
 
+/** 底部提示条：挂着期间浏览器面板换成静态画面，提示条不会被网页盖住 */
+function Toast({ text }: { text: string }) {
+  useCoversBrowser();
+  return (
+    <div role="status" className="fixed bottom-6 left-1/2 z-50 w-max max-w-[min(560px,90vw)] break-words -translate-x-1/2 rounded-lg border border-line-strong bg-card px-4 py-2 text-[13px] shadow-xl">
+      {text}
+    </div>
+  );
+}
+
 /**
- * 布局：顶部标签栏（对话 / 浏览器 …）→ 下方 侧边栏 + 主内容。
+ * 布局：顶栏 → 下方 侧边栏 + 主内容。任务页里对话在左、浏览器面板在右（可收起），参考 Antigravity。
  *
- * 内置浏览器是真网页，由主进程贴在「浏览器」标签页的内容区上。
- * 这里负责把「当前任务 + 当前标签」告诉主进程：不在浏览器标签时它会自动把网页摘下来（状态保留），
- * 切回来再贴回去，所以刷新页面、切会话都不会错位。
+ * 内置浏览器是真网页，由主进程贴在浏览器面板的内容区上。这里只负责把「当前任务」告诉主进程；
+ * 面板自己报告显示与否和位置，切会话、收起面板时网页设成不可见（状态保留），模型照样能在后台操作。
  */
 export function App() {
   const { state, actions } = useApp();
@@ -31,25 +40,18 @@ export function App() {
   actionsRef.current = actions;
 
   useEffect(() => {
-    const d = desktop();
-    if (!d) return;
-    const effectiveTab = state.settingsOpen || quitOpen ? 'chat' : state.tab;
-    void d.browserScene({ taskId: state.currentId === 'new' ? null : state.currentId, tab: effectiveTab }).catch(() => undefined);
-  }, [state.currentId, state.tab, state.settingsOpen, quitOpen]);
+    updateBrowserScene({ taskId: state.currentId === 'new' ? null : state.currentId, ...(state.currentId === 'new' ? { visible: false } : {}) });
+  }, [state.currentId]);
 
-  // 模型在这个界面里打开了网页：主进程请求直接切到该会话的浏览器标签
+  // 模型在某个会话里打开了网页：展开那个会话的浏览器面板，但不切换会话、不打断用户
   useEffect(() => {
-    const d = desktop();
-    if (!d) return;
-    const off = d.onBrowserFocusTask((taskId) => {
-      void actionsRef.current.select(taskId).then(() => actionsRef.current.setTab('browser'));
-    });
+    const off = desktop()?.onBrowserAgentOpened?.((taskId) => actionsRef.current.browserOpened(taskId));
     return off;
   }, []);
 
   useEffect(() => {
     setDrawer(false);
-  }, [state.currentId, state.settingsOpen, state.tab, narrow]);
+  }, [state.currentId, state.settingsOpen, narrow]);
 
   useEffect(() => {
     if (!drawer) return;
@@ -60,14 +62,6 @@ export function App() {
     return () => document.removeEventListener('keydown', dismiss);
   }, [drawer]);
 
-  const main =
-    state.tab === 'browser' ? (
-      <BrowserTab />
-    ) : state.currentId === 'new' ? (
-      <Home />
-    ) : (
-      <TaskView />
-    );
   return (
     <div className="flex h-full flex-col bg-app text-fg">
       <TopTabs
@@ -93,7 +87,7 @@ export function App() {
         <main className="flex min-w-0 flex-1" inert={narrow && drawer}>
           <DraftProvider>
             <Suspense fallback={<div className="flex flex-1 items-center justify-center text-fg-subtle">加载中…</div>}>
-              {main}
+              {state.currentId === 'new' ? <Home /> : <TaskView />}
             </Suspense>
           </DraftProvider>
         </main>
@@ -104,7 +98,15 @@ export function App() {
         </Suspense>
       )}
       <QuitConfirmDialog onOpenChange={setQuitOpen} />
-      {state.toast && <div role="status" className="fixed bottom-6 left-1/2 z-50 w-max max-w-[min(560px,90vw)] break-words -translate-x-1/2 rounded-lg border border-line-strong bg-card px-4 py-2 text-[13px] shadow-xl">{state.toast}</div>}
+      {(quitOpen || state.settingsOpen) && <CoverBrowser />}
+      {narrow && drawer && <CoverBrowser />}
+      {state.toast && <Toast text={state.toast} />}
     </div>
   );
+}
+
+/** 只用来登记「有东西盖在浏览器面板上」 */
+function CoverBrowser() {
+  useCoversBrowser();
+  return null;
 }

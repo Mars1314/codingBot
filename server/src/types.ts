@@ -166,6 +166,28 @@ export interface TaskProgress {
 
 export type Scope = 'supervisor' | 'worker';
 
+/** 浏览器面板操作记录的种类（与桌面版 sessionBrowser.ts 的 SessionBrowserEventKind 对齐） */
+export const BROWSER_ACTION_KINDS = [
+  'open',
+  'loaded',
+  'error',
+  'navigate',
+  'closed',
+  'tab',
+  'snapshot',
+  'click',
+  'type',
+  'select',
+  'press',
+  'scroll',
+  'wait',
+  'screenshot',
+  'back',
+  'forward',
+  'reload',
+] as const;
+export type BrowserActionKind = (typeof BROWSER_ACTION_KINDS)[number];
+
 /** 附件的元数据。事件里只存这些，不存文件字节。 */
 export interface AttachmentMeta {
   id: string;
@@ -255,17 +277,23 @@ export type UiEvent =
   | { t: 'check'; exitCode: number | null; timedOut: boolean; durationMs: number; output: string }
   /** 班头想跑检查，但这个项目没配检查命令。suggested 是按项目文件猜的建议命令，只是建议，不会自动执行 */
   | { t: 'check_missing'; projectPath: string; suggested: string | null }
-  /** 内置浏览器截图：url/title 给人看，attachment 是存好的 png */
+  /** 内置浏览器截图：url/title 给人看，attachment 是存好的图片 */
   | { t: 'browser_shot'; scope: Scope; runId?: string; url: string; title: string; attachment: AttachmentMeta; text?: string }
   | {
       t: 'browser_action';
       scope: Scope;
       runId?: string;
-      /** navigate：切换到了浏览器/页面标签（内嵌浏览器里用户或模型切进来） */
-      kind: 'open' | 'loaded' | 'error' | 'navigate' | 'closed';
+      /** 浏览器面板操作记录里的一步：打开 / 加载完成 / 点击 / 输入 / 标签页开关等 */
+      kind: BrowserActionKind;
       detail: string;
       url: string;
       title?: string;
+      /** agent：班头或工人做的；user：用户在面板里做的 */
+      sender?: 'agent' | 'user';
+      /** 显示用的操作者名字：班头 / 工人·标题 / 你 */
+      actor?: string;
+      tabId?: string;
+      ok?: boolean;
     }
   /** 页面质量审计：结构化问题清单，主模型据此判定能不能收工 */
   | {

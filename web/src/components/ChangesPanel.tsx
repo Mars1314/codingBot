@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { useCoversBrowser } from '../browserScene';
 import type { ChangesResult } from '../types';
 
 const STATUS_TEXT: Record<string, string> = { A: '新增', M: '修改', D: '删除', R: '重命名', '?': '未跟踪' };
 
 /** 任务改动面板：列出改动的文件与 diff（相对任务开始时的版本）。 */
 export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () => void }) {
+  useCoversBrowser();
   const [data, setData] = useState<ChangesResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [openFiles, setOpenFiles] = useState<Set<string>>(() => new Set());

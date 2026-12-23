@@ -1,65 +1,95 @@
 import { useEffect, useRef } from 'react';
+import type { BrowserActionKind } from '../types';
+import { Icon } from './Icon';
 
-/** 主进程上报的浏览器步骤类型（与 desktop/src/sessionBrowser.ts 的 SessionBrowserEventKind 对齐） */
-export type ActionKind = 'open' | 'loaded' | 'error' | 'navigate' | 'closed';
-
-const KIND_TEXT: Record<ActionKind, string> = { open: '打开', loaded: '加载完成', error: '打不开', navigate: '切换', closed: '关闭' };
-const KIND_TONE: Record<ActionKind, string> = {
-  open: 'text-brand',
-  loaded: 'text-ok',
-  error: 'text-err',
-  navigate: 'text-fg-subtle',
-  closed: 'text-fg-faint',
-};
-
+/** 浏览器面板操作记录里的一步（来自任务事件流里的 browser_action） */
 export interface StepItem {
   seq: number;
-  kind: ActionKind;
+  ts: number;
+  kind: BrowserActionKind;
   detail: string;
   url: string;
   title?: string;
+  actor?: string;
+  sender?: 'agent' | 'user';
+  ok?: boolean;
 }
 
-function hostOf(url: string): string {
-  try {
-    const u = new URL(url);
-    return u.host + (u.pathname === '/' ? '' : u.pathname);
-  } catch {
-    return url;
-  }
+const clock = (ts: number) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
+
+function actorOf(s: StepItem): string {
+  if (s.actor) return s.actor;
+  return s.sender === 'user' ? '你' : '班头';
+}
+
+function toneOf(s: StepItem): string {
+  if (s.ok === false || s.kind === 'error') return 'text-err';
+  if (s.sender === 'user') return 'text-fg-subtle';
+  return 'text-fg';
+}
+
+function Mark({ s }: { s: StepItem }) {
+  if (s.ok === false || s.kind === 'error') return <span className="w-3 shrink-0 text-center text-err">✗</span>;
+  if (s.kind === 'closed' || s.kind === 'tab') return <span className="w-3 shrink-0 text-center text-fg-faint">·</span>;
+  return <span className="w-3 shrink-0 text-center text-ok">✓</span>;
 }
 
 /**
- * 底部操作步骤：班头/工人对这个会话浏览器做的每一步（打开、加载完成、打不开、关闭）。
- * 用户不用盯着网页看，也能知道它刚才干了什么。
+ * 浏览器面板底部的操作记录：班头、各个工人和你在这个会话浏览器里做的每一步。
+ * 平时收成一行（只显示最近一步），展开后是一张从旧到新的列表，自动滚到最新。
  */
-export function BrowserSteps({ actions }: { actions: StepItem[] }) {
-  const list = useRef<HTMLDivElement>(null);
+export function BrowserSteps({ steps, open, onToggle }: { steps: StepItem[]; open: boolean; onToggle: () => void }) {
+  const list = useRef<HTMLOListElement>(null);
+  const latest = steps[steps.length - 1];
   useEffect(() => {
     const el = list.current;
-    if (el) el.scrollLeft = el.scrollWidth;
-  }, [actions.length]);
+    if (el && open) el.scrollTop = el.scrollHeight;
+  }, [steps.length, open]);
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-2 border-t border-line px-3">
-      <span className="shrink-0 text-[10.5px] font-medium tracking-wider text-fg-faint">操作步骤</span>
-      <div ref={list} className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-        {actions.length === 0 ? (
-          <span className="text-[11.5px] text-fg-faint">还没有操作</span>
-        ) : (
-          <ol className="flex items-center gap-1 whitespace-nowrap">
-            {actions.slice(-12).map((a) => (
-              <li key={a.seq} className="flex items-center" title={a.url}>
-                <span className={`rounded px-1.5 py-0.5 text-[11px] ${KIND_TONE[a.kind]}`}>
-                  <span className="mr-1 opacity-60">{KIND_TEXT[a.kind]}</span>
-                  {hostOf(a.url) || a.detail}
+    <div className="shrink-0 border-t border-line bg-sidebar/60">
+      {open && (
+        <ol ref={list} aria-label="浏览器操作记录" className="max-h-[200px] overflow-y-auto px-2 py-1.5 text-[12px]">
+          {steps.length === 0 ? (
+            <li className="px-1 py-1 text-fg-faint">还没有操作。班头或工人打开、点击、输入网页时，每一步都会记在这里。</li>
+          ) : (
+            steps.map((s) => (
+              <li key={s.seq} className="flex min-h-[24px] items-center gap-2 rounded px-1 hover:bg-hover" title={s.url || s.detail}>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-fg-faint">{clock(s.ts)}</span>
+                <Mark s={s} />
+                <span
+                  className={`max-w-[9em] shrink-0 truncate rounded px-1.5 py-px text-[11px] ${s.sender === 'user' ? 'bg-hover text-fg-subtle' : 'bg-brand/10 text-brand'}`}
+                >
+                  {actorOf(s)}
                 </span>
-                <span className="px-0.5 text-[10px] text-fg-faint">›</span>
+                <span className={`min-w-0 flex-1 truncate ${toneOf(s)}`}>{s.detail}</span>
               </li>
-            ))}
-          </ol>
+            ))
+          )}
+        </ol>
+      )}
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex h-8 w-full items-center gap-2 px-3 text-left text-[12px] text-fg-subtle hover:bg-hover"
+        title={open ? '收起操作记录' : '展开操作记录'}
+      >
+        <span className="shrink-0 text-[11px] font-medium text-fg-faint">操作记录</span>
+        {latest ? (
+          <>
+            <span className="shrink-0 rounded bg-hover px-1.5 py-px text-[10.5px] tabular-nums text-fg-faint">{steps.length}</span>
+            <span className="min-w-0 flex-1 truncate">
+              <span className={latest.sender === 'user' ? 'text-fg-subtle' : 'text-brand'}>{actorOf(latest)}</span>
+              <span className={`ml-1.5 ${toneOf(latest)}`}>{latest.detail}</span>
+            </span>
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-fg-faint">{clock(latest.ts)}</span>
+          </>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-fg-faint">还没有操作</span>
         )}
-      </div>
+        <Icon name="chevronDown" size={14} className={`text-fg-faint transition-transform ${open ? '' : 'rotate-180'}`} />
+      </button>
     </div>
   );
 }

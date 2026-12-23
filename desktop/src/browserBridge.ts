@@ -1,12 +1,14 @@
 // 内置浏览器桥：主进程里跑一个只监听 127.0.0.1 的小服务，把服务端的请求交给「会话浏览器」。
-// 服务端（主模型/打工模型）通过这个桥打开链接/本地页面，浏览器窗口对用户可见，且每个会话一个独立分区。
+// 服务端（班头/工人）通过这个桥打开网页、点击、输入、读页面、截图，页面对用户可见，且每个会话一个独立分区。
 // 安全：只监听回环地址；必须带一次性 token；只允许 http/https；不开 nodeIntegration；禁止弹新窗口。
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BrowserWindow } from 'electron';
 import { BrowserQueue } from './browserQueue.js';
-import type { SessionBrowserManager } from './sessionBrowser.js';
+import { isBrowserAction, ownerKey, readTarget } from './pageTools.js';
+import type { Actor } from './pageTools.js';
+import type { ActRequest, SessionBrowserManager } from './sessionBrowser.js';
 
 export interface BridgeHandle {
   baseUrl: string;
@@ -24,14 +26,17 @@ interface ShotBody {
   scope?: unknown;
   runId?: unknown;
   sender?: unknown;
+  actorLabel?: unknown;
+  [key: string]: unknown;
 }
 
 interface BridgeOptions {
-  /** 会话浏览器管理器；不传时桥只能做无状态的审计（测试/降级用） */
+  /** 会话浏览器管理器；不传时桥只能做无状态的打开和审计（测试/降级用） */
   browsers?: SessionBrowserManager;
 }
 
-const MAX_BODY = 8 * 1024;
+/** 输入的文字可能比较长（一段文案、一份 JSON），放宽到 64KB */
+const MAX_BODY = 64 * 1024;
 const DEFAULT_WAIT_MS = 800;
 const MAX_WAIT_MS = 15_000;
 
@@ -42,7 +47,7 @@ function readBody(req: http.IncomingMessage): Promise<string> {
     req.on('data', (c: Buffer) => {
       size += c.length;
       if (size > MAX_BODY) {
-        reject(new Error('请求体太大'));
+        reject(Object.assign(new Error('请求体太大'), { status: 413 }));
         req.destroy();
         return;
       }
@@ -59,33 +64,115 @@ function num(v: unknown, def: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+/** 可选数字：没传就是 undefined，传了就夹到范围里 */
+function optNum(v: unknown, min: number, max: number): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.min(max, Math.max(min, n));
+}
+
+function optStr(v: unknown, max: number): string | undefined {
+  return typeof v === 'string' && v !== '' ? v.slice(0, max) : undefined;
+}
+
 function readTaskId(body: ShotBody): string {
   const id = String(body.taskId ?? '').trim();
   if (!id) throw Object.assign(new Error('缺少会话 id（taskId）'), { status: 400 });
   return id;
 }
 
-function readScope(body: ShotBody): 'supervisor' | 'worker' {
-  return body.scope === 'worker' ? 'worker' : 'supervisor';
+function readActor(body: ShotBody): Actor {
+  const scope = body.scope === 'worker' ? 'worker' : 'supervisor';
+  const runId = typeof body.runId === 'string' && body.runId ? body.runId.slice(0, 80) : undefined;
+  const label = optStr(body.actorLabel, 60);
+  return { scope, ...(runId ? { runId } : {}), ...(label ? { label } : {}) };
 }
 
-function openOptions(parsed: ShotBody, taskId: string) {
+function openOptions(parsed: ShotBody) {
   const url = String(parsed.url ?? '').trim();
   if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error('网址必须是 http:// 或 https://'), { status: 400 });
   return {
-    taskId,
     url,
     width: num(parsed.width, 1280, 320, 2400),
     height: num(parsed.height, 900, 240, 2400),
-    scope: readScope(parsed),
-    ...(typeof parsed.runId === 'string' ? { runId: parsed.runId } : {}),
-    sender: (parsed.sender === 'user' ? 'user' : 'agent') as 'user' | 'agent',
   };
+}
+
+function closedWhileQueued(): Error {
+  return Object.assign(new Error('浏览器已关闭，本次排队请求已取消'), { status: 409 });
+}
+
+/** 把请求体整理成一次浏览器操作；参数不合法时抛 400，错误文字直接给模型看 */
+export function parseActRequest(body: ShotBody, fallbackAction?: 'open'): ActRequest {
+  const taskId = readTaskId(body);
+  const action = body.action === undefined && fallbackAction ? fallbackAction : body.action;
+  if (!isBrowserAction(action)) {
+    throw Object.assign(new Error('action 只能是 open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload'), { status: 400 });
+  }
+  const req: ActRequest = { taskId, action, actor: readActor(body) };
+  const target = readTarget(body);
+  if (action === 'open') {
+    const url = String(body.url ?? '').trim();
+    if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error(`网址必须是 http:// 或 https:// 开头，收到的是：${url || '(空)'}`), { status: 400 });
+    req.url = url;
+  }
+  if (action === 'wait') {
+    // wait 的 text / selector 是「等它出现」，不是操作目标
+    const text = optStr(body.text, 200);
+    const selector = optStr(body.selector, 500);
+    if (text) req.waitText = text;
+    else if (selector) req.waitSelector = selector;
+  } else if (target) {
+    req.target = target;
+  }
+  if (action === 'type') {
+    if (typeof body.text !== 'string') throw Object.assign(new Error('type 要传 text（要输入的文字，传空字符串表示清空）'), { status: 400 });
+    req.text = body.text.slice(0, 20_000);
+  }
+  if (action === 'select') {
+    const value = optStr(body.value, 200) ?? optStr(body.text, 200);
+    if (!value) throw Object.assign(new Error('select 要传 value（选项的文字或值）'), { status: 400 });
+    req.value = value;
+  }
+  if (action === 'press') {
+    const key = optStr(body.key, 40);
+    if (!key) throw Object.assign(new Error('press 要传 key，例如 Enter、Tab、Escape、Control+A'), { status: 400 });
+    req.key = key;
+  }
+  if (action === 'click' && !target && (typeof body.x !== 'number' || typeof body.y !== 'number')) {
+    throw Object.assign(new Error('click 要指定元素：ref（snapshot 里的编号）、label（看得见的文字）、selector，或者坐标 x / y'), { status: 400 });
+  }
+  const direction = optStr(body.direction, 10);
+  if (direction) req.direction = direction;
+  const x = optNum(body.x, 0, 10_000);
+  const y = optNum(body.y, 0, 10_000);
+  if (x !== undefined) req.x = x;
+  if (y !== undefined) req.y = y;
+  const amount = optNum(body.amount, 1, 20_000);
+  if (amount !== undefined) req.amount = amount;
+  const ms = optNum(body.ms, 0, MAX_WAIT_MS);
+  if (ms !== undefined) req.ms = ms;
+  const timeoutMs = optNum(body.timeoutMs, 500, 30_000);
+  if (timeoutMs !== undefined) req.timeoutMs = timeoutMs;
+  const width = optNum(body.width, 320, 2400);
+  const height = optNum(body.height, 240, 2400);
+  // open 的 width/height 只影响截图视口；没指定时跟着面板大小走
+  if (width !== undefined) req.width = width;
+  if (height !== undefined) req.height = height;
+  const waitMs = optNum(body.waitMs, 0, MAX_WAIT_MS);
+  if (waitMs !== undefined) req.waitMs = waitMs;
+  if (typeof body.double === 'boolean') req.double = body.double;
+  if (typeof body.force === 'boolean') req.force = body.force;
+  if (typeof body.clear === 'boolean') req.clear = body.clear;
+  if (typeof body.submit === 'boolean') req.submit = body.submit;
+  if (typeof body.screenshot === 'boolean') req.screenshot = body.screenshot;
+  return req;
 }
 
 /** 降级：没有会话浏览器（例如只跑桌面桥的测试）时，用一次性不可见窗口截图，行为和旧版一致 */
 async function shootStandalone(body: ShotBody): Promise<{ url: string; title: string; text: string; png: Buffer }> {
-  const { url, width, height } = openOptions(body, 'standalone');
+  const { url, width, height } = openOptions(body);
   const waitMs = num(body.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
   const win = new BrowserWindow({
     show: false,
@@ -112,7 +199,7 @@ async function shootStandalone(body: ShotBody): Promise<{ url: string; title: st
 }
 
 async function inspectStandalone(body: ShotBody): Promise<AuditOutcome> {
-  const { url, width, height } = openOptions(body, 'standalone');
+  const { url, width, height } = openOptions(body);
   const waitMs = num(body.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
   const win = new BrowserWindow({
     show: false,
@@ -507,7 +594,8 @@ async function inspectInWindow(win: BrowserWindow, width: number, waitMs: number
 
 export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<BridgeHandle> {
   const token = randomBytes(16).toString('hex');
-  const navigation = new BrowserQueue();
+  // 同一个会话里同一个操作者的动作排队执行；不同操作者（班头、各个工人）各用各的标签页，可以同时进行
+  const queue = new BrowserQueue();
 
   const server = http.createServer((req, res) => {
     const send = (status: number, payload: unknown) => {
@@ -517,7 +605,7 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
       res.end(text);
     };
 
-    const ROUTES = ['/shot', '/audit', '/state', '/close', '/actions'];
+    const ROUTES = ['/shot', '/act', '/audit', '/state', '/close', '/actions'];
     if (req.method !== 'POST' || !ROUTES.includes(String(req.url))) return send(404, { error: '没有这个接口' });
     if (req.headers['x-bridge-token'] !== token) return send(403, { error: '令牌不对' });
 
@@ -530,52 +618,74 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
         } catch {
           return send(400, { error: '请求体不是合法 JSON' });
         }
+        const browsers = opts.browsers;
         if (req.url === '/actions') {
           const taskId = readTaskId(parsed);
-          return send(200, { ok: true, actions: opts.browsers?.getActions(taskId) ?? [] });
+          return send(200, { ok: true, actions: browsers?.getActions(taskId) ?? [] });
         }
         if (req.url === '/state' || req.url === '/close') {
           const taskId = readTaskId(parsed);
-          const browsers = opts.browsers;
           if (!browsers) return send(503, { error: '会话浏览器没有启动' });
           if (req.url === '/close') {
             browsers.close(taskId);
             return send(200, { ok: true });
           }
           const shot = await browsers.capture(taskId);
-          return send(200, { ok: true, open: shot !== null, snapshot: shot });
+          return send(200, { ok: true, open: browsers.has(taskId), snapshot: shot });
         }
-        const taskId = readTaskId(parsed);
-        const url = String(parsed.url ?? '').trim();
-        if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error('网址必须是 http:// 或 https://'), { status: 400 });
-        const width = num(parsed.width, 1280, 320, 2400);
-        const height = num(parsed.height, 900, 240, 2400);
-        const waitMs = num(parsed.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
+        if (req.url === '/audit') {
+          const taskId = readTaskId(parsed);
+          const { url, width, height } = openOptions(parsed);
+          const waitMs = num(parsed.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
+          if (!browsers) return send(200, await inspectStandalone(parsed));
+          const actor = readActor(parsed);
+          const wasOpen = browsers.has(taskId);
+          const result = await queue.run(`${taskId}|${ownerKey(actor)}`, () => {
+            if (res.destroyed) return Promise.resolve(null);
+            if (wasOpen && !browsers.has(taskId)) throw closedWhileQueued();
+            return browsers.inspect(taskId, { url, width, height, waitMs, script: AUDIT_SCRIPT, actor });
+          });
+          return send(200, result);
+        }
 
-        const browsers = opts.browsers;
+        // /shot 是旧接口，等于 action=open
+        const act = parseActRequest(parsed, req.url === '/shot' ? 'open' : undefined);
         if (!browsers) {
-          if (req.url === '/audit') return send(200, await inspectStandalone(parsed));
+          if (act.action !== 'open') return send(503, { error: '会话浏览器没有启动，只能打开网页截图' });
           const out = await shootStandalone(parsed);
-          return send(200, { ok: true, url: out.url, title: out.title, text: out.text, png: out.png.toString('base64') });
+          const png = out.png.toString('base64');
+          return send(200, { ok: true, action: 'open', url: out.url, title: out.title, page: out.text, text: out.text, image: png, imageMime: 'image/png', png });
         }
-        // /close、状态查看和用户的桌面操作始终直达。排队期间若模型已取消请求，
-        // 或用户通过 IPC 或 /close 关掉了视图，不再为旧请求重新打开它。
-        const wasOpen = browsers.has(taskId);
-        const result = await navigation.run(taskId, async () => {
-          if (res.destroyed) return;
-          if (wasOpen && !browsers.has(taskId)) {
-            throw Object.assign(new Error('浏览器已关闭，本次排队请求已取消'), { status: 409 });
-          }
-          if (req.url === '/audit') {
-            return browsers.inspect(taskId, { url, width, height, waitMs, script: AUDIT_SCRIPT });
-          }
-          const out = await browsers.open({ ...openOptions(parsed, taskId), waitMs });
-          return { ...out, ok: true, png: out.png.toString('base64') };
+        // 排队期间模型取消了请求（连接断了），或用户把这个会话的浏览器关掉了，就不再为旧请求重新打开它
+        const wasOpen = browsers.has(act.taskId);
+        const result = await queue.run(`${act.taskId}|${ownerKey(act.actor)}`, async () => {
+          if (res.destroyed) return null;
+          if (wasOpen && !browsers.has(act.taskId)) throw closedWhileQueued();
+          return browsers.act(act);
         });
-        return send(200, result);
+        if (!result) return;
+        const image = result.shot ? result.shot.data.toString('base64') : undefined;
+        return send(200, {
+          ok: true,
+          action: result.action,
+          tabId: result.tabId,
+          tabOwner: result.tabOwner,
+          url: result.url,
+          title: result.title,
+          message: result.message,
+          page: result.page,
+          text: result.page,
+          viewport: result.viewport,
+          ...(image && result.shot
+            ? { image, imageMime: result.shot.mime, imageWidth: result.shot.width, imageHeight: result.shot.height, png: image }
+            : {}),
+          ...(result.shotNote ? { shotNote: result.shotNote } : {}),
+          ...(result.shotError ? { shotError: result.shotError } : {}),
+          actions: result.actions,
+        });
       } catch (e) {
-        const err = e as Error & { status?: number };
-        return send(err.status ?? 500, { error: err.message.slice(0, 300) });
+        const err = e as Error & { status?: number; actions?: unknown };
+        return send(err.status ?? 500, { error: err.message.slice(0, 600), ...(Array.isArray(err.actions) ? { actions: err.actions } : {}) });
       }
     })();
   });
