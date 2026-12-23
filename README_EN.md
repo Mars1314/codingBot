@@ -1,0 +1,116 @@
+# Maban (码班 / codingBot)
+
+> **A Foreman (frontier LLM) plans tasks, writes work orders, and reviews real diffs. Parallel Workers (cheap LLMs) write the code inside isolated Git worktrees.**  
+> Local-first desktop AI coding workspace built with Electron, Node.js, and MCP.
+
+[中文](README.md) | **English**
+
+[![Release](https://img.shields.io/github/v/release/Mars1314/codingBot?label=Release&color=09090b)](https://github.com/Mars1314/codingBot/releases/latest)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-10b981.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-2563eb.svg)](https://github.com/Mars1314/codingBot/releases/latest)
+[![Node](https://img.shields.io/badge/Node-%3E%3D22.19-339933.svg)](package.json)
+[![Community](https://img.shields.io/badge/Community-opengg.site%2Fgroup-4f46e5.svg)](https://opengg.site/group/)
+
+[Download Windows Installer (`v0.5.0`)](https://github.com/Mars1314/codingBot/releases/latest) · [Try Demo (No API Key)](#try-parallel-dispatch-locally-no-api-key) · [Docs](docs/README.md) · [MCP Guide](docs/mcp-guide.md) · [Community](https://opengg.site/group/)
+
+<p align="center">
+  <img src="docs/screenshots/06-task-wide-1280.png" alt="Maban desktop workspace with task checklist and parallel workers" width="100%" />
+</p>
+
+## Real-World Eval Snapshot (2026-12-23)
+
+Results from [`docs/eval/RESULT.md`](docs/eval/RESULT.md) across 6 real coding tasks (new page, bug fix, small refactor, multi-file rename, server API fix, finding two bugs):
+
+| Setup | Pass Rate | Est. Cost / Task | Typical Time | Notes |
+| --- | ---: | ---: | ---: | --- |
+| **DeepSeek Foreman + DeepSeek Workers** (post-fix) | **6 / 6 (100%)** | **$0.023 – $0.046** (**$0.1987** total) | 36s – 96s\* | Estimated from public token pricing |
+| **Opus Foreman + DeepSeek Workers** (spot check) | **2 / 2 (100%)** | **$0.49 – $0.75** | 41s – 74s | Dominated by ~20k uncached input tokens |
+
+<sub>\* Task 5 initially spent 189s polling TIME_WAIT before a prompt tweak brought the rerun to 83s. Small sample (1 run per task); full details in <a href="docs/eval/RESULT.md">docs/eval/RESULT.md</a>.</sub>
+
+<details>
+<summary>More screenshots (task summary, approval prompt, model settings)</summary>
+<br/>
+<p align="center">
+  <img src="docs/screenshots/02-task-done.png" alt="Task completion and per-model cost breakdown" width="48%" />
+  <img src="docs/screenshots/04-approval-waiting.png" alt="Ask-every-time approval prompt" width="48%" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/09-settings.png" alt="Foreman and worker model settings" width="76%" />
+</p>
+</details>
+
+---
+
+> The repository slug (`codingBot`) and data directory (`.codingbot`) are preserved for backwards compatibility with existing installs.
+
+## Why Maban?
+
+Most coding agents burn expensive frontier-model tokens on every file read, typo fix, and test run — one single-threaded step at a time. Maban splits the job like a real engineering crew:
+
+- **Crew Mode & Solo Mode**: In **Crew** mode, the frontier **Foreman** reads code, writes scoped work orders, dispatches **2–16 parallel workers** (`dispatch_batch` with `dependsOn` DAG ordering), and verifies real `git diff` + check commands before finishing. Switch to **Solo** mode anytime on the next turn.
+- **Git Worktree Isolation & Safe Merge**: Every task on a Git repo runs in its own worktree, with one-click merge back to your branch (refuses dirty target trees and rolls back cleanly on conflict). Cross-worktree edits touching the same file trigger live conflict hints.
+- **Built-in Browser Panel (Desktop)**: Split-view Chromium panel per task (isolated cookies/login state; camera/mic/geo denied). Foreman and workers can open pages, click, type, scroll, and capture screenshots (`Ctrl+2` / `Ctrl+1`).
+- **Auto-Recovery on Network Drops**: Exponential backoff retry (`2s, 4s, 8s…` up to `30 min`) resumes inside the exact same session without re-dispatching finished workers.
+- **Human-in-the-Loop Permissions**: Three levels for worker edits & shell commands (`Ask every time`, `Auto-edit`, `Full access`).
+- **Attachments, Notes & MCP**: Paste/drag images (sent only to vision-enabled models), auto-maintained `<project>/.maban/NOTES.md`, and external MCP / HTTP integration.
+
+## Parallel Concurrency Controls
+
+Configure under **Settings → Models → Concurrency**. Default limits:
+
+| Setting | Default | Range |
+| --- | ---: | ---: |
+| Concurrent tasks | 3 | 1–16 |
+| Workers per task | 6 | 1–16 |
+| Total workers across tasks | 12 | 1–64 |
+
+## Requirements & Quick Start
+
+- **Desktop Installer (Windows 10/11 x64)**: Download `Maban-Setup-<version>.exe` from [Releases](https://github.com/Mars1314/codingBot/releases/latest). Self-contained (no Node.js required; requires Git Bash for worker `bash` tool).
+  - *Note: The installer is currently unsigned, so Windows SmartScreen may show a warning — click "More info" → "Run anyway".*
+- **From Source**: Requires Node.js `>= 22.19.0` and Git.
+
+```powershell
+npm ci
+npm run dev              # Backend: http://127.0.0.1:3737
+npm run dev -w web       # Frontend: http://127.0.0.1:5173
+npm run build -w desktop
+```
+
+### Try Parallel Dispatch Locally (No API Key)
+
+Runs a simulated crew editing three modules inside a temp project and executes a real integration check:
+
+```sh
+npm run demo
+```
+
+## Tests & Self-Checks
+
+```powershell
+npm test -w server
+npm test -w web
+npm test -w desktop
+npm run typecheck
+node server/scripts/live-check.mjs
+node server/scripts/dev-check.mjs
+```
+
+## Data Location
+
+Stored under `%USERPROFILE%\.codingbot\` (override with `CODINGBOT_HOME`): `settings.json`, `secrets.json`, `tasks/<id>/`, `worktrees/<id>/`, and `<project>/.maban/NOTES.md`.
+
+## Known Limitations (Read First)
+
+- **No OS sandbox**: Worker commands run with your current user permissions. Git worktrees isolate files, not OS security boundaries.
+- **Plaintext API keys**: Saved in `secrets.json` (protected by OS file permissions). Do not use on shared machines.
+- **Auto-fallback switches providers**: When enabled, a failing foreman request falls back to your worker model provider. Toggle off in **Settings → Network** if undesired.
+- **Proxy support**: HTTP/HTTPS proxies only (no SOCKS). Localhost always connects directly.
+- **Non-Git directories**: File locks only track `edit`/`write` tool calls in memory (shell commands like `sed -i` are not intercepted).
+- **Large-scale benchmarks**: [`docs/eval/RESULT.md`](docs/eval/RESULT.md) currently covers 6 real small tasks; larger repositories and systematic comparisons against Codex / Claude Code are still in progress.
+
+## License & Commercial Licensing
+
+- Open-source under **[GNU AGPL-3.0](LICENSE)**. Free to use, study, modify, and self-host; modifications and network services built on Maban must also be released under AGPL-3.0.
+- **Commercial License / Enterprise On-Premise**: If you need closed-source commercial embedding, white-labeling, or custom internal deployment without AGPL-3.0 obligations, email `1344096385@qq.com`.

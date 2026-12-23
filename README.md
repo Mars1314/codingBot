@@ -1,16 +1,55 @@
-# 码班
+# 码班 (Maban)
 
-班头（前沿模型）负责拆解需求、写工单、验收；工人（便宜的模型）在隔离目录里写代码。多个任务可以同时进行，每个任务的会话、目录、费用互相独立。也可以切成「单干」，由班头一个人直接改。
+> **班头（前沿模型）负责拆解需求、写工单、按真实 diff 验收；工人（便宜模型）在隔离 Git worktree 里并行写代码。**  
+> 一个能真正省下 API 费用、看得见进度的本地 AI 编程桌面工作台（Electron + Node.js + MCP）。
+
+**中文** | [English](README_EN.md)
+
+[![Release](https://img.shields.io/github/v/release/Mars1314/codingBot?label=Release&color=09090b)](https://github.com/Mars1314/codingBot/releases/latest)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-10b981.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-2563eb.svg)](https://github.com/Mars1314/codingBot/releases/latest)
+[![Node](https://img.shields.io/badge/Node-%3E%3D22.19-339933.svg)](package.json)
+[![Community](https://img.shields.io/badge/Community-opengg.site%2Fzh%2Fgroup-4f46e5.svg)](https://opengg.site/zh/group/)
+
+[下载 Windows 安装包 (`v0.5.0`)](https://github.com/Mars1314/codingBot/releases/latest) · [免 Key 体验 Demo](#本地体验并行派工) · [文档入口](docs/README.md) · [MCP 使用指南](docs/mcp-guide.md) · [加入交流群](https://opengg.site/zh/group/)
+
+<p align="center">
+  <img src="docs/screenshots/06-task-wide-1280.png" alt="码班桌面版：任务清单与多工人并行开发" width="100%" />
+</p>
+
+## 实测花费与通过率（2026-12-23）
+
+以下数据来自本仓库 [`docs/eval/RESULT.md`](docs/eval/RESULT.md) 的真实代码任务评测（包含新建页面、修 bug、小重构、多文件改名、修服务接口、找两个 bug）：
+
+| 配置 | 通过率 | 单任务估算花费 | 典型用时 | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| **DeepSeek 班头 + DeepSeek 工人**（改动后） | **6 / 6 (100%)** | **$0.023 ~ $0.046**（合计 **$0.1987**） | 36s ~ 96s* | 按公开价目估算（含输入/输出 token） |
+| **Opus 班头 + DeepSeek 工人**（实际配置抽测） | **2 / 2 (100%)** | **$0.49 ~ $0.75** | 41s ~ 74s | 大头为未缓存的 ~2 万 token 输入 |
+
+<sub>\* 首轮任务 5 因 TIME_WAIT 轮询耗时 189s，补提示词后重跑为 83s；小样本每组仅跑 1 次，详见 <a href="docs/eval/RESULT.md">完整评测报告</a>。</sub>
+
+<details>
+<summary>查看更多界面截图（任务完成 / 人工审批 / 模型设置）</summary>
+<br/>
+<p align="center">
+  <img src="docs/screenshots/02-task-done.png" alt="任务完成与费用明细" width="48%" />
+  <img src="docs/screenshots/04-approval-waiting.png" alt="每次询问权限审批" width="48%" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/09-settings.png" alt="班头/工人模型与并发设置" width="76%" />
+</p>
+</details>
+
+---
 
 仓库目录名和数据目录仍叫 `codingBot` / `.codingbot`，这是改名前的历史原因；改数据目录会让已有用户的任务和设置找不到，所以保留。
-
-文档入口：[docs/README.md](docs/README.md) · 外部工具接入：[MCP 使用指南](docs/mcp-guide.md)。
 
 ## 下载
 
 - 最新安装包：到本仓库的 [Releases](https://github.com/Mars1314/codingBot/releases/latest) 下载 `Maban-Setup-<版本>.exe`（Windows 10/11 x64，自带运行时，不需要装 Node.js）。
 - 想自己跑源码：见下方「开发运行」。
 - 版本变更：见 [CHANGELOG.md](CHANGELOG.md)。
+- 问题反馈与交流群：[GitHub Issues](https://github.com/Mars1314/codingBot/issues) · [官方交流群入口](https://opengg.site/zh/group/)。
 
 ## 能做什么
 
@@ -136,7 +175,12 @@ node server/scripts/dev-check.mjs    # 开发模式自检：演示后端 + vite 
 - Windows 上 worktree 检出的文件换行可能和原目录不同，比较文件请用 `git diff`，不要比哈希。
 - 费用按模型返回的用量乘以你填的单价估算，中转站的实际扣费以它的后台为准。
 - PDF、Word 附件只保存并给出路径，不提取文字。
-- **效果没有经过对照实验**：「带队比单干省钱」「接近 Codex」都还没有数据支持，见 `docs/REVIEW-and-todo.md` 的 R6。
+- **基准范围说明**：[`docs/eval/RESULT.md`](docs/eval/RESULT.md) 已包含 6 个真实小任务的评测数据，但中大型项目及与 Codex / Claude Code 的系统对照实验仍在持续补充中。
+
+## 开源协议与商业授权
+
+- 本项目基于 **[GNU AGPL-3.0](LICENSE)** 协议开源。你可以免费使用、学习、修改与自部署；如果修改本项目或通过网络提供服务，须按 AGPL-3.0 协议同样开源你的修改。
+- **商业闭源授权 / 企业私有化定制**：如需在不开源修改的前提下商用、二次封装或接入企业内网定制部署，请联系 `1344096385@qq.com`。
 
 ## Windows 上安装失败时
 
