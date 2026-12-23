@@ -93,6 +93,8 @@
 
 安装包：`Maban-Setup-<版本>.exe`（NSIS，x64，装在当前用户下，可选安装目录，不需要管理员权限，自带运行时，不需要装 Node.js）。
 
+0.7.0 起，码班会自动从 GitHub 下载新版本：下载好后可以马上重启更新，也可以等下次退出时自动安装（设置 → 关于）。从 0.6.0 及更早的版本升级，要手动装一次。
+
 首次使用：
 
 1. 设置 → 密钥：给要用的供应商填 API Key。用中转站就先到「自定义 provider」里添加，再填 key。图片要发给哪个模型，就在那里给它勾「支持看图」。
@@ -109,6 +111,7 @@ npm run pack
 产物在 `desktop\pack\release\Maban-Setup-<版本>.exe`。说明：
 
 - `electron-builder` 装在 `desktop/pack` 下单独的 `node_modules` 里：在 npm workspaces 根目录安装它会报 `Cannot read properties of null (reading 'location')`。
+- 发新版本（GitHub Release、自动更新）按 [docs/RELEASING.md](docs/RELEASING.md) 做：改版本号、写 CHANGELOG、推 `v主.次.修订` 标签，GitHub Actions 打包并发布。
 - 打包后可以自检：`maban.exe --self-test=C:\temp\st.json`，退出码 0 且 `st.json` 里 `ok: true`，表示后端启动、界面渲染、接口可用。
 - **安装包未签名**。首次运行时 SmartScreen 会提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。杀毒软件可能拦截或在打包时锁住新生成的 exe，换个输出目录或把它加入信任即可。
 

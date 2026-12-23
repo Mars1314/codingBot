@@ -69,6 +69,7 @@ Configure under **Settings → Models → Concurrency**. Default limits:
 
 - **Desktop Installer (Windows 10/11 x64)**: Download `Maban-Setup-<version>.exe` from [Releases](https://github.com/Mars1314/codingBot/releases/latest). Self-contained (no Node.js required; requires Git Bash for worker `bash` tool).
   - *Note: The installer is currently unsigned, so Windows SmartScreen may show a warning — click "More info" → "Run anyway".*
+  - *From 0.7.0 on, Maban updates itself from GitHub Releases: new versions download in the background, and you can restart to update right away or let it install the next time you quit (Settings → About). Upgrading from 0.6.0 or earlier needs one manual install.*
 - **From Source**: Requires Node.js `>= 22.19.0` and Git.
 
 ```powershell

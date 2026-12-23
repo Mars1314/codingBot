@@ -14,6 +14,7 @@
 | 文件 | 内容 |
 |---|---|
 | [REVIEW-and-todo.md](REVIEW-and-todo.md) | 总工审查：发现的问题、修了哪些、还剩什么、给执行 AI 的任务书（R1–R8） |
+| [RELEASING.md](RELEASING.md) | 发布新版本：发版步骤、自动更新靠的约定、本机验证更新、提交和 push 的规矩 |
 | [mcp-guide.md](mcp-guide.md) | 码班 MCP 使用指南：将 Antigravity / Claude / Cursor 等外部工具接入码班当班头 |
 | [01-product.md](01-product.md) | 产品定义：做什么、为什么、怎么管住便宜模型 |
 | [open-questions.md](open-questions.md) | 需要用户拍板或实现时必须验证的问题 |
