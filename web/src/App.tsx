@@ -9,6 +9,7 @@ import { desktop } from './platform';
 import { useApp } from './store';
 import { useMediaQuery } from './useMediaQuery';
 
+import { isLang, setLang, tr, useLang } from './i18n';
 // 首页先加载输入区与任务列表。首次打开任务时再加载时间线和 Markdown 高亮。
 const TaskView = lazy(() => import('./components/TaskView').then((m) => ({ default: m.TaskView })));
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })));
@@ -31,6 +32,15 @@ function Toast({ text }: { text: string }) {
  */
 export function App() {
   const { state, actions } = useApp();
+  // 语言一变整棵树重新渲染：子组件都是在这里新建的元素，没有 memo 挡着
+  const lang = useLang();
+  const settingsLang = state.settings?.language;
+  useEffect(() => {
+    if (isLang(settingsLang)) setLang(settingsLang);
+  }, [settingsLang]);
+  useEffect(() => {
+    void desktop()?.setLanguage?.(lang)?.catch(() => undefined);
+  }, [lang]);
   const [quitOpen, setQuitOpen] = useState(false);
   const narrow = useMediaQuery('(max-width: 799px)');
   const [showSidebar, setShowSidebar] = useState(true);
@@ -72,7 +82,7 @@ export function App() {
         {narrow && drawer && (
           <button
             type="button"
-            aria-label="关闭任务侧栏"
+            aria-label={tr('关闭任务侧栏')}
             className="absolute inset-0 z-20 bg-black/50"
             onClick={() => setDrawer(false)}
           />
@@ -86,7 +96,7 @@ export function App() {
         </div>
         <main className="flex min-w-0 flex-1" inert={narrow && drawer}>
           <DraftProvider>
-            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-fg-subtle">加载中…</div>}>
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-fg-subtle">{tr('加载中…')}</div>}>
               {state.currentId === 'new' ? <Home /> : <TaskView />}
             </Suspense>
           </DraftProvider>

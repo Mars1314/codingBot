@@ -5,6 +5,7 @@ import path from 'node:path';
 import { projectKey } from '../storage/projectStore.js';
 import type { UiEvent } from '../types.js';
 
+import { tr } from '../i18n.js';
 /**
  * 多个任务同时处理同一个项目时的文件协调。
  *
@@ -180,10 +181,10 @@ export class FileCoordinator {
       }
       if (cycle) {
         const reason = `文件 ${file} 正被任务「${this.title(holder)}」修改，而它也在等你正在改的文件，双方互相等待。这次修改已拦下：先把你手上这一处改完、做别的部分，稍后再改 ${file}。`;
-        this.emit(p.taskId, 'blocked', file, holder, `互相等待，已拦下对 ${file} 的修改`);
+        this.emit(p.taskId, 'blocked', file, holder, tr('互相等待，已拦下对 {file} 的修改', { file }));
         return { ok: false, reason };
       }
-      this.emit(p.taskId, 'wait', file, holder, `${file} 正被「${this.title(holder)}」修改，等它改完`);
+      this.emit(p.taskId, 'wait', file, holder, tr('{file} 正被「{p}」修改，等它改完', { file, p: this.title(holder) }));
       this.waiting.set(p.taskId, phys);
       const deadline = this.now() + this.opt.waitMs;
       try {
@@ -198,14 +199,14 @@ export class FileCoordinator {
       if (lock) {
         const mins = Math.max(1, Math.round((this.now() - lock.since) / 60_000));
         const reason = `文件 ${file} 正被同一项目里的另一个任务「${this.title(lock.taskId)}」修改（已经改了约 ${mins} 分钟，还没结束）。为了不把对方的改动冲掉，这次修改已拦下。请先做不涉及这个文件的部分，过一会儿 read 最新内容再改；如果这一步非改它不可，就在汇报里说明，交给用户安排。不要用 bash 绕过去改这个文件。`;
-        this.emit(p.taskId, 'blocked', file, lock.taskId, `等了 ${Math.round(this.opt.waitMs / 1000)} 秒，${file} 还被占着，已拦下这次修改`);
+        this.emit(p.taskId, 'blocked', file, lock.taskId, tr('等了 {Math} 秒，{file} 还被占着，已拦下这次修改', { Math: Math.round(this.opt.waitMs / 1000), file }));
         return { ok: false, reason };
       }
-      this.emit(p.taskId, 'acquired', file, holder, `「${this.title(holder)}」已放开 ${file}，接着改`);
+      this.emit(p.taskId, 'acquired', file, holder, tr('「{p}」已放开 {file}，接着改', { p: this.title(holder), file }));
     } else {
       const stale = this.locks.get(phys);
       if (stale && stale.taskId !== p.taskId) {
-        this.emit(p.taskId, 'takeover', file, stale.taskId, `「${this.title(stale.taskId)}」很久没再碰 ${file}，由本任务接手`);
+        this.emit(p.taskId, 'takeover', file, stale.taskId, tr('「{p}」很久没再碰 {file}，由本任务接手', { p: this.title(stale.taskId), file }));
       }
     }
 
@@ -220,7 +221,7 @@ export class FileCoordinator {
           knew === undefined
             ? `文件 ${file} 刚被同一项目里的任务「${this.title(writer)}」改过，你还没读过它现在的内容。请先 read ${file} 看清最新内容，再在此基础上修改，不要整份覆盖掉对方的改动。`
             : `文件 ${file} 在你上次读取之后被同一项目里的任务「${this.title(writer)}」改过，你手上的内容已经过期。请先重新 read ${file}，在最新内容上修改，不要按旧内容整份覆盖。`;
-        this.emit(p.taskId, 'stale', file, writer, `${file} 已被「${this.title(writer)}」改过，要求先重读再改`);
+        this.emit(p.taskId, 'stale', file, writer, tr('{file} 已被「{p}」改过，要求先重读再改', { file, p: this.title(writer) }));
         return { ok: false, reason };
       }
     }
@@ -246,7 +247,7 @@ export class FileCoordinator {
     if (kind === 'read') {
       const l = this.liveLock(phys, p.taskId);
       if (!l) return null;
-      this.emit(p.taskId, 'busy-read', file, l.taskId, `${file} 正被「${this.title(l.taskId)}」修改，读到的内容可能马上变`);
+      this.emit(p.taskId, 'busy-read', file, l.taskId, tr('{file} 正被「{p}」修改，读到的内容可能马上变', { file, p: this.title(l.taskId) }));
       return `【协调提示】${file} 正被同一项目里的另一个任务「${this.title(l.taskId)}」修改，内容可能很快会变。尽量先做别的文件；必须改它时，等对方改完再 read 一次。`;
     }
 
@@ -281,8 +282,8 @@ export class FileCoordinator {
     if (fresh.length === 0) return [];
     const text = (name: string) =>
       source === 'git'
-        ? `任务「${name}」也改了 ${file}（按两边 worktree 的实际改动比对发现，可能是用命令行改的），合并时这里可能冲突`
-        : `任务「${name}」在它自己的隔离目录里也改了 ${file}，合并时这里可能冲突`;
+        ? tr('任务「{name}」也改了 {file}（按两边 worktree 的实际改动比对发现，可能是用命令行改的），合并时这里可能冲突', { name, file })
+        : tr('任务「{name}」在它自己的隔离目录里也改了 {file}，合并时这里可能冲突', { name, file });
     for (const o of fresh) {
       this.overlapShown.add(`${[p.taskId, o].sort().join('|')}\u0000${logical}`);
       this.emit(p.taskId, 'overlap', file, o, text(this.title(o)));

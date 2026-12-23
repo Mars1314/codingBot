@@ -1,6 +1,7 @@
 import { paths } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
+import { tr } from '../i18n.js';
 const PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
 
 export class SecretsError extends Error {
@@ -17,16 +18,16 @@ export function maskKey(key: string): string {
 }
 
 export function validateProviderId(id: unknown): string {
-  if (typeof id !== 'string' || !PROVIDER_ID_RE.test(id)) throw new SecretsError('provider id 不合法');
+  if (typeof id !== 'string' || !PROVIDER_ID_RE.test(id)) throw new SecretsError(tr('provider id 不合法'));
   return id;
 }
 
 export function validateKey(key: unknown): string {
-  if (typeof key !== 'string') throw new SecretsError('密钥必须是字符串');
+  if (typeof key !== 'string') throw new SecretsError(tr('密钥必须是字符串'));
   const k = key.trim();
-  if (k === '') throw new SecretsError('密钥不能为空');
-  if (k.length > 500) throw new SecretsError('密钥太长');
-  if (/\s/.test(k)) throw new SecretsError('密钥里不能包含空白字符');
+  if (k === '') throw new SecretsError(tr('密钥不能为空'));
+  if (k.length > 500) throw new SecretsError(tr('密钥太长'));
+  if (/\s/.test(k)) throw new SecretsError(tr('密钥里不能包含空白字符'));
   return k;
 }
 

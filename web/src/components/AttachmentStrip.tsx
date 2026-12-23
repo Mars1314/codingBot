@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useCoversBrowser } from '../browserScene';
 import type { AttachmentMeta } from '../types';
 
+import { tr, trx } from '../i18n';
 /** 与后端保持一致的限制 */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_OTHER_BYTES = 10 * 1024 * 1024;
@@ -35,7 +36,7 @@ export function checkSize(file: File): string | null {
   const limit = guessIsImage(file) ? MAX_IMAGE_BYTES : MAX_OTHER_BYTES;
   if (file.size > limit) {
     const mb = Math.round(limit / (1024 * 1024));
-    return `「${file.name}」太大：${guessIsImage(file) ? '图片' : '其它文件'}单个不能超过 ${mb} MB`;
+    return tr('「{name}」太大：{p}单个不能超过 {mb} MB', { name: file.name, p: guessIsImage(file) ? tr('图片') : tr('其它文件'), mb });
   }
   return null;
 }
@@ -59,10 +60,10 @@ export function uploadAttachment(
         try {
           resolve(JSON.parse(xhr.responseText) as AttachmentMeta);
         } catch {
-          reject(new Error('上传返回的内容无法解析'));
+          reject(new Error(tr('上传返回的内容无法解析')));
         }
       } else {
-        let msg = `上传失败（HTTP ${xhr.status}）`;
+        let msg = tr('上传失败（HTTP {status}）', { status: xhr.status });
         try {
           const body = JSON.parse(xhr.responseText) as { error?: string };
           if (body.error) msg = body.error;
@@ -72,8 +73,8 @@ export function uploadAttachment(
         reject(new Error(msg));
       }
     };
-    xhr.onerror = () => reject(new Error('上传失败：网络错误'));
-    xhr.onabort = () => reject(new Error('已取消上传'));
+    xhr.onerror = () => reject(new Error(tr('上传失败：网络错误')));
+    xhr.onabort = () => reject(new Error(tr('已取消上传')));
     signal?.addEventListener('abort', () => xhr.abort(), { once: true });
     xhr.send(file);
   });
@@ -101,7 +102,7 @@ function Thumb({ src, alt, onZoom }: { src: string; alt: string; onZoom: () => v
       type="button"
       onClick={onZoom}
       className="block h-[68px] w-full bg-surface"
-      title="点击放大"
+      title={tr('点击放大')}
     >
       <img src={src} alt={alt} className="h-full w-full object-cover" onError={() => setBroken(true)} />
     </button>
@@ -154,30 +155,30 @@ export function AttachmentStrip({
                 {it.name}
               </div>
               <div className="h-[14px] px-1.5 pb-1 text-[10px]">
-                {it.status === 'uploading' && <span className="text-fg-faint">上传中 {it.progress}%</span>}
+                {it.status === 'uploading' && <span className="text-fg-faint">{trx('上传中 {progress}%', { progress: it.progress })}</span>}
                 {it.status === 'done' && it.meta && <span className="text-fg-faint">{Math.max(1, Math.round(it.meta.size / 1024))} KB</span>}
-                {it.status === 'error' && <span className="text-err">{it.error ?? '上传失败'}</span>}
+                {it.status === 'error' && <span className="text-err">{it.error ?? tr('上传失败')}</span>}
               </div>
               {it.status === 'uploading' && (
                 <div className="h-[2px] w-full bg-surface">
                   <div className="h-full bg-brand transition-all" style={{ width: `${it.progress}%` }} />
                 </div>
               )}
-              {blocked && <div className="px-1.5 pb-1 text-[10px] text-err">当前班头不支持看图</div>}
+              {blocked && <div className="px-1.5 pb-1 text-[10px] text-err">{tr('当前班头不支持看图')}</div>}
               <div className="absolute right-0.5 top-0.5 flex gap-0.5">
                 {it.status === 'error' && (
                   <button
                     type="button"
-                    aria-label={`重试 ${it.name}`}
+                    aria-label={tr('重试 {name}', { name: it.name })}
                     onClick={() => onRetry(it.localId)}
                     className="rounded bg-black/60 px-1 text-[10px] text-white hover:bg-black/80"
                   >
-                    重试
+                    {tr('重试')}
                   </button>
                 )}
                 <button
                   type="button"
-                  aria-label={`移除 ${it.name}`}
+                  aria-label={tr('移除 {name}', { name: it.name })}
                   onClick={() => onRemove(it.localId)}
                   className="rounded bg-black/60 px-1 text-[10px] text-white hover:bg-black/80"
                 >
@@ -194,16 +195,16 @@ export function AttachmentStrip({
           onClick={() => setZoom(null)}
           onKeyDown={(e) => e.key === 'Escape' && setZoom(null)}
           role="dialog"
-          aria-label="图片预览"
+          aria-label={tr('图片预览')}
         >
-          <img src={zoom} alt="预览" className="max-h-full max-w-full rounded-lg" />
+          <img src={zoom} alt={tr('预览')} className="max-h-full max-w-full rounded-lg" />
           <button
             type="button"
-            aria-label="关闭预览"
+            aria-label={tr('关闭预览')}
             onClick={() => setZoom(null)}
             className="absolute right-6 top-5 rounded-lg bg-white/15 px-3 py-1.5 text-[12px] text-white hover:bg-white/25"
           >
-            关闭（Esc）
+            {tr('关闭（Esc）')}
           </button>
         </div>
       )}

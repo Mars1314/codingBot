@@ -20,6 +20,7 @@ import {
 } from './pageTools.js';
 import type { PageSnapshot, Target } from './pageTools.js';
 
+import { tr } from './i18n.js';
 /** 隔离环境编号：和页面共用 DOM，但 JS 全局变量互不可见 */
 const WORLD = 1999;
 const CDP_TIMEOUT_MS = 6_000;
@@ -45,7 +46,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return Promise.race([
     p,
     new Promise<never>((_r, rej) => {
-      timer = setTimeout(() => rej(new Error(`${what}超时（${Math.round(ms / 1000)} 秒）`)), ms);
+      timer = setTimeout(() => rej(new Error(tr('{what}超时（{Math} 秒）', { what, Math: Math.round(ms / 1000) }))), ms);
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);
@@ -61,12 +62,12 @@ export class TabDriver {
   constructor(private readonly wc: WebContents) {}
 
   private ensureDebugger(): void {
-    if (this.wc.isDestroyed()) throw new BrowserActionError('这个标签页已经关掉了', 409);
+    if (this.wc.isDestroyed()) throw new BrowserActionError(tr('这个标签页已经关掉了'), 409);
     if (this.wc.debugger.isAttached()) return;
     try {
       this.wc.debugger.attach('1.3');
     } catch (e) {
-      throw new BrowserActionError(`连不上页面的调试接口：${(e as Error).message}`, 500);
+      throw new BrowserActionError(tr('连不上页面的调试接口：{message}', { message: (e as Error).message }), 500);
     }
     // 重新连上后要把视口模拟补回去
     if (this.emulation) void this.applyEmulation(this.emulation).catch(() => undefined);
@@ -74,13 +75,13 @@ export class TabDriver {
 
   cdp<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = CDP_TIMEOUT_MS): Promise<T> {
     this.ensureDebugger();
-    return withTimeout(this.wc.debugger.sendCommand(method, params) as Promise<T>, timeoutMs, `页面调用 ${method} `);
+    return withTimeout(this.wc.debugger.sendCommand(method, params) as Promise<T>, timeoutMs, tr('页面调用 {method} ', { method }));
   }
 
   /** 在隔离环境里执行脚本 */
   async iso<T = unknown>(code: string, timeoutMs = EVAL_TIMEOUT_MS): Promise<T> {
-    if (this.wc.isDestroyed()) throw new BrowserActionError('这个标签页已经关掉了', 409);
-    return withTimeout(this.wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]) as Promise<T>, timeoutMs, '页面脚本');
+    if (this.wc.isDestroyed()) throw new BrowserActionError(tr('这个标签页已经关掉了'), 409);
+    return withTimeout(this.wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]) as Promise<T>, timeoutMs, tr('页面脚本'));
   }
 
   // ---------------------------------------------------------------- 视口
@@ -116,7 +117,7 @@ export class TabDriver {
 
   async snapshot(opts: { maxItems?: number; maxText?: number } = {}): Promise<PageSnapshot> {
     const raw = await this.iso(snapshotScript(opts));
-    if (!isPageSnapshot(raw)) throw new BrowserActionError('读不到页面内容（页面可能还没加载出来）', 502);
+    if (!isPageSnapshot(raw)) throw new BrowserActionError(tr('读不到页面内容（页面可能还没加载出来）'), 502);
     return raw;
   }
 
@@ -181,19 +182,19 @@ export class TabDriver {
       const x = Math.round(opts.x);
       const y = Math.round(opts.y);
       await this.mouseClick(x, y, count);
-      return `点击了坐标 (${x}, ${y})`;
+      return tr('点击了坐标 ({x}, {y})', { x, y });
     }
     const at = await this.iso<Record<string, unknown>>(locateScript(target));
     if (!at || at.ok !== true) throw new BrowserActionError(locateError(at?.error, target, at?.detail));
     const desc = String(at.desc ?? '');
     if (at.occludedBy && !opts.force) {
       throw new BrowserActionError(
-        `[${String(at.ref)}] ${desc} 被「${String(at.occludedBy)}」挡住了，直接点会点到挡在上面的东西。先关掉遮挡（弹窗、横幅），或确认要点的就是它时传 force=true。`,
+        tr('[{p}] {desc} 被「{p1}」挡住了，直接点会点到挡在上面的东西。先关掉遮挡（弹窗、横幅），或确认要点的就是它时传 force=true。', { p: String(at.ref), desc, p1: String(at.occludedBy) }),
       );
     }
     await this.mouseClick(Number(at.x), Number(at.y), count);
-    const note = at.disabled ? '（这个元素是禁用状态，点击可能没有效果）' : '';
-    return `${opts.double ? '双击' : '点击'}了 [${String(at.ref)}] ${desc}${note}`;
+    const note = at.disabled ? tr('（这个元素是禁用状态，点击可能没有效果）') : '';
+    return tr('{p}了 [{p1}] {desc}{note}', { p: opts.double ? tr('双击') : tr('点击'), p1: String(at.ref), desc, note });
   }
 
   /** 输入文字：先聚焦（clear 时选中原有内容），用协议插入文字，再回读确认 */
@@ -206,7 +207,7 @@ export class TabDriver {
     const value = await this.iso<string>(valueScript()).catch(() => '');
     if (opts.submit) await this.press('Enter');
     const shown = text.length > 40 ? `${text.slice(0, 40)}…` : text;
-    return `在 [${String(at.ref)}] ${String(at.desc ?? '')} 里${clear ? '填入' : '追加'}「${shown}」${value !== '' ? `，现在的内容：「${value}」` : ''}${opts.submit ? '，并按了回车' : ''}`;
+    return tr('在 [{p}] {p1} 里{p2}「{shown}」{p3}{p4}', { p: String(at.ref), p1: String(at.desc ?? ''), p2: clear ? tr('填入') : tr('追加'), shown, p3: value !== '' ? tr('，现在的内容：「{value}」', { value }) : '', p4: opts.submit ? tr('，并按了回车') : '' });
   }
 
   async selectOption(target: Target, value: string): Promise<string> {
@@ -214,11 +215,11 @@ export class TabDriver {
     if (!r || r.ok !== true) {
       if (r?.error === 'no-option') {
         const opts = Array.isArray(r.options) ? (r.options as string[]).join(' / ') : '';
-        throw new BrowserActionError(`下拉框里没有「${value}」这一项。可选：${opts}`);
+        throw new BrowserActionError(tr('下拉框里没有「{value}」这一项。可选：{opts}', { value, opts }));
       }
       throw new BrowserActionError(locateError(r?.error, target, r?.detail));
     }
-    return `在 ${String(r.desc ?? '')} 里选了「${String(r.chosen ?? value)}」`;
+    return tr('在 {p} 里选了「{p1}」', { p: String(r.desc ?? ''), p1: String(r.chosen ?? value) });
   }
 
   async press(spec: string): Promise<string> {
@@ -229,7 +230,7 @@ export class TabDriver {
       throw new BrowserActionError((e as Error).message);
     }
     for (const ev of events) await this.cdp('Input.dispatchKeyEvent', ev as unknown as Record<string, unknown>);
-    return `按了 ${spec}`;
+    return tr('按了 {spec}', { spec });
   }
 
   /** 滚动：指定元素就滚到它，否则在视口中间滚滚轮（页面里的滚动区也能滚到） */
@@ -237,10 +238,10 @@ export class TabDriver {
     if (opts.target) {
       const at = await this.iso<Record<string, unknown>>(locateScript(opts.target));
       if (!at || at.ok !== true) throw new BrowserActionError(locateError(at?.error, opts.target, at?.detail));
-      return `滚到了 [${String(at.ref)}] ${String(at.desc ?? '')}`;
+      return tr('滚到了 [{p}] {p1}', { p: String(at.ref), p1: String(at.desc ?? '') });
     }
     const dir = String(opts.direction ?? 'down').toLowerCase();
-    if (!['up', 'down', 'left', 'right'].includes(dir)) throw new BrowserActionError('direction 只能是 up / down / left / right');
+    if (!['up', 'down', 'left', 'right'].includes(dir)) throw new BrowserActionError(tr('direction 只能是 up / down / left / right'));
     const { width, height } = opts.viewport;
     const step = Math.round(Math.max(40, Math.min(20_000, opts.amount ?? (dir === 'up' || dir === 'down' ? height * 0.8 : width * 0.8))));
     const deltaY = dir === 'down' ? step : dir === 'up' ? -step : 0;
@@ -251,8 +252,8 @@ export class TabDriver {
     await this.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY });
     await sleep(250);
     const pos = await this.iso<{ y: number; height: number; vh: number }>(SCROLL_POS_SCRIPT).catch(() => null);
-    const dirText = dir === 'down' ? '向下' : dir === 'up' ? '向上' : dir === 'left' ? '向左' : '向右';
-    return `${dirText}滚了 ${step}px${pos ? `，现在在 ${pos.y}/${Math.max(0, pos.height - pos.vh)}` : ''}`;
+    const dirText = dir === 'down' ? tr('向下') : dir === 'up' ? tr('向上') : dir === 'left' ? tr('向左') : tr('向右');
+    return tr('{dirText}滚了 {step}px{p}', { dirText, step, p: pos ? tr('，现在在 {y}/{Math}', { y: pos.y, Math: Math.max(0, pos.height - pos.vh) }) : '' });
   }
 
   /** 等一段时间，或等某段文字 / 某个元素出现 */
@@ -260,18 +261,18 @@ export class TabDriver {
     if (opts.text || opts.selector) {
       const limit = Math.max(500, Math.min(30_000, opts.timeoutMs ?? 10_000));
       const start = Date.now();
-      const what = opts.text ? `文字「${opts.text}」` : `元素 ${opts.selector}`;
+      const what = opts.text ? tr('文字「{text}」', { text: opts.text }) : tr('元素 {selector}', { selector: opts.selector });
       for (;;) {
         const hit = await this.iso<unknown>(probeScript({ ...(opts.text ? { text: opts.text } : { selector: opts.selector }) }), 3000).catch(() => false);
-        if (hit === 'bad-selector') throw new BrowserActionError(`选择器写法不对：${opts.selector}`);
-        if (hit === true) return `${what} 出现了（等了 ${((Date.now() - start) / 1000).toFixed(1)} 秒）`;
-        if (Date.now() - start >= limit) throw new BrowserActionError(`等了 ${Math.round(limit / 1000)} 秒，${what} 还是没出现`, 408);
+        if (hit === 'bad-selector') throw new BrowserActionError(tr('选择器写法不对：{selector}', { selector: opts.selector }));
+        if (hit === true) return tr('{what} 出现了（等了 {p} 秒）', { what, p: ((Date.now() - start) / 1000).toFixed(1) });
+        if (Date.now() - start >= limit) throw new BrowserActionError(tr('等了 {Math} 秒，{what} 还是没出现', { Math: Math.round(limit / 1000), what }), 408);
         await sleep(250);
       }
     }
     const ms = Math.max(0, Math.min(15_000, Math.round(opts.ms ?? 1000)));
     await sleep(ms);
-    return `等了 ${(ms / 1000).toFixed(1)} 秒`;
+    return tr('等了 {p} 秒', { p: (ms / 1000).toFixed(1) });
   }
 
   // ---------------------------------------------------------------- 截图
@@ -281,8 +282,8 @@ export class TabDriver {
   /** 截显示在界面上的画面：最快。按 CSS 像素出图（坐标和页面摘要、click 的 x/y 一致），转成 JPEG 控制体积 */
   async captureShown(cssWidth: number): Promise<Shot> {
     await this.iso(CLEAR_MARKS_SCRIPT, 2000).catch(() => undefined);
-    const img = await withTimeout(this.wc.capturePage(), 2500, '截图');
-    if (img.isEmpty()) throw new BrowserActionError('截到的是空图', 502);
+    const img = await withTimeout(this.wc.capturePage(), 2500, tr('截图'));
+    if (img.isEmpty()) throw new BrowserActionError(tr('截到的是空图'), 502);
     return encode(img, cssWidth);
   }
 
@@ -312,7 +313,7 @@ export class TabDriver {
   private async cdpShot(timeoutMs: number): Promise<Shot> {
     const r = await this.cdp<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 72 }, timeoutMs);
     const img = nativeImage.createFromBuffer(Buffer.from(r.data, 'base64'));
-    if (img.isEmpty()) throw new BrowserActionError('截图失败：拿到的是空图', 502);
+    if (img.isEmpty()) throw new BrowserActionError(tr('截图失败：拿到的是空图'), 502);
     const { width, height } = img.getSize();
     if (width > 1600) return encode(img, 1600);
     return { data: Buffer.from(r.data, 'base64'), width, height, mime: 'image/jpeg' };

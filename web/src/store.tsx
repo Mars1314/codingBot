@@ -18,6 +18,7 @@ import type {
   TaskRecord,
 } from './types';
 
+import { tr } from './i18n';
 interface State {
   settings: Settings | null;
   models: ModelInfo[];
@@ -247,7 +248,7 @@ const Ctx = createContext<{ state: State; actions: Actions } | null>(null);
 
 export function useApp() {
   const v = useContext(Ctx);
-  if (!v) throw new Error('useApp 必须在 AppProvider 里使用');
+  if (!v) throw new Error(tr('useApp 必须在 AppProvider 里使用'));
   return v;
 }
 
@@ -331,9 +332,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!d || prev === undefined || prev === t.status) continue;
       const hidden = document.hidden || stateRef.current.currentId !== t.id;
       if (!hidden) continue;
-      if (t.status === 'waiting') void d.notify({ title: '需要你确认', body: `「${t.title}」在等待批准`, taskId: t.id });
-      else if (prev === 'running' && t.status === 'idle') void d.notify({ title: '任务完成', body: `「${t.title}」已完成`, taskId: t.id });
-      else if (t.status === 'error') void d.notify({ title: '任务出错', body: `「${t.title}」出错了`, taskId: t.id });
+      if (t.status === 'waiting') void d.notify({ title: tr('需要你确认'), body: tr('「{title}」在等待批准', { title: t.title }), taskId: t.id });
+      else if (prev === 'running' && t.status === 'idle') void d.notify({ title: tr('任务完成'), body: tr('「{title}」已完成', { title: t.title }), taskId: t.id });
+      else if (t.status === 'error') void d.notify({ title: tr('任务出错'), body: tr('「{title}」出错了', { title: t.title }), taskId: t.id });
     }
   }, []);
 
@@ -437,7 +438,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           await api('PUT', '/api/projects/check', { path, command });
           const projects = await getProjects();
           dispatch({ type: 'projects', projects });
-          toast(command ? `已保存检查命令：${command}` : '已清除这个项目的检查命令');
+          toast(command ? tr('已保存检查命令：{command}', { command }) : tr('已清除这个项目的检查命令'));
         } catch (e) {
           fail(e);
           throw e;
@@ -534,7 +535,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const id = stateRef.current.currentId;
         try {
           const r = await api<{ into: string; files: number }>('POST', `/api/tasks/${id}/merge`);
-          toast(`已合并到 ${r.into}（${r.files} 个文件）`);
+          toast(tr('已合并到 {into}（{files} 个文件）', { into: r.into, files: r.files }));
         } catch (e) {
           fail(e);
         }
@@ -548,9 +549,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
       openInExplorer: async (p) => {
         const d = desktop();
-        if (!d) return toast('只有桌面版能打开资源管理器');
+        if (!d) return toast(tr('只有桌面版能打开资源管理器'));
         const r = await d.openPath(p);
-        if (!r.ok) toast(r.error ?? '无法打开');
+        if (!r.ok) toast(r.error ?? tr('无法打开'));
       },
       openSettings: (open) => dispatch({ type: 'settingsOpen', open }),
       toast,

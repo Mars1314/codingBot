@@ -4,5 +4,6 @@ export default defineConfig({
   test: {
     include: ['test/**/*.test.{ts,tsx}'],
     css: false,
+    setupFiles: ['test/setup.ts'],
   },
 });

@@ -3,12 +3,13 @@ import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } f
 import os from 'node:os';
 import path from 'node:path';
 
+import { tr } from './i18n.js';
 export class DataDirInUseError extends Error {
   constructor(
     readonly holderPid: number,
     dir: string,
   ) {
-    super(`数据目录 ${dir} 正被另一个 codingBot 服务使用（进程 ${holderPid}）。请先关闭它（例如开发模式下的 npm run dev），再启动。`);
+    super(tr('数据目录 {dir} 正被另一个 codingBot 服务使用（进程 {holderPid}）。请先关闭它（例如开发模式下的 npm run dev），再启动。', { dir, holderPid }));
     this.name = 'DataDirInUseError';
   }
 }

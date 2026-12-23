@@ -3,7 +3,8 @@ import { api } from '../api';
 import { useCoversBrowser } from '../browserScene';
 import type { ChangesResult } from '../types';
 
-const STATUS_TEXT: Record<string, string> = { A: '新增', M: '修改', D: '删除', R: '重命名', '?': '未跟踪' };
+import { N, locale, tr } from '../i18n';
+const STATUS_TEXT: Record<string, string> = { A: N('新增'), M: N('已修改'), D: N('已删除'), R: N('已重命名'), '?': N('未跟踪') };
 
 /** 任务改动面板：列出改动的文件与 diff（相对任务开始时的版本）。 */
 export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () => void }) {
@@ -63,7 +64,7 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="flex max-h-full w-full max-w-[860px] flex-col rounded-2xl border border-line-strong bg-card shadow-2xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3">
-          <div className="text-[15px] font-medium">改动</div>
+          <div className="text-[15px] font-medium">{tr('改动')}</div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -71,16 +72,16 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
               disabled={loading}
               className="rounded-md px-2 py-1 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg disabled:opacity-50"
             >
-              {loading ? '刷新中…' : '刷新'}
+              {loading ? tr('刷新中…') : tr('刷新')}
             </button>
             <button className="rounded-md px-2 py-1 text-fg-subtle hover:bg-hover" onClick={onClose}>✕</button>
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {err && <div className="rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
-          {!data && !err && <div className="text-[13px] text-fg-subtle">正在读取改动…</div>}
-          {data && !data.available && <div className="text-[13px] text-fg-subtle">{data.reason ?? '该任务没有隔离，无法计算改动。'}</div>}
-          {data?.available && data.files.length === 0 && <div className="text-[13px] text-fg-subtle">这个任务还没有改动。</div>}
+          {!data && !err && <div className="text-[13px] text-fg-subtle">{tr('正在读取改动…')}</div>}
+          {data && !data.available && <div className="text-[13px] text-fg-subtle">{data.reason ?? tr('该任务没有隔离，无法计算改动。')}</div>}
+          {data?.available && data.files.length === 0 && <div className="text-[13px] text-fg-subtle">{tr('这个任务还没有改动。')}</div>}
           {data?.available && data.files.length > 0 && (
             <div className="space-y-1">
               {data.files.map((f) => {
@@ -92,7 +93,7 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
                       onClick={() => toggleFile(f.path)}
                       className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-[12px]"
                     >
-                      <span className="w-[52px] shrink-0 text-[11px] text-fg-faint">{STATUS_TEXT[f.status] ?? f.status}</span>
+                      <span className="w-[52px] shrink-0 text-[11px] text-fg-faint">{tr(STATUS_TEXT[f.status] ?? f.status)}</span>
                       <span className="min-w-0 flex-1 truncate">{f.path}</span>
                       <span className="shrink-0 text-ok">+{f.additions}</span>
                       <span className="shrink-0 text-err">-{f.deletions}</span>
@@ -113,13 +114,13 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
                   </div>
                 );
               })}
-              {data.truncated && <div className="pt-1 text-[11px] text-fg-faint">diff 过长，已截断。</div>}
+              {data.truncated && <div className="pt-1 text-[11px] text-fg-faint">{tr('diff 过长，已截断。')}</div>}
             </div>
           )}
 
           {data?.history && data.history.length > 0 && (
             <div className="mt-4 border-t border-line pt-3">
-              <div className="mb-1.5 text-[12px] text-fg-faint">变更记录（每个工单一条，最新在上）</div>
+              <div className="mb-1.5 text-[12px] text-fg-faint">{tr('变更记录（每个工单一条，最新在上）')}</div>
               <div className="space-y-1">
                 {data.history
                   .slice()
@@ -130,13 +131,13 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
                         type="button"
                         onClick={() => setOpenRecord((v) => (v === i ? null : i))}
                         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px]"
-                        title="点击看这次改了哪些文件"
+                        title={tr('点击看这次改了哪些文件')}
                       >
                         <span className="shrink-0 text-[11px] text-fg-faint">
-                          {new Date(h.ts).toLocaleTimeString('zh-CN', { hour12: false })}
+                          {new Date(h.ts).toLocaleTimeString(locale(), { hour12: false })}
                         </span>
-                        <span className="min-w-0 flex-1 truncate">{h.title || '（未命名工单）'}</span>
-                        <span className="shrink-0 text-[11px] text-fg-faint">{h.files} 个文件</span>
+                        <span className="min-w-0 flex-1 truncate">{h.title || tr('（未命名工单）')}</span>
+                        <span className="shrink-0 text-[11px] text-fg-faint">{tr('{n} 个文件', { n: h.files })}</span>
                         <span className="shrink-0 text-ok">+{h.additions}</span>
                         <span className="shrink-0 text-err">-{h.deletions}</span>
                         <span className="shrink-0 text-[10px] text-fg-faint">{openRecord === i ? '▾' : '▸'}</span>

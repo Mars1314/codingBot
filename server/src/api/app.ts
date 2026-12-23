@@ -26,6 +26,7 @@ import type { Services } from '../services.js';
 import { BROWSER_ACTION_KINDS } from '../types.js';
 import type { BrowserActionKind, StoredEvent } from '../types.js';
 
+import { tr } from '../i18n.js';
 class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -59,12 +60,12 @@ function appVersion(): string {
 }
 
 function asObject(v: unknown): Record<string, unknown> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw bad('请求体必须是 JSON 对象');
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw bad(tr('请求体必须是 JSON 对象'));
   return v as Record<string, unknown>;
 }
 function reqString(v: unknown, label: string, max: number): string {
-  if (typeof v !== 'string' || v.trim() === '') throw bad(`${label}不能为空`);
-  if (v.length > max) throw bad(`${label}太长（最多 ${max} 个字符）`);
+  if (typeof v !== 'string' || v.trim() === '') throw bad(tr('{label}不能为空', { label }));
+  if (v.length > max) throw bad(tr('{label}太长（最多 {max} 个字符）', { label, max }));
   return v;
 }
 
@@ -76,11 +77,11 @@ const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
  */
 function parseAttachmentIds(v: unknown): string[] {
   if (v === undefined || v === null) return [];
-  if (!Array.isArray(v)) throw bad('attachmentIds 必须是数组');
-  if (v.length > MAX_ATTACHMENTS_PER_MESSAGE) throw bad(`每条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+  if (!Array.isArray(v)) throw bad(tr('attachmentIds 必须是数组'));
+  if (v.length > MAX_ATTACHMENTS_PER_MESSAGE) throw bad(tr('每条消息最多 {MAX_ATTACHMENTS_PER_MESSAGE} 个附件', { MAX_ATTACHMENTS_PER_MESSAGE }));
   const out: string[] = [];
   for (const x of v) {
-    if (!isValidAttachmentId(x)) throw bad('附件 id 格式不对');
+    if (!isValidAttachmentId(x)) throw bad(tr('附件 id 格式不对'));
     if (!out.includes(x)) out.push(x);
   }
   return out;
@@ -106,7 +107,7 @@ async function assertImagesSupported(
   }
   if (!hasImage) return;
   if (!svc.models.modelAcceptsImages(supervisor)) {
-    throw bad('当前班头没有勾选「支持看图」，不能发送图片。请换一个能看图的模型，或在设置里勾选。');
+    throw bad(tr('当前班头没有勾选「支持看图」，不能发送图片。请换一个能看图的模型，或在设置里勾选。'));
   }
 }
 
@@ -209,15 +210,15 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   // 没有 Origin 也没有 Sec-Fetch-Site 的是脚本、测试、桌面主进程，它们本来就有本机用户的全部权限。
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
-    if (!LOCAL_HOSTS.has(hostnameOf(host))) return reply.code(403).send({ error: '只允许通过 localhost 访问' });
+    if (!LOCAL_HOSTS.has(hostnameOf(host))) return reply.code(403).send({ error: tr('只允许通过 localhost 访问') });
     const origin = req.headers.origin;
     if (typeof origin === 'string') {
-      if (!isSameOrigin(origin, host)) return reply.code(403).send({ error: '不允许的来源' });
+      if (!isSameOrigin(origin, host)) return reply.code(403).send({ error: tr('不允许的来源') });
       return;
     }
     const p = req.url;
     const guarded = p.startsWith('/api/') || p === '/ws' || p.startsWith('/ws?');
-    if (guarded && isCrossSiteFetch(req.headers['sec-fetch-site'])) return reply.code(403).send({ error: '不允许的来源' });
+    if (guarded && isCrossSiteFetch(req.headers['sec-fetch-site'])) return reply.code(403).send({ error: tr('不允许的来源') });
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
@@ -225,10 +226,10 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     if (err instanceof SettingsError || err instanceof SecretsError) return reply.code(400).send({ error: err.message });
     const status = err.statusCode;
     if (status && status >= 400 && status < 500) {
-      return reply.code(status).send({ error: status === 415 ? '请求必须是 JSON' : '请求格式不对' });
+      return reply.code(status).send({ error: status === 415 ? tr('请求必须是 JSON') : tr('请求格式不对') });
     }
     app.log.error({ msg: err.message }, '未处理的错误'); // 不记录请求头和请求体，避免泄露密钥
-    return reply.code(500).send({ error: '服务器内部错误' });
+    return reply.code(500).send({ error: tr('服务器内部错误') });
   });
 
   // ------------------------------------------------------------ 模型与设置
@@ -252,9 +253,9 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     async (req, reply) => {
       const raw = req.headers['x-filename'];
       const filename = Array.isArray(raw) ? raw[0] : raw;
-      if (typeof filename !== 'string' || filename.trim() === '') throw bad('缺少文件名（请求头 x-filename）');
+      if (typeof filename !== 'string' || filename.trim() === '') throw bad(tr('缺少文件名（请求头 x-filename）'));
       const body = req.body;
-      if (!Buffer.isBuffer(body)) throw bad('请求体必须是文件原始字节（Content-Type: application/octet-stream）');
+      if (!Buffer.isBuffer(body)) throw bad(tr('请求体必须是文件原始字节（Content-Type: application/octet-stream）'));
       try {
         const meta = await svc.attachments.saveToStaging(body, filename);
         return reply.code(201).send(meta);
@@ -266,13 +267,13 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
 
   app.put('/api/providers/:id/key', async (req, reply) => {
     const { id } = req.params as { id: string };
-    if (!svc.models.listProviders().some((p) => p.id === id)) throw notFound('没有这个 provider');
+    if (!svc.models.listProviders().some((p) => p.id === id)) throw notFound(tr('没有这个 provider'));
     await svc.setKey(id, asObject(req.body).key);
     return reply.code(204).send();
   });
   app.delete('/api/providers/:id/key', async (req, reply) => {
     const { id } = req.params as { id: string };
-    if (!svc.models.listProviders().some((p) => p.id === id)) throw notFound('没有这个 provider');
+    if (!svc.models.listProviders().some((p) => p.id === id)) throw notFound(tr('没有这个 provider'));
     await svc.deleteKey(id);
     return reply.code(204).send();
   });
@@ -284,7 +285,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     // 可选的 apiKey：和 baseUrl 一起在同一个表单里保存，省得再去「密钥」页签填一次。
     // 空字符串或未传 = 不改动已有密钥（编辑时这很重要，否则一保存就把 key 清了）。
     const rawKey = body.apiKey;
-    if (rawKey !== undefined && rawKey !== null && typeof rawKey !== 'string') throw bad('apiKey 必须是字符串');
+    if (rawKey !== undefined && rawKey !== null && typeof rawKey !== 'string') throw bad(tr('apiKey 必须是字符串'));
     const apiKey = typeof rawKey === 'string' ? rawKey.trim() : '';
     const others = svc.settings.customProviders.filter((p) => p.id !== cp.id);
     await svc.saveSettings({ ...svc.settings, customProviders: [...others, cp] });
@@ -293,7 +294,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   });
   app.delete('/api/custom-providers/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    if (!svc.settings.customProviders.some((p) => p.id === id)) throw notFound('没有这个自定义 provider');
+    if (!svc.settings.customProviders.some((p) => p.id === id)) throw notFound(tr('没有这个自定义 provider'));
     await svc.saveSettings({ ...svc.settings, customProviders: svc.settings.customProviders.filter((p) => p.id !== id) });
     await svc.deleteKey(id).catch(() => undefined);
     return reply.code(204).send();
@@ -302,7 +303,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   // ------------------------------------------------------------ 项目
   app.get('/api/projects', async () => svc.listProjects());
   app.post('/api/projects', async (req) => {
-    const p = reqString(asObject(req.body).path, '项目路径', 1000);
+    const p = reqString(asObject(req.body).path, tr('项目路径'), 1000);
     try {
       await svc.projects.touch(p);
     } catch (e) {
@@ -313,8 +314,8 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   /** 设置 / 清除某个项目自己的检查命令（command 为空串或 null 表示清除，退回全局默认值） */
   app.put('/api/projects/check', async (req) => {
     const body = asObject(req.body);
-    const p = reqString(body.path, '项目路径', 1000);
-    if (body.command !== null && body.command !== undefined && typeof body.command !== 'string') throw bad('检查命令必须是字符串或空');
+    const p = reqString(body.path, tr('项目路径'), 1000);
+    if (body.command !== null && body.command !== undefined && typeof body.command !== 'string') throw bad(tr('检查命令必须是字符串或空'));
     try {
       const command = await svc.projects.setCheck(p, (body.command as string | null | undefined) ?? null);
       return { path: p, checkCommand: command };
@@ -326,12 +327,12 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
 
   /** 按项目文件猜一个检查命令，只给建议，不执行 */
   app.get('/api/projects/check-suggestion', async (req) => {
-    const p = reqString((req.query as { path?: string }).path, '项目路径', 1000);
+    const p = reqString((req.query as { path?: string }).path, tr('项目路径'), 1000);
     return { path: p, suggested: await suggestCheckCommand(p).catch(() => null) };
   });
 
   app.delete('/api/projects', async (req, reply) => {
-    const p = reqString((req.query as { path?: string }).path, '项目路径', 1000);
+    const p = reqString((req.query as { path?: string }).path, tr('项目路径'), 1000);
     await svc.projects.remove(p);
     return reply.code(204).send();
   });
@@ -344,8 +345,8 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   });
   app.put('/api/memory', async (req) => {
     const body = asObject(req.body);
-    const p = reqString(body.path, '项目路径', 1000);
-    if (typeof body.text !== 'string') throw bad('记忆内容必须是字符串');
+    const p = reqString(body.path, tr('项目路径'), 1000);
+    if (typeof body.text !== 'string') throw bad(tr('记忆内容必须是字符串'));
     try {
       const text = await svc.memory.set(p, body.text);
       svc.manager.memoryChanged(p);
@@ -362,7 +363,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   /** 现在模型请求实际走哪条路（设置页显示用） */
   app.get('/api/network', async () => {
     const r = svc.network;
-    return { managed: r !== null, source: r?.source ?? null, via: r?.url ? maskProxyUrl(r.url) : '直连' };
+    return { managed: r !== null, source: r?.source ?? null, via: r?.url ? maskProxyUrl(r.url) : tr('直连') };
   });
 
   /**
@@ -376,15 +377,15 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     if (!url) {
       const ref = svc.settings.supervisor;
       url = (ref ? (svc.models.getModel(ref) as { baseUrl?: string } | undefined)?.baseUrl : undefined) ?? '';
-      if (!url) throw bad('没有可测的地址：先选主模型，或填一个要测的地址');
+      if (!url) throw bad(tr('没有可测的地址：先选主模型，或填一个要测的地址'));
     }
     let u: URL;
     try {
       u = new URL(url);
     } catch {
-      throw bad('地址格式不对');
+      throw bad(tr('地址格式不对'));
     }
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw bad('只能测 http:// 或 https:// 地址');
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw bad(tr('只能测 http:// 或 https:// 地址'));
     return { url: u.origin, ...(await testConnectivity(u.toString(), await resolveProxy(proxy))) };
   });
 
@@ -393,19 +394,19 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
 
   app.post('/api/tasks', async (req, reply) => {
     const body = asObject(req.body);
-    const prompt = reqString(body.prompt, '需求', 20000);
-    const projectPath = reqString(body.projectPath, '项目路径', 1000);
+    const prompt = reqString(body.prompt, tr('需求'), 20000);
+    const projectPath = reqString(body.projectPath, tr('项目路径'), 1000);
     const external = body.external === true;
-    const supervisor = body.supervisor !== undefined && body.supervisor !== null ? validateModelRefStrict(body.supervisor, '班头') : svc.settings.supervisor;
-    const worker = body.worker !== undefined && body.worker !== null ? validateModelRefStrict(body.worker, '工人') : svc.settings.worker;
+    const supervisor = body.supervisor !== undefined && body.supervisor !== null ? validateModelRefStrict(body.supervisor, tr('班头')) : svc.settings.supervisor;
+    const worker = body.worker !== undefined && body.worker !== null ? validateModelRefStrict(body.worker, tr('工人')) : svc.settings.worker;
     const permissionMode = body.permissionMode !== undefined ? validatePermissionMode(body.permissionMode) : svc.settings.permissionMode;
     const mode = body.mode !== undefined ? validateTaskMode(body.mode) : (svc.settings.mode ?? 'crew');
-    if (!external && !supervisor) throw bad('请先选择班头');
-    if (!worker) throw bad('请先选择工人');
+    if (!external && !supervisor) throw bad(tr('请先选择班头'));
+    if (!worker) throw bad(tr('请先选择工人'));
     const supRef = supervisor ?? worker;
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
     if (body.workspace !== undefined && body.workspace !== 'isolated' && body.workspace !== 'inplace') {
-      throw bad('workspace 只能是 isolated（独立 worktree）或 inplace（直接在原目录里改）');
+      throw bad(tr('workspace 只能是 isolated（独立 worktree）或 inplace（直接在原目录里改）'));
     }
     const workspace = body.workspace as 'isolated' | 'inplace' | undefined;
     // 有图片但主模型看不了：必须在这里拒绝，不能悄悄丢掉图片，也不能先留下任务
@@ -414,7 +415,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     if (workspace === undefined) {
       const files = await uncommittedChanges(projectPath).catch(() => [] as string[]);
       if (files.length > 0) {
-        throw new HttpError(409, `项目里有 ${files.length >= 50 ? '50 个以上' : `${files.length} 个`}还没提交的改动，隔离开工的话工人看不到它们`, {
+        throw new HttpError(409, tr('项目里有 {p}还没提交的改动，隔离开工的话工人看不到它们', { p: files.length >= 50 ? tr('50 个以上') : tr('{n} 个', { n: files.length }) }), {
           code: 'uncommitted',
           files,
         });
@@ -443,7 +444,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
 
   const runnerOf = (id: string) => {
     const r = svc.manager.get(id);
-    if (!r) throw notFound('没有这个任务');
+    if (!r) throw notFound(tr('没有这个任务'));
     return r;
   };
 
@@ -457,10 +458,10 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
     const patch: Parameters<typeof r.update>[0] = {};
-    if (body.title !== undefined) patch.title = reqString(body.title, '标题', 200);
+    if (body.title !== undefined) patch.title = reqString(body.title, tr('标题'), 200);
     for (const k of ['pinned', 'archived', 'unread'] as const) {
       if (body[k] !== undefined) {
-        if (typeof body[k] !== 'boolean') throw bad(`${k} 必须是 true 或 false`);
+        if (typeof body[k] !== 'boolean') throw bad(tr('{k} 必须是 true 或 false', { k }));
         patch[k] = body[k] as boolean;
       }
     }
@@ -480,9 +481,9 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf(id);
     const body = asObject(req.body);
     const decision = body.decision;
-    if (decision !== 'allow' && decision !== 'allow_task' && decision !== 'deny') throw bad('decision 必须是 allow、allow_task 或 deny');
+    if (decision !== 'allow' && decision !== 'allow_task' && decision !== 'deny') throw bad(tr('decision 必须是 allow、allow_task 或 deny'));
     const feedback = typeof body.feedback === 'string' ? body.feedback : undefined;
-    if (!r.resolveApproval(approvalId, decision, feedback)) throw new HttpError(409, '这条审批已经处理过，或任务已不在等待状态');
+    if (!r.resolveApproval(approvalId, decision, feedback)) throw new HttpError(409, tr('这条审批已经处理过，或任务已不在等待状态'));
     return { ok: true };
   });
 
@@ -490,7 +491,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const { id, proposalId } = req.params as { id: string; proposalId: string };
     const r = runnerOf(id);
     const accept = asObject(req.body).accept;
-    if (typeof accept !== 'boolean') throw bad('accept 必须是 true 或 false');
+    if (typeof accept !== 'boolean') throw bad(tr('accept 必须是 true 或 false'));
     try {
       await r.resolveMemory(proposalId, accept);
     } catch (e) {
@@ -515,7 +516,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     } catch {
       got = null;
     }
-    if (!got) throw notFound('没有这个附件');
+    if (!got) throw notFound(tr('没有这个附件'));
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Cache-Control', 'private, max-age=3600');
     if (got.meta.kind === 'image') {
@@ -532,7 +533,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const body = asObject(req.body);
     const kind = body.kind;
     if (typeof kind !== 'string' || !(BROWSER_ACTION_KINDS as readonly string[]).includes(kind)) {
-      throw new HttpError(400, `kind 只能是 ${BROWSER_ACTION_KINDS.join(' / ')}`);
+      throw new HttpError(400, tr('kind 只能是 {BROWSER_ACTION_KINDS}', { BROWSER_ACTION_KINDS: BROWSER_ACTION_KINDS.join(' / ') }));
     }
     const str = (v: unknown, max: number) => (typeof v === 'string' && v ? v.slice(0, max) : undefined);
     const title = str(body.title, 300);
@@ -568,7 +569,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
     if (!Array.isArray(body.orders) || body.orders.length === 0 || body.orders.length > MAX_BATCH_ORDERS) {
-      throw bad(`orders 必须是 1~${MAX_BATCH_ORDERS} 张工单的数组`);
+      throw bad(tr('orders 必须是 1~{MAX_BATCH_ORDERS} 张工单的数组', { MAX_BATCH_ORDERS }));
     }
     const title = typeof body.title === 'string' ? body.title : undefined;
     const step = typeof body.step === 'number' && Number.isInteger(body.step) && body.step >= 1 ? body.step : undefined;
@@ -584,13 +585,13 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
     if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 12) {
-      throw bad('items 必须是 1~12 项的清单数组');
+      throw bad(tr('items 必须是 1~12 项的清单数组'));
     }
     const items = body.items.map((raw) => {
       const o = asObject(raw);
       const status: 'pending' | 'in_progress' | 'done' =
         o.status === 'pending' || o.status === 'in_progress' || o.status === 'done' ? o.status : 'pending';
-      return { text: reqString(o.text, '清单步骤文字', 120), status };
+      return { text: reqString(o.text, tr('清单步骤文字'), 120), status };
     });
     return { plan: await r.externalUpdatePlan(items) };
   });
@@ -636,7 +637,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   app.post('/api/tasks/:id/messages', async (req, reply) => {
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
-    const text = reqString(body.text, '消息', 20000);
+    const text = reqString(body.text, tr('消息'), 20000);
     const attachmentIds = parseAttachmentIds(body.attachmentIds);
     await assertImagesSupported(svc, r.task.models.supervisor, attachmentIds);
     try {
@@ -651,8 +652,8 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const r = runnerOf((req.params as { id: string }).id);
     const body = asObject(req.body);
     const patch: Parameters<typeof r.setModels>[0] = {};
-    if (body.supervisor !== undefined) patch.supervisor = validateModelRefStrict(body.supervisor, '班头');
-    if (body.worker !== undefined) patch.worker = validateModelRefStrict(body.worker, '工人');
+    if (body.supervisor !== undefined) patch.supervisor = validateModelRefStrict(body.supervisor, tr('班头'));
+    if (body.worker !== undefined) patch.worker = validateModelRefStrict(body.worker, tr('工人'));
     try {
       await r.setModels(patch);
     } catch (e) {
@@ -732,17 +733,17 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
       try {
         msg = asObject(JSON.parse(raw.toString()));
       } catch {
-        send({ error: '消息必须是 JSON 对象' });
+        send({ error: tr('消息必须是 JSON 对象') });
         return;
       }
       if (typeof msg.subscribe === 'string') {
         const id = msg.subscribe;
         if (!svc.manager.get(id)) {
-          send({ error: '没有这个任务', taskId: id });
+          send({ error: tr('没有这个任务'), taskId: id });
           return;
         }
         const since = typeof msg.since === 'number' && Number.isInteger(msg.since) && msg.since >= 0 ? msg.since : 0;
-        void subscribe(id, since).catch(() => send({ error: '订阅失败', taskId: id }));
+        void subscribe(id, since).catch(() => send({ error: tr('订阅失败'), taskId: id }));
       } else if (typeof msg.unsubscribe === 'string') {
         unsubTask(msg.unsubscribe);
       }

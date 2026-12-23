@@ -12,6 +12,7 @@ import { startBrowserBridge } from './browserBridge.js';
 import { SessionBrowserManager } from './sessionBrowser.js';
 import type { SessionBrowserEvent } from './sessionBrowser.js';
 
+import { getLang, isLang, onLangChange, readSavedLang, setLang, tr } from './i18n.js';
 // ------------------------------------------------------------------ 布局：开发时在仓库里，打包后在 resources/app 里
 // 截图自检在部分显卡上会因 GPU 合成报 UnknownVizError；关掉硬件加速最稳定（不影响正常使用）
 if (process.argv.some((a) => a.startsWith('--shots='))) app.disableHardwareAcceleration();
@@ -21,6 +22,8 @@ const SERVER_ENTRY = PACKAGED ? packagedServer : path.join(__dirname, '..', '..'
 const WEB_DIR = PACKAGED ? path.join(__dirname, '..', 'web') : path.join(__dirname, '..', '..', 'web', 'dist');
 const STATIC_DIR = path.join(__dirname, '..', 'static');
 const DATA_DIR = process.env.CODINGBOT_HOME ?? path.join(os.homedir(), '.codingbot');
+// 界面语言：托盘在界面加载前就要显示，先按设置文件来；界面起来后通过 app:language 同步
+setLang(readSavedLang(DATA_DIR));
 const LOG_DIR = path.join(DATA_DIR, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'server.log');
 const SELF_TEST = process.argv.find((a) => a.startsWith('--self-test='))?.slice('--self-test='.length);
@@ -156,7 +159,7 @@ async function startServer(): Promise<void> {
     port = null;
     log(`\n===== ${new Date().toISOString()} 启动服务 =====\n`);
     if (!existsSync(SERVER_ENTRY)) {
-      showError(`找不到服务程序：${SERVER_ENTRY}。开发模式下请先运行 npm run build -w server。`);
+      showError(tr('找不到服务程序：{SERVER_ENTRY}。开发模式下请先运行 npm run build -w server。', { SERVER_ENTRY }));
       return;
     }
     void win?.loadFile(path.join(STATIC_DIR, 'loading.html'));
@@ -169,7 +172,7 @@ async function startServer(): Promise<void> {
       ]),
     ]);
     const child = utilityProcess.fork(SERVER_ENTRY, [], {
-      serviceName: '码班 服务',
+      serviceName: tr('码班 服务'),
       stdio: 'pipe',
       env: {
         ...process.env,
@@ -201,7 +204,7 @@ async function startServer(): Promise<void> {
           clearTimeout(startTimer);
           startTimer = null;
         }
-        showError(m.message ?? '服务启动失败');
+        showError(m.message ?? tr('服务启动失败'));
       }
     });
     child.on('exit', (code) => {
@@ -212,11 +215,11 @@ async function startServer(): Promise<void> {
         clearTimeout(startTimer);
         startTimer = null;
       }
-      if (!quitting) showError(`服务意外退出（退出码 ${code}）。`);
+      if (!quitting) showError(tr('服务意外退出（退出码 {code}）。', { code }));
     });
     if (startTimer) clearTimeout(startTimer);
     startTimer = setTimeout(() => {
-      if (port === null && server === child) showError('服务 30 秒内没有启动完成。');
+      if (port === null && server === child) showError(tr('服务 30 秒内没有启动完成。'));
     }, 30000);
   })().finally(() => {
     startInFlight = null;
@@ -268,7 +271,7 @@ async function api<T>(urlPath: string): Promise<T | null> {
 // ------------------------------------------------------------------ IPC
 function guard<A extends unknown[], R>(fn: (e: IpcMainInvokeEvent, ...args: A) => R) {
   return (e: IpcMainInvokeEvent, ...args: A): R => {
-    if (!isTrustedSender(e.senderFrame?.url, { port, staticDir: STATIC_DIR })) throw new Error('拒绝：调用来源不可信');
+    if (!isTrustedSender(e.senderFrame?.url, { port, staticDir: STATIC_DIR })) throw new Error(tr('拒绝：调用来源不可信'));
     return fn(e, ...args);
   };
 }
@@ -284,14 +287,14 @@ function registerIpc() {
     'dialog:pickFolder',
     guard(async () => {
       if (!win) return null;
-      const r = await dialog.showOpenDialog(win, { title: '选择项目文件夹', properties: ['openDirectory'] });
+      const r = await dialog.showOpenDialog(win, { title: tr('选择项目文件夹'), properties: ['openDirectory'] });
       return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0];
     }),
   );
   ipcMain.handle(
     'shell:openPath',
     guard(async (_e, p: unknown) => {
-      if (!isAllowedOpenPath(p, await allowedOpenPaths())) return { ok: false, error: '只能打开项目目录或任务目录' };
+      if (!isAllowedOpenPath(p, await allowedOpenPaths())) return { ok: false, error: tr('只能打开项目目录或任务目录') };
       const err = await shell.openPath(p);
       return err ? { ok: false, error: err } : { ok: true };
     }),
@@ -300,7 +303,7 @@ function registerIpc() {
     'notify',
     guard((_e, o: { title?: unknown; body?: unknown; taskId?: unknown }) => {
       if (!Notification.isSupported()) return;
-    const n = new Notification({ title: String(o?.title ?? '码班').slice(0, 120), body: String(o?.body ?? '').slice(0, 300), silent: false });
+    const n = new Notification({ title: String(o?.title ?? tr('码班')).slice(0, 120), body: String(o?.body ?? '').slice(0, 300), silent: false });
       n.on('click', () => {
         if (!win) return;
         if (win.isMinimized()) win.restore();
@@ -316,6 +319,13 @@ function registerIpc() {
     guard(async () => {
       await stopServer();
       void startServer();
+    }),
+  );
+  ipcMain.handle(
+    'app:language',
+    guard((_e, lang: unknown) => {
+      if (isLang(lang)) setLang(lang);
+      return getLang();
     }),
   );
   ipcMain.handle(
@@ -344,22 +354,22 @@ function registerIpc() {
   ipcMain.handle(
     'browser:state',
     guard((_e, rawId: unknown) => {
-      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      if (!browsers) return { ok: false, error: tr('内置浏览器没有启动') };
       const taskId = browserTaskId(rawId);
-      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      if (!taskId) return { ok: false, error: tr('缺少会话 id') };
       return browsers.getState(taskId);
     }),
   );
   ipcMain.handle(
     'browser:snapshot',
     guard(async (_e, rawId: unknown, rawOpts: unknown) => {
-      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      if (!browsers) return { ok: false, error: tr('内置浏览器没有启动') };
       const taskId = browserTaskId(rawId);
-      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      if (!taskId) return { ok: false, error: tr('缺少会话 id') };
       const o = rawOpts && typeof rawOpts === 'object' ? (rawOpts as Record<string, unknown>) : {};
       try {
         const shot = await browsers.capture(taskId, { format: o.format === 'jpeg' ? 'jpeg' : 'png' });
-        return shot ? { ok: true, ...shot } : { ok: false, error: '这个会话还没有打开过网页' };
+        return shot ? { ok: true, ...shot } : { ok: false, error: tr('这个会话还没有打开过网页') };
       } catch (e) {
         return { ok: false, error: (e as Error).message };
       }
@@ -369,7 +379,7 @@ function registerIpc() {
     'browser:close',
     guard((_e, rawId: unknown) => {
       const taskId = browserTaskId(rawId);
-      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      if (!taskId) return { ok: false, error: tr('缺少会话 id') };
       browsers?.close(taskId);
       return { ok: true };
     }),
@@ -381,7 +391,7 @@ function registerIpc() {
   ipcMain.handle(
     'browser:scene',
     guard((_e, scene: unknown) => {
-      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      if (!browsers) return { ok: false, error: tr('内置浏览器没有启动') };
       const o = scene && typeof scene === 'object' ? (scene as Record<string, unknown>) : {};
       const patch: { taskId?: string | null; visible?: boolean; bounds?: { x: number; y: number; width: number; height: number } | null } = {};
       if ('taskId' in o) patch.taskId = typeof o.taskId === 'string' && o.taskId && o.taskId !== 'new' ? o.taskId : null;
@@ -402,10 +412,10 @@ function registerIpc() {
   ipcMain.handle(
     'browser:navigate',
     guard((_e, raw: unknown) => {
-      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      if (!browsers) return { ok: false, error: tr('内置浏览器没有启动') };
       const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
       const taskId = String(o.taskId ?? '').trim();
-      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      if (!taskId) return { ok: false, error: tr('缺少会话 id') };
       try {
         return browsers.navigateInput(taskId, String(o.url ?? ''));
       } catch (e) {
@@ -417,13 +427,13 @@ function registerIpc() {
   ipcMain.handle(
     'browser:control',
     guard((_e, raw: unknown) => {
-      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      if (!browsers) return { ok: false, error: tr('内置浏览器没有启动') };
       const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
       const taskId = String(o.taskId ?? '').trim();
       const action = String(o.action ?? '');
-      if (!taskId) return { ok: false, error: '缺少会话 id' };
+      if (!taskId) return { ok: false, error: tr('缺少会话 id') };
       if (action !== 'back' && action !== 'forward' && action !== 'reload' && action !== 'stop') {
-        return { ok: false, error: '不认识的操作' };
+        return { ok: false, error: tr('不认识的操作') };
       }
       return browsers.control(taskId, action);
     }),
@@ -432,12 +442,12 @@ function registerIpc() {
   ipcMain.handle(
     'browser:tab',
     guard((_e, raw: unknown) => {
-      if (!browsers) return { ok: false, error: '内置浏览器没有启动' };
+      if (!browsers) return { ok: false, error: tr('内置浏览器没有启动') };
       const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
       const taskId = String(o.taskId ?? '').trim();
       const op = String(o.op ?? '');
-      if (!taskId) return { ok: false, error: '缺少会话 id' };
-      if (op !== 'select' && op !== 'close' && op !== 'new') return { ok: false, error: '不认识的操作' };
+      if (!taskId) return { ok: false, error: tr('缺少会话 id') };
+      if (op !== 'select' && op !== 'close' && op !== 'new') return { ok: false, error: tr('不认识的操作') };
       try {
         return browsers.tabOp(taskId, op, typeof o.tabId === 'string' ? o.tabId : undefined);
       } catch (e) {
@@ -464,7 +474,7 @@ function createWindow() {
     minHeight: 600,
     show: false,
     backgroundColor: BG,
-    title: '码班',
+    title: tr('码班'),
     icon: path.join(STATIC_DIR, 'icon.png'),
     titleBarStyle: 'hidden',
     ...(process.platform === 'darwin'
@@ -498,7 +508,7 @@ function createWindow() {
     log(`主界面渲染进程异常退出：${details.reason}\n`);
     if (quitting || !win || win.isDestroyed()) return;
     if (port !== null) void win.loadURL(`http://127.0.0.1:${port}/`);
-    else showError(`界面渲染进程意外退出（${details.reason}）`);
+    else showError(tr('界面渲染进程意外退出（{reason}）', { reason: details.reason }));
   });
   win.on('close', (e) => {
     if (quitting) return;
@@ -540,12 +550,12 @@ async function requestQuitConfirm() {
   }
   const r = await dialog.showMessageBox(win, {
     type: 'warning',
-    buttons: ['退出', '取消'],
+    buttons: [tr('退出'), tr('取消')],
     defaultId: 1,
     cancelId: 1,
-    title: '确认退出',
-    message: busy > 0 ? `有 ${busy} 个任务正在进行` : '要退出码班吗？',
-    detail: '退出会中止正在运行的任务。对话记录会保留，下次打开后可以继续。',
+    title: tr('确认退出'),
+    message: busy > 0 ? tr('有 {busy} 个任务正在进行', { busy }) : tr('要退出码班吗？'),
+    detail: tr('退出会中止正在运行的任务。对话记录会保留，下次打开后可以继续。'),
   });
   if (r.response === 0) void doQuit();
 }
@@ -587,14 +597,20 @@ function createTray() {
   const img = nativeImage.createFromPath(path.join(STATIC_DIR, 'icon.png'));
   const icon = process.platform === 'darwin' && !img.isEmpty() ? img.resize({ width: 18, height: 18 }) : img;
   tray = new Tray(icon);
-  tray.setToolTip('码班');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '显示主界面', click: () => showMainWindow() },
-      { type: 'separator' },
-      { label: '退出码班', click: () => void requestQuitConfirm() },
-    ]),
-  );
+  const build = () => {
+    if (!tray) return;
+    tray.setToolTip(tr('码班'));
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: tr('显示主界面'), click: () => showMainWindow() },
+        { type: 'separator' },
+        { label: tr('退出码班'), click: () => void requestQuitConfirm() },
+      ]),
+    );
+  };
+  build();
+  // 换语言：托盘菜单重建；窗口标题跟着网页的 <title> 走，不用管
+  onLangChange(build);
   tray.on('click', () => showMainWindow());
   tray.on('double-click', () => showMainWindow());
 }
@@ -779,7 +795,7 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
       const id = win!.getMediaSourceId();
       const b = win!.getBounds();
       const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: Math.round(b.width * 1.25), height: Math.round(b.height * 1.25) } });
-      const src = sources.find((s) => s.id === id) ?? sources.find((s) => s.name.includes('码班'));
+      const src = sources.find((s) => s.id === id) ?? sources.find((s) => s.name.includes('码班') || s.name.includes('Maban'));
       if (src && !src.thumbnail.isEmpty()) return src.thumbnail.toPNG();
     } catch {
       /* 退回到 WebContents 截图（不含内嵌网页） */
@@ -799,7 +815,7 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
   const act = async (label: string, req: Omit<Parameters<SessionBrowserManager['act']>[0], 'taskId' | 'actor'>) => {
     const t0 = Date.now();
     try {
-      const out = await mgr.act({ taskId, actor: { scope: 'supervisor', label: '班头' }, ...req });
+      const out = await mgr.act({ taskId, actor: { scope: 'supervisor', label: tr('班头') }, ...req });
       if (out.shot) writeFileSync(path.join(dir, `agent-${label}.jpg`), out.shot.data);
       steps.push({
         label,
@@ -888,7 +904,8 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
     result.afterNarrowViewport = await mgr.act({ taskId, actor: { scope: 'supervisor' }, action: 'snapshot' }).then((o) => o.viewport).catch(() => null);
 
     // 8) 弹窗打开时网页换成静态画面，弹窗不会被网页盖住
-    await js('[...document.querySelectorAll("header button")].find((b) => (b.textContent || "").includes("改动"))?.click()');
+    // 界面可能是中文也可能是英文
+    await js('[...document.querySelectorAll("header button")].find((b) => /改动|Changes/.test(b.textContent || ""))?.click()');
     await sleep(900);
     result.sceneWithDialog = mgr.getScene();
     await save('06-dialog-over-pane');

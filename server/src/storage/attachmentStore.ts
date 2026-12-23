@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isValidAttachmentId, isValidTaskId, paths } from '../paths.js';
 import type { AttachmentMeta } from '../types.js';
 
+import { tr } from '../i18n.js';
 /** 图片 5MB，其它 10MB。上传时边读边数，超限立即断开。 */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_OTHER_BYTES = 10 * 1024 * 1024;
@@ -156,12 +157,12 @@ export class AttachmentStore {
    * 写进暂存目录。超限抛带 code 的错误，调用方据此回 413。
    */
   async saveToStaging(buf: Buffer, rawName: unknown): Promise<AttachmentMeta> {
-    if (!Buffer.isBuffer(buf) || buf.length === 0) throw new AttachmentError(400, '文件是空的');
+    if (!Buffer.isBuffer(buf) || buf.length === 0) throw new AttachmentError(400, tr('文件是空的'));
     const sniff = sniffKind(buf);
     const limit = limitFor(sniff.kind);
     if (buf.length > limit) {
       const mb = Math.round(limit / (1024 * 1024));
-      throw new AttachmentError(413, `文件太大：${sniff.kind === 'image' ? '图片' : '其它文件'}单个不能超过 ${mb} MB`);
+      throw new AttachmentError(413, tr('文件太大：{p}单个不能超过 {mb} MB', { p: sniff.kind === 'image' ? tr('图片') : tr('其它文件'), mb }));
     }
     const id = newAttachmentId();
     const name = safeName(rawName);

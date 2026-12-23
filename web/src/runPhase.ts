@@ -1,5 +1,6 @@
 import type { RunDetail, WorkerTool } from './timeline';
 
+import { N, tr } from './i18n';
 /** 距离最后一个事件超过这么久没动静，就把状态行标黄 */
 export const STALE_MS = 30_000;
 
@@ -25,41 +26,41 @@ export function toolSummary(t: Pick<WorkerTool, 'name' | 'args'>, history = fals
   const path = pick('path', 'file', 'filePath');
   const cmd = pick('command', 'cmd');
   const pat = pick('pattern', 'query');
-  const prefix = history ? '' : '正在';
+  const prefix = history ? '' : tr('正在');
   switch (t.name) {
     case 'read':
-      return prefix + (path ? `读 ${path}` : '读文件');
+      return prefix + (path ? tr('读 {path}', { path }) : tr('读文件'));
     case 'edit':
     case 'write':
-      return prefix + (path ? `修改 ${path}` : '写文件');
+      return prefix + (path ? tr('修改 {path}', { path }) : tr('写文件'));
     case 'bash':
     case 'shell':
-      return prefix + (cmd ? `运行 ${cmd}` : '运行命令');
+      return prefix + (cmd ? tr('运行 {cmd}', { cmd }) : tr('运行命令'));
     case 'grep':
-      return prefix + (pat ? `查找 ${pat}` : '查找');
+      return prefix + (pat ? tr('查找 {pat}', { pat }) : tr('查找'));
     case 'find':
     case 'ls':
-      return prefix + '查找文件';
+      return prefix + tr('查找文件');
     case 'browser':
       return prefix + browserToolText(t.args);
     default:
-      return `${prefix}执行 ${t.name}`;
+      return tr('{prefix}执行 {name}', { prefix, name: t.name });
   }
 }
 
 const BROWSER_VERB: Record<string, string> = {
-  open: '打开',
-  snapshot: '读页面',
-  click: '点击',
-  type: '输入',
-  select: '选择',
-  press: '按键',
-  scroll: '滚动',
-  wait: '等待',
-  screenshot: '截图',
-  back: '后退',
-  forward: '前进',
-  reload: '刷新',
+  open: N('打开'),
+  snapshot: N('读页面'),
+  click: N('点击'),
+  type: N('输入'),
+  select: N('选择'),
+  press: N('按键'),
+  scroll: N('滚动'),
+  wait: N('等待'),
+  screenshot: N('截图'),
+  back: N('后退'),
+  forward: N('前进'),
+  reload: N('刷新'),
 };
 
 /** browser 工具的一句话说明：「打开 127.0.0.1:5173」「点击 [3]」「输入 「邮箱」」 */
@@ -67,33 +68,33 @@ export function browserToolText(args: unknown): string {
   const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
   const url = typeof a.url === 'string' ? a.url : '';
   const action = typeof a.action === 'string' ? a.action : url ? 'open' : 'snapshot';
-  const verb = BROWSER_VERB[action] ?? action;
+  const verb = tr(BROWSER_VERB[action] ?? action);
   const short = (s: string, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s);
   const target =
     typeof a.ref === 'number'
       ? `[${a.ref}]`
       : typeof a.label === 'string' && a.label
-        ? `「${short(a.label, 24)}」`
+        ? tr('「{p}」', { p: short(a.label, 24) })
         : typeof a.selector === 'string' && a.selector
           ? short(a.selector, 30)
           : '';
   switch (action) {
     case 'open':
-      return `浏览器${verb} ${short(url.replace(/^https?:\/\//, ''), 60)}`;
+      return tr('浏览器{verb} {p}', { verb, p: short(url.replace(/^https?:\/\//, ''), 60) });
     case 'type': {
-      const text = typeof a.text === 'string' ? `「${short(a.text, 24)}」` : '';
-      return `浏览器${verb}${target ? ` ${target}` : ''}${text ? ` ${text}` : ''}`;
+      const text = typeof a.text === 'string' ? tr('「{p}」', { p: short(a.text, 24) }) : '';
+      return tr('浏览器{verb}{p}{p1}', { verb, p: target ? ` ${target}` : '', p1: text ? ` ${text}` : '' });
     }
     case 'press':
-      return `浏览器${verb} ${typeof a.key === 'string' ? a.key : ''}`.trim();
+      return tr('浏览器{verb} {p}', { verb, p: typeof a.key === 'string' ? a.key : '' }).trim();
     case 'wait':
-      return `浏览器${verb}${typeof a.text === 'string' ? ` 「${short(a.text, 24)}」` : typeof a.ms === 'number' ? ` ${a.ms}ms` : ''}`;
+      return tr('浏览器{verb}{p}', { verb, p: typeof a.text === 'string' ? tr(' 「{p}」', { p: short(a.text, 24) }) : typeof a.ms === 'number' ? ` ${a.ms}ms` : '' });
     case 'scroll':
-      return `浏览器${verb}${target ? ` 到 ${target}` : typeof a.direction === 'string' ? ` ${a.direction}` : ''}`;
+      return tr('浏览器{verb}{p}', { verb, p: target ? tr(' 到 {target}', { target }) : typeof a.direction === 'string' ? ` ${a.direction}` : '' });
     case 'screenshot':
-      return `浏览器${verb}${typeof a.width === 'number' ? ` ${a.width}${typeof a.height === 'number' ? `×${a.height}` : ''}` : ''}`;
+      return tr('浏览器{verb}{p}', { verb, p: typeof a.width === 'number' ? ` ${a.width}${typeof a.height === 'number' ? `×${a.height}` : ''}` : '' });
     default:
-      return `浏览器${verb}${target ? ` ${target}` : ''}`;
+      return tr('浏览器{verb}{p}', { verb, p: target ? ` ${target}` : '' });
   }
 }
 
@@ -108,17 +109,17 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
   const stale = run.status === 'running' && sinceLast > STALE_MS;
 
   if (run.status !== 'running') {
-    const label = run.status === 'done' ? '已完成' : run.status === 'error' ? '失败' : '已中止';
+    const label = run.status === 'done' ? tr('已完成') : run.status === 'error' ? tr('失败') : tr('已中止');
     return { kind: 'finished', text: label, stale: false };
   }
 
   // 尚未获得执行名额时，不能把排队时间当作模型无响应。
   if (run.waitingFor) {
-    const deps = run.dependsOn?.map((n) => `#${n}`).join('、');
+    const deps = run.dependsOn?.map((n) => `#${n}`).join(tr('、'));
     const reason = {
-      capacity: '等待可用的并发名额',
-      files: '等待其他工单释放文件',
-      dependency: deps ? `等待工单 ${deps} 完成` : '等待前置工单完成',
+      capacity: tr('等待可用的并发名额'),
+      files: tr('等待其他工单释放文件'),
+      dependency: deps ? tr('等待工单 {deps} 完成', { deps }) : tr('等待前置工单完成'),
     };
     return { kind: 'queued', text: reason[run.waitingFor], stale: false };
   }
@@ -132,7 +133,7 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
     const shortDetail = detail ? ` · ${detail.slice(0, 40)}` : '';
     return {
       kind: 'retry',
-      text: `${d.retry.reason}，第 ${d.retry.attempt} 次重试${shortDetail}`,
+      text: tr('{reason}，第 {attempt} 次重试{shortDetail}', { reason: d.retry.reason, attempt: d.retry.attempt, shortDetail }),
       countdown: left,
       stale,
     };
@@ -140,7 +141,7 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
 
   // 2) 等审批
   const waitingApproval = d.approvals.some((x) => x.decision === null);
-  if (waitingApproval) return { kind: 'approval', text: '等待你的批准', stale };
+  if (waitingApproval) return { kind: 'approval', text: tr('等待你的批准'), stale };
 
   // 3) 有未结束的工具
   const open = [...d.tools].reverse().find((t) => !t.done);
@@ -148,34 +149,34 @@ export function runPhase(d: RunDetail, now: number): RunPhase {
 
   // 4) 正在思考（有思考内容且没结束）
   if (d.thinking && !d.thinkingDone) {
-    return { kind: 'thinking', text: `思考中 ${secs(sinceLast)} 秒`, stale };
+    return { kind: 'thinking', text: tr('思考中 {p} 秒', { p: secs(sinceLast) }), stale };
   }
 
   // 5) 正在输出文字
   if (d.streaming.trim()) {
     const lastLine = d.streaming.trim().split('\n').filter((l) => l.trim()).pop() ?? '';
-    return { kind: 'writing', text: `正在写汇报：${lastLine.replace(/^正在写汇报：/, '').slice(0, 80)}`, stale };
+    return { kind: 'writing', text: tr('正在写汇报：{p}', { p: lastLine.replace(/^正在写汇报：/, '').slice(0, 80) }), stale };
   }
 
   // 6) 其它运行中：正在等模型响应。把已经等了多少秒写出来，用户才知道是不是卡住了；
   // 超过 90 秒程序会先诊断原因再自动重发，所以早点把这条规则告诉用户
   const waited = secs(sinceLast);
-  const resendHint = waited >= 30 ? '（超过 90 秒无响应会先诊断再自动重发）' : '';
-  return { kind: 'waiting', text: `等待模型响应 ${waited} 秒${resendHint}`, stale };
+  const resendHint = waited >= 30 ? tr('（超过 90 秒无响应会先诊断再自动重发）') : '';
+  return { kind: 'waiting', text: tr('等待模型响应 {waited} 秒{resendHint}', { waited, resendHint }), stale };
 }
 
 /** 秒数转人话：等了 9 小时就别再写成「34723 秒」 */
 export function humanSecs(n: number): string {
   const s = Math.max(0, Math.round(n));
-  if (s < 60) return `${s} 秒`;
+  if (s < 60) return tr('{s} 秒', { s });
   if (s < 3600) {
     const m = Math.floor(s / 60);
     const rest = s % 60;
-    return rest > 0 ? `${m} 分 ${rest} 秒` : `${m} 分`;
+    return rest > 0 ? tr('{m} 分 {rest} 秒', { m, rest }) : tr('{m} 分', { m });
   }
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
-  return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
+  return m > 0 ? tr('{h} 小时 {m} 分', { h, m }) : tr('{h} 小时', { h });
 }
 
 /** 短用时保留「12s」这种紧凑写法，超过一分钟才换成人话 */
@@ -188,14 +189,14 @@ export function durText(ms: number): string {
 export function phaseText(p: RunPhase, d: RunDetail, now: number): string {
   if (p.kind === 'finished') {
     const total = (d.run.endedAt ?? now) - d.run.startedAt;
-    return `${p.text}，用时 ${durText(total)}`;
+    return tr('{text}，用时 {p}', { text: p.text, p: durText(total) });
   }
-  const base = p.kind === 'retry' ? `${p.text}，${p.countdown} 秒后` : p.kind === 'tool' ? `${p.text}（${durText(p.elapsed)}）` : p.text;
+  const base = p.kind === 'retry' ? tr('{text}，{countdown} 秒后', { text: p.text, countdown: p.countdown }) : p.kind === 'tool' ? tr('{text}（{p}）', { text: p.text, p: durText(p.elapsed) }) : p.text;
   // 任何运行中的状态卡住了都要说清楚，不能让人以为还在正常干活；
   // 等待模型的状态行本身已经带「等了多少秒」，不再重复「已 N 秒没有新动静」
   if (p.stale && p.kind !== 'waiting') {
     const silence = secs(Math.max(0, now - (d.lastEventAt || d.run.startedAt)));
-    return `${base} · 已 ${humanSecs(silence)}没有新动静`;
+    return tr('{base} · 已 {p}没有新动静', { base, p: humanSecs(silence) });
   }
   return base;
 }

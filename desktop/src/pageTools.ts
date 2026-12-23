@@ -1,4 +1,5 @@
-// 会话浏览器的页面操作：注入页面的脚本、按键映射、给模型看的页面摘要。
+
+import { tr } from './i18n.js';// 会话浏览器的页面操作：注入页面的脚本、按键映射、给模型看的页面摘要。
 // 全是纯函数，不依赖 electron，便于单元测试。脚本在隔离环境（isolated world）里跑：
 // 和页面共用 DOM，但页面自己的 JS 看不到也改不了这里存的元素编号。
 
@@ -53,8 +54,8 @@ export function readTarget(o: Record<string, unknown>): Target | null {
 
 export function describeTarget(t: Target): string {
   if (t.ref !== undefined) return `[${t.ref}]`;
-  if (t.selector) return `选择器 ${t.selector}`;
-  return `「${t.label}」`;
+  if (t.selector) return tr('选择器 {selector}', { selector: t.selector });
+  return tr('「{label}」', { label: t.label });
 }
 
 // ------------------------------------------------------------------ 注入脚本
@@ -123,7 +124,7 @@ const refOf = (el) => {
 const describe = (el) => {
   if (!el || el === document.body || el === document.documentElement) return '';
   const n = nameOf(el);
-  return roleOf(el) + (n ? ' 「' + n.slice(0, 40) + '」' : '') + (el.id ? ' #' + el.id : '');
+  return roleOf(el) + (n ? ' "' + n.slice(0, 40) + '"' : '') + (el.id ? ' #' + el.id : '');
 };
 const findByLabel = (label) => {
   const want = label.toLowerCase();
@@ -434,19 +435,19 @@ function charKey(ch: string, shift: boolean): KeyDef | null {
  */
 export function keyEvents(spec: string): KeyEventParams[] {
   const raw = String(spec ?? '').trim();
-  if (!raw) throw new Error('key 不能为空，例如 Enter、Tab、Escape、Control+A');
+  if (!raw) throw new Error(tr('key 不能为空，例如 Enter、Tab、Escape、Control+A'));
   const parts = raw === '+' ? ['+'] : raw.split('+').map((s) => s.trim()).filter(Boolean);
   const mods: Array<{ bit: number; def: KeyDef }> = [];
   for (const p of parts.slice(0, -1)) {
     const m = MODIFIERS[p.toLowerCase()];
-    if (!m) throw new Error(`不认识的修饰键「${p}」，可用 Control / Shift / Alt / Meta`);
+    if (!m) throw new Error(tr('不认识的修饰键「{p}」，可用 Control / Shift / Alt / Meta', { p }));
     mods.push(m);
   }
   const last = parts[parts.length - 1] ?? '';
   const shift = mods.some((m) => m.bit === 8);
   const named = NAMED[last.toLowerCase()];
   const def = named ?? (last.length === 1 ? charKey(last, shift) : null);
-  if (!def) throw new Error(`不认识的按键「${last}」，可用 Enter、Tab、Escape、Backspace、Delete、方向键、Home、End、PageUp、PageDown、F1~F12 或单个字母数字`);
+  if (!def) throw new Error(tr('不认识的按键「{last}」，可用 Enter、Tab、Escape、Backspace、Delete、方向键、Home、End、PageUp、PageDown、F1~F12 或单个字母数字', { last }));
   const modifiers = mods.reduce((n, m) => n | m.bit, 0);
   const ev = (type: KeyEventParams['type'], d: KeyDef, mask: number, text?: string): KeyEventParams => ({
     type,
@@ -556,24 +557,24 @@ export function locateError(code: unknown, target: Target, detail?: unknown): st
   const where = describeTarget(target);
   switch (code) {
     case 'stale':
-      return `${where} 已经失效（页面变了或换了页面）。先用 action=snapshot 重新读一遍页面，再用新的编号。`;
+      return tr('{where} 已经失效（页面变了或换了页面）。先用 action=snapshot 重新读一遍页面，再用新的编号。', { where });
     case 'not-found':
-      return `页面上找不到 ${where}。先用 action=snapshot 看看现在有哪些元素。`;
+      return tr('页面上找不到 {where}。先用 action=snapshot 看看现在有哪些元素。', { where });
     case 'bad-selector':
-      return `选择器写法不对：${String(detail ?? '')}`;
+      return tr('选择器写法不对：{p}', { p: String(detail ?? '') });
     case 'invisible':
-      return `${where} 现在看不见（尺寸为 0 或被隐藏），点不了。`;
+      return tr('{where} 现在看不见（尺寸为 0 或被隐藏），点不了。', { where });
     case 'not-editable':
-      return `${where} 不是输入框，没法输入文字。`;
+      return tr('{where} 不是输入框，没法输入文字。', { where });
     case 'readonly':
-      return `${where} 是只读或禁用的输入框。`;
+      return tr('{where} 是只读或禁用的输入框。', { where });
     case 'no-focus':
-      return '当前没有聚焦的输入框：请用 ref / label / selector 指定要输入的元素。';
+      return tr('当前没有聚焦的输入框：请用 ref / label / selector 指定要输入的元素。');
     case 'not-select':
-      return `${where} 不是下拉框（select），请用 click 打开自定义下拉菜单再点选项。`;
+      return tr('{where} 不是下拉框（select），请用 click 打开自定义下拉菜单再点选项。', { where });
     case 'no-target':
-      return '没有指定要操作的元素：传 ref（snapshot 里的编号）、label（看得见的文字）或 selector 其中一个。';
+      return tr('没有指定要操作的元素：传 ref（snapshot 里的编号）、label（看得见的文字）或 selector 其中一个。');
     default:
-      return `操作 ${where} 失败：${String(code ?? '未知原因')}`;
+      return tr('操作 {where} 失败：{p}', { where, p: String(code ?? tr('未知原因')) });
   }
 }

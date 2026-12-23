@@ -1,4 +1,5 @@
-/** 桌面版通过 preload 注入的接口；网页版没有，所有用到它的地方都要能降级。 */
+
+import { tr } from './i18n';/** 桌面版通过 preload 注入的接口；网页版没有，所有用到它的地方都要能降级。 */
 export interface DesktopApi {
   isDesktop: true;
   platform: string;
@@ -7,6 +8,8 @@ export interface DesktopApi {
   notify(o: { title: string; body: string; taskId?: string }): Promise<void>;
   restartServer(): Promise<void>;
   openLogs(): Promise<void>;
+  /** 告诉主进程界面语言：托盘菜单、对话框、通知跟着换（老版本主进程没有这个方法） */
+  setLanguage?(lang: 'en' | 'zh'): Promise<void>;
   /** 关闭确认：最小化到托盘 / 退出 / 取消 */
   quitDecision(decision: 'tray' | 'quit' | 'cancel'): Promise<void>;
   /** 主进程请求弹关闭确认框；busy 为正在运行的任务数 */
@@ -113,7 +116,7 @@ export function readBrowserState(raw: unknown): BrowserTaskState | null {
     loading: o.loading === true,
     canGoBack: o.canGoBack === true,
     canGoForward: o.canGoForward === true,
-    error: err ? { code: Number(err.code ?? 0), description: str(err.description) || '加载失败', url: str(err.url) } : null,
+    error: err ? { code: Number(err.code ?? 0), description: str(err.description) || tr('加载失败'), url: str(err.url) } : null,
     agent: agent
       ? { tabId: str(agent.tabId), actor: str(agent.actor), action: str(agent.action), detail: str(agent.detail), startedAt: Number(agent.startedAt ?? 0) }
       : null,

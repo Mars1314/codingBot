@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('codingbot', {
   notify: (o: { title: string; body: string; taskId?: string }): Promise<void> => ipcRenderer.invoke('notify', o),
   restartServer: (): Promise<void> => ipcRenderer.invoke('server:restart'),
   openLogs: (): Promise<void> => ipcRenderer.invoke('app:openLogs'),
+  /** 界面语言变了：托盘菜单、对话框、通知跟着换 */
+  setLanguage: (lang: 'en' | 'zh'): Promise<void> => ipcRenderer.invoke('app:language', lang),
   quitDecision: (decision: 'tray' | 'quit' | 'cancel'): Promise<void> => ipcRenderer.invoke('app:quitDecision', decision),
   onQuitPrompt: (cb: (info: { busy: number }) => void): (() => void) => {
     const listener = (_e: unknown, info: unknown) => {

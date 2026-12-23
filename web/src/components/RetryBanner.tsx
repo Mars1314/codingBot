@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { SupervisorRetry } from '../timeline';
 
+import { tr, trx } from '../i18n';
 const RECOVERED_LINGER_MS = 4000;
 
 /**
@@ -43,8 +44,8 @@ export function RetryBanner({ retry, onContinue }: { retry: SupervisorRetry; onC
       <div className="mb-2 flex items-center gap-2 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">
         <span className="shrink-0">✕</span>
         <span className="min-w-0 flex-1">
-          已等待 {minutes} 分钟仍未恢复，网络好了点「继续」
-          <span className="ml-1 text-err/70">（{retry.reason}）</span>
+          {trx('已等待 {minutes} 分钟仍未恢复，网络好了点「继续」', { minutes })}
+          <span className="ml-1 text-err/70">{trx('（{reason}）', { reason: retry.reason })}</span>
         </span>
         {onContinue && (
           <button
@@ -52,7 +53,7 @@ export function RetryBanner({ retry, onContinue }: { retry: SupervisorRetry; onC
             onClick={onContinue}
             className="shrink-0 rounded-lg border border-err/50 px-2.5 py-1 font-medium hover:bg-err/15"
           >
-            继续
+            {tr('继续')}
           </button>
         )}
       </div>
@@ -63,7 +64,7 @@ export function RetryBanner({ retry, onContinue }: { retry: SupervisorRetry; onC
     return (
       <div className="anim-fade mb-2 flex items-center gap-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-1.5 text-[12px] text-ok">
         <span>✓</span>
-        <span>已恢复，继续执行</span>
+        <span>{tr('已恢复，继续执行')}</span>
       </div>
     );
   }
@@ -73,10 +74,10 @@ export function RetryBanner({ retry, onContinue }: { retry: SupervisorRetry; onC
     <div className="mb-2 flex items-center gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-1.5 text-[12px] text-warn">
       <span className="shrink-0 animate-pulse">◐</span>
       <span className="min-w-0 flex-1 truncate">
-        {retry.reason}，第 {retry.attempt} 次重试
+        {retry.reason}{trx('，第 {attempt} 次重试', { attempt: retry.attempt })}
         {retry.detail ? <span className="ml-1 text-warn/70">{retry.detail}</span> : null}
       </span>
-      <span className="shrink-0 tabular-nums">{left} 秒后</span>
+      <span className="shrink-0 tabular-nums">{tr('{left} 秒后', { left })}</span>
     </div>
   );
 }
@@ -98,16 +99,16 @@ export function ContinueBar({
   return (
     <div className="mb-2 flex items-center gap-2 rounded-xl border border-line-strong bg-surface px-3 py-1.5 text-[12px]">
       <span className="min-w-0 flex-1 text-fg-subtle">
-        {reason === 'error' ? '上一次执行中断了' : '已中止'}
-        {where ? <span className="ml-1 text-fg-faint">，停在「{where}」</span> : null}
-        <span className="ml-1 text-fg-faint">，点继续会带着上次的进度接着做</span>
+        {reason === 'error' ? tr('上一次执行中断了') : tr('已中止')}
+        {where ? <span className="ml-1 text-fg-faint">{trx('，停在「{where}」', { where })}</span> : null}
+        <span className="ml-1 text-fg-faint">{tr('，点继续会带着上次的进度接着做')}</span>
       </span>
       <button
         type="button"
         onClick={onContinue}
         className="shrink-0 rounded-lg bg-fg px-3 py-1 font-medium text-app hover:opacity-90"
       >
-        继续
+        {tr('继续')}
       </button>
     </div>
   );

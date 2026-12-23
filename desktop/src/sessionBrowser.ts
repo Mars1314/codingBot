@@ -41,6 +41,7 @@ export interface SessionBrowserEvent {
 
 export type { Actor } from './pageTools.js';
 import type { Actor } from './pageTools.js';
+import { N, tr } from './i18n.js';
 export { ownerKey };
 
 export interface ActRequest {
@@ -211,7 +212,7 @@ export function formatAddress(url: string): string {
 /** 分区名只能包含小写字母、数字和少数符号，任务 id 形如 t_xxx，已经满足；再做一次白名单过滤防止注入。 */
 export function partitionName(taskId: string): string {
   const safe = String(taskId ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!safe) throw Object.assign(new Error('会话 id 不合法'), { status: 400 });
+  if (!safe) throw Object.assign(new Error(tr('会话 id 不合法')), { status: 400 });
   return `persist:codingbot-browser-${safe}`;
 }
 
@@ -222,10 +223,10 @@ export function normalizeHttpUrl(raw: unknown): string {
   try {
     u = new URL(url);
   } catch {
-    throw Object.assign(new Error(`网址不合法：${url || '(空)'}`), { status: 400 });
+    throw Object.assign(new Error(tr('网址不合法：{p}', { p: url || tr('(空)') })), { status: 400 });
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw Object.assign(new Error('只能打开 http:// 或 https:// 的网页'), { status: 400 });
+    throw Object.assign(new Error(tr('只能打开 http:// 或 https:// 的网页')), { status: 400 });
   }
   return u.href;
 }
@@ -233,7 +234,7 @@ export function normalizeHttpUrl(raw: unknown): string {
 /** 地址栏输入：https://a.com、a.com、127.0.0.1:5173/x 都能接受，补齐协议；其它协议拒绝 */
 export function normalizeAddressInput(raw: unknown): string {
   const text = String(raw ?? '').trim();
-  if (!text) throw Object.assign(new Error('地址不能为空'), { status: 400 });
+  if (!text) throw Object.assign(new Error(tr('地址不能为空')), { status: 400 });
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text) && !/^(localhost|[\d.]+):\d/i.test(text)) return normalizeHttpUrl(text);
   // 本机地址默认走 http，其它补 https
   const local = /^(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(text);
@@ -249,7 +250,7 @@ function ownerKind(owner: string): BrowserTabInfo['owner'] {
 function actorLabel(actor: Actor): string {
   const label = String(actor.label ?? '').trim();
   if (label) return label.slice(0, 40);
-  return actor.scope === 'worker' ? '工人' : '班头';
+  return actor.scope === 'worker' ? tr('工人') : tr('班头');
 }
 
 /** 把内容区夹进主窗口；界面上报的坐标可能因为窗口缩小而越界 */
@@ -265,18 +266,18 @@ function fitBounds(b: unknown): Rectangle | null {
 }
 
 const ACTION_VERB: Record<BrowserAction, string> = {
-  open: '打开网页',
-  snapshot: '读页面',
-  click: '点击',
-  type: '输入',
-  select: '选择',
-  press: '按键',
-  scroll: '滚动',
-  wait: '等待',
-  screenshot: '截图',
-  back: '后退',
-  forward: '前进',
-  reload: '刷新',
+  open: N('打开网页'),
+  snapshot: N('读页面'),
+  click: N('点击'),
+  type: N('输入'),
+  select: N('选择'),
+  press: N('按键'),
+  scroll: N('滚动'),
+  wait: N('等待'),
+  screenshot: N('截图'),
+  back: N('后退'),
+  forward: N('前进'),
+  reload: N('刷新'),
 };
 
 export class SessionBrowserManager {
@@ -365,12 +366,12 @@ export class SessionBrowserManager {
     const tb = this.taskBrowser(taskId);
     const active = tb.activeTabId ? tb.tabs.get(tb.activeTabId) : undefined;
     // 当前标签页属于模型时另用用户自己的标签页，不打断它正在做的事
-    const tab = active && active.owner === 'user' ? active : this.latestTab(tb, (t) => t.owner === 'user') ?? this.createTab(tb, 'user', '你');
+    const tab = active && active.owner === 'user' ? active : this.latestTab(tb, (t) => t.owner === 'user') ?? this.createTab(tb, 'user', tr('你'));
     tb.activeTabId = tab.id;
     tab.lastUsed = Date.now();
     this.applyScene();
     void this.load(tab, url).catch(() => undefined);
-    this.record(taskId, { kind: 'open', taskId, url, detail: `打开 ${formatAddress(url)}`, sender: 'user', actor: '你', tabId: tab.id, ok: true });
+    this.record(taskId, { kind: 'open', taskId, url, detail: tr('打开 {p}', { p: formatAddress(url) }), sender: 'user', actor: tr('你'), tabId: tab.id, ok: true });
     this.sendState(taskId);
     return { ok: true, url, tabId: tab.id };
   }
@@ -378,7 +379,7 @@ export class SessionBrowserManager {
   /** 工具栏：后退 / 前进 / 刷新 / 停止（作用于当前标签页） */
   control(taskId: string, action: 'back' | 'forward' | 'reload' | 'stop'): { ok: boolean; error?: string } {
     const tab = this.activeTab(taskId);
-    if (!tab) return { ok: false, error: '这个会话还没有打开过网页' };
+    if (!tab) return { ok: false, error: tr('这个会话还没有打开过网页') };
     const wc = tab.view.webContents;
     if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     else if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
@@ -395,14 +396,14 @@ export class SessionBrowserManager {
   tabOp(taskId: string, op: 'select' | 'close' | 'new', tabId?: string): { ok: boolean; tabId?: string; error?: string } {
     const tb = this.taskBrowser(taskId);
     if (op === 'new') {
-      const tab = this.createTab(tb, 'user', '你');
+      const tab = this.createTab(tb, 'user', tr('你'));
       tb.activeTabId = tab.id;
       this.applyScene();
       this.sendState(taskId);
       return { ok: true, tabId: tab.id };
     }
     const tab = tabId ? tb.tabs.get(tabId) : undefined;
-    if (!tab) return { ok: false, error: '没有这个标签页' };
+    if (!tab) return { ok: false, error: tr('没有这个标签页') };
     if (op === 'select') {
       tb.activeTabId = tab.id;
       tab.lastUsed = Date.now();
@@ -410,7 +411,7 @@ export class SessionBrowserManager {
       this.sendState(taskId);
       return { ok: true, tabId: tab.id };
     }
-    this.destroyTab(tb, tab, `关闭了${tab.owner === 'user' ? '' : ` ${tab.ownerLabel} 的`}标签页`, 'user');
+    this.destroyTab(tb, tab, tr('关闭了{p}标签页', { p: tab.owner === 'user' ? '' : tr(' {ownerLabel} 的', { ownerLabel: tab.ownerLabel }) }), 'user');
     this.applyScene();
     this.sendState(taskId);
     return { ok: true };
@@ -452,7 +453,7 @@ export class SessionBrowserManager {
     const tb = this.tasks.get(taskId);
     this.actions.delete(taskId);
     if (!tb) return;
-    for (const tab of [...tb.tabs.values()]) this.destroyTab(tb, tab, '已关闭这个会话的浏览器', 'agent', false);
+    for (const tab of [...tb.tabs.values()]) this.destroyTab(tb, tab, tr('已关闭这个会话的浏览器'), 'agent', false);
     this.tasks.delete(taskId);
   }
 
@@ -496,9 +497,9 @@ export class SessionBrowserManager {
       const active = tb.activeTabId ? tb.tabs.get(tb.activeTabId) : undefined;
       if (own) tab = own;
       else if (tb.ownersSeen.has(owner)) {
-        throw new BrowserActionError('你之前用的标签页已经被关掉了。需要的话先用 action=open 重新打开网页。', 409);
+        throw new BrowserActionError(tr('你之前用的标签页已经被关掉了。需要的话先用 action=open 重新打开网页。'), 409);
       } else if (active) tab = active;
-      else throw new BrowserActionError('这个会话还没有打开网页，先用 action=open 和 url 打开一个页面。', 409);
+      else throw new BrowserActionError(tr('这个会话还没有打开网页，先用 action=open 和 url 打开一个页面。'), 409);
     }
     tb.ownersSeen.add(owner);
     tab.lastUsed = Date.now();
@@ -530,12 +531,12 @@ export class SessionBrowserManager {
           const extra = clamp(req.waitMs, 0, 0, MAX_WAIT_MS);
           if (extra > 0) await new Promise((r) => setTimeout(r, extra));
           await d.settle({ maxMs: 2500 });
-          message = tab.error ? `打开 ${url} 失败：${tab.error.description}（${tab.error.code}）` : `打开了 ${formatAddress(tab.view.webContents.getURL() || url)}`;
+          message = tab.error ? tr('打开 {url} 失败：{description}（{code}）', { url, description: tab.error.description, code: tab.error.code }) : tr('打开了 {p}', { p: formatAddress(tab.view.webContents.getURL() || url) });
           if (tab.error) throw new BrowserActionError(message, 502);
           break;
         }
         case 'snapshot':
-          message = '读了一遍页面';
+          message = tr('读了一遍页面');
           break;
         case 'click':
           message = await d.click(req.target ?? null, { ...(req.x !== undefined ? { x: req.x } : {}), ...(req.y !== undefined ? { y: req.y } : {}), double: req.double === true, force: req.force === true });
@@ -546,7 +547,7 @@ export class SessionBrowserManager {
           await d.settle();
           break;
         case 'select': {
-          if (!req.target) throw new BrowserActionError('select 要指定下拉框：传 ref、label 或 selector');
+          if (!req.target) throw new BrowserActionError(tr('select 要指定下拉框：传 ref、label 或 selector'));
           message = await d.selectOption(req.target, String(req.value ?? req.text ?? ''));
           await d.settle();
           break;
@@ -569,7 +570,7 @@ export class SessionBrowserManager {
           });
           break;
         case 'screenshot':
-          message = '截了一张图';
+          message = tr('截了一张图');
           break;
         case 'back':
         case 'forward':
@@ -577,17 +578,17 @@ export class SessionBrowserManager {
           const wc = tab.view.webContents;
           const h = wc.navigationHistory;
           if (req.action === 'back') {
-            if (!h.canGoBack()) throw new BrowserActionError('已经是第一页，没法后退');
+            if (!h.canGoBack()) throw new BrowserActionError(tr('已经是第一页，没法后退'));
             h.goBack();
           } else if (req.action === 'forward') {
-            if (!h.canGoForward()) throw new BrowserActionError('后面没有页面，没法前进');
+            if (!h.canGoForward()) throw new BrowserActionError(tr('后面没有页面，没法前进'));
             h.goForward();
           } else {
             tab.error = null;
             wc.reload();
           }
           await d.settle({ maxMs: 2500 });
-          message = `${ACTION_VERB[req.action]}到 ${formatAddress(wc.getURL())}`;
+          message = tr('{p}到 {p1}', { p: tr(ACTION_VERB[req.action]), p1: formatAddress(wc.getURL()) });
           break;
         }
       }
@@ -625,7 +626,7 @@ export class SessionBrowserManager {
       };
     } catch (e) {
       const err = e instanceof BrowserActionError ? e : new BrowserActionError((e as Error).message, (e as { status?: number }).status ?? 500);
-      emit({ kind: req.action === 'open' ? 'error' : req.action, url: tab.view.webContents.isDestroyed() ? tab.address : tab.view.webContents.getURL() || tab.address, detail: `${what}失败：${err.message}`, tabId: tab.id, ok: false });
+      emit({ kind: req.action === 'open' ? 'error' : req.action, url: tab.view.webContents.isDestroyed() ? tab.address : tab.view.webContents.getURL() || tab.address, detail: tr('{what}失败：{message}', { what, message: err.message }), tabId: tab.id, ok: false });
       throw Object.assign(err, { actions: events });
     } finally {
       tb.activity.delete(tab.id);
@@ -665,7 +666,7 @@ export class SessionBrowserManager {
         kind: 'loaded',
         taskId,
         url: tab.address || url,
-        detail: `审查页面：${formatAddress(tab.address || url)}`,
+        detail: tr('审查页面：{p}', { p: formatAddress(tab.address || url) }),
         sender: 'agent',
         actor: label,
         scope: actor.scope,
@@ -720,7 +721,7 @@ export class SessionBrowserManager {
       await Promise.race([
         win.loadURL(url),
         new Promise<never>((_res, rej) => {
-          loadTimer = setTimeout(() => rej(new Error('页面加载超时（60 秒）')), 60_000);
+          loadTimer = setTimeout(() => rej(new Error(tr('页面加载超时（60 秒）'))), 60_000);
         }),
       ]).finally(() => {
         if (loadTimer) clearTimeout(loadTimer);
@@ -730,9 +731,9 @@ export class SessionBrowserManager {
       const issues = Array.isArray(raw?.issues) ? [...raw.issues] : [];
       const counts = raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: width };
       if (!Array.isArray(raw?.issues)) {
-        issues.push({ kind: 'audit-failed', detail: '审查脚本没有返回结果（页面可能崩溃或还没渲染），这次审查不算通过' });
+        issues.push({ kind: 'audit-failed', detail: tr('审查脚本没有返回结果（页面可能崩溃或还没渲染），这次审查不算通过') });
       }
-      if (loadError) issues.push({ kind: 'load-failed', detail: `页面没打开成功：${loadError}` });
+      if (loadError) issues.push({ kind: 'load-failed', detail: tr('页面没打开成功：{loadError}', { loadError }) });
       return {
         url: wc.getURL() || url,
         title: String(raw?.title ?? wc.getTitle()),
@@ -772,7 +773,7 @@ export class SessionBrowserManager {
     const shot = await this.shootDetached(tab.taskId, url, size ?? tab.size);
     return {
       shot,
-      note: '浏览器面板上当时没有显示这个标签页，这张图是在后台按当前地址重新打开拍的：刚才在页面里输入、展开的内容不会出现在图里，页面状态以页面摘要为准。',
+      note: tr('浏览器面板上当时没有显示这个标签页，这张图是在后台按当前地址重新打开拍的：刚才在页面里输入、展开的内容不会出现在图里，页面状态以页面摘要为准。'),
     };
   }
 
@@ -782,7 +783,7 @@ export class SessionBrowserManager {
   }
 
   private async shootDetached(taskId: string, url: string, size: { width: number; height: number }): Promise<Shot> {
-    if (!/^https?:\/\//i.test(url)) throw new BrowserActionError('这个标签页还没有打开网页，没法截图', 409);
+    if (!/^https?:\/\//i.test(url)) throw new BrowserActionError(tr('这个标签页还没有打开网页，没法截图'), 409);
     const width = clamp(size.width, DEFAULT_SIZE.width, 320, 2400);
     const height = clamp(size.height, DEFAULT_SIZE.height, 240, 2400);
     const win = new BrowserWindow({
@@ -816,7 +817,7 @@ export class SessionBrowserManager {
       });
       await new Promise((r) => setTimeout(r, 800));
       const img = await Promise.race([wc.capturePage(), new Promise<null>((r) => setTimeout(() => r(null), 5_000))]);
-      if (!img || img.isEmpty()) throw new BrowserActionError('后台截图失败：页面没有画出来', 502);
+      if (!img || img.isEmpty()) throw new BrowserActionError(tr('后台截图失败：页面没有画出来'), 502);
       return encode(img, width);
     } finally {
       if (!win.isDestroyed()) win.destroy();
@@ -826,9 +827,9 @@ export class SessionBrowserManager {
   // ---------------------------------------------------------------- 内部
 
   private describeRequest(req: ActRequest): string {
-    const verb = ACTION_VERB[req.action];
+    const verb = tr(ACTION_VERB[req.action]);
     const t = req.target;
-    const target = t ? (t.ref !== undefined ? `[${t.ref}]` : t.label ? `「${t.label}」` : t.selector ?? '') : '';
+    const target = t ? (t.ref !== undefined ? `[${t.ref}]` : t.label ? tr('「{label}」', { label: t.label }) : t.selector ?? '') : '';
     switch (req.action) {
       case 'open':
         return `${verb} ${formatAddress(String(req.url ?? ''))}`;
@@ -837,9 +838,9 @@ export class SessionBrowserManager {
       case 'press':
         return `${verb} ${String(req.key ?? '')}`;
       case 'scroll':
-        return target ? `滚到 ${target}` : `${verb}${req.direction ? ` ${req.direction}` : ''}`;
+        return target ? tr('滚到 {target}', { target }) : `${verb}${req.direction ? ` ${req.direction}` : ''}`;
       case 'wait':
-        return req.waitText ? `等「${req.waitText}」出现` : req.waitSelector ? `等 ${req.waitSelector} 出现` : verb;
+        return req.waitText ? tr('等「{waitText}」出现', { waitText: req.waitText }) : req.waitSelector ? tr('等 {waitSelector} 出现', { waitSelector: req.waitSelector }) : verb;
       default:
         return target ? `${verb} ${target}` : verb;
     }
@@ -889,8 +890,8 @@ export class SessionBrowserManager {
     const evictable = (t: Tab, owner: TaskBrowser) => !owner.activity.has(t.id) && !t.shown && owner.activeTabId !== t.id;
     if (tb.tabs.size >= MAX_TABS_PER_TASK) {
       const victim = [...tb.tabs.values()].filter((t) => evictable(t, tb)).sort((a, b) => a.lastUsed - b.lastUsed)[0];
-      if (!victim) throw new BrowserActionError(`这个会话已经开了 ${MAX_TABS_PER_TASK} 个标签页，而且都在用，先关掉一个`, 429);
-      this.destroyTab(tb, victim, '标签页太多，关掉了最久没用的一个', 'agent');
+      if (!victim) throw new BrowserActionError(tr('这个会话已经开了 {MAX_TABS_PER_TASK} 个标签页，而且都在用，先关掉一个', { MAX_TABS_PER_TASK }), 429);
+      this.destroyTab(tb, victim, tr('标签页太多，关掉了最久没用的一个'), 'agent');
     }
     let live = 0;
     for (const x of this.tasks.values()) live += x.tabs.size;
@@ -905,7 +906,7 @@ export class SessionBrowserManager {
         }
       }
       if (!victim) break;
-      this.destroyTab(victim.tb, victim.tab, '长时间没用，已释放这个标签页的内存', 'agent');
+      this.destroyTab(victim.tb, victim.tab, tr('长时间没用，已释放这个标签页的内存'), 'agent');
       live -= 1;
     }
   }
@@ -980,7 +981,7 @@ export class SessionBrowserManager {
       // -3 是「被中止」，通常是页面重定向，不算失败
       if (!isMainFrame || code === -3) return;
       tab.loading = false;
-      tab.error = { code, description: desc || '加载失败', url: validatedURL || tab.address };
+      tab.error = { code, description: desc || tr('加载失败'), url: validatedURL || tab.address };
       this.sendState(taskId);
     });
     wc.on('did-navigate', (_ev, url) => {
@@ -1000,7 +1001,7 @@ export class SessionBrowserManager {
     });
     wc.on('render-process-gone', (_ev, details) => {
       tab.loading = false;
-      tab.error = { code: -1, description: `页面进程退出了（${details.reason}），点刷新重新加载`, url: tab.address };
+      tab.error = { code: -1, description: tr('页面进程退出了（{reason}），点刷新重新加载', { reason: details.reason }), url: tab.address };
       this.sendState(taskId);
     });
 
@@ -1010,7 +1011,7 @@ export class SessionBrowserManager {
       kind: 'tab',
       taskId,
       url: '',
-      detail: owner === 'user' ? '新建了标签页' : `给${label}开了一个标签页`,
+      detail: owner === 'user' ? tr('新建了标签页') : tr('给{label}开了一个标签页', { label }),
       sender: owner === 'user' ? 'user' : 'agent',
       actor: label,
       tabId: tab.id,
@@ -1119,7 +1120,7 @@ export class SessionBrowserManager {
   /** 加载网址：最多等 30 秒；超时但页面已经出来了就算打开，页面自己跳转（ERR_ABORTED）也算成功 */
   private async load(tab: Tab, url: string): Promise<void> {
     const wc = tab.view.webContents;
-    if (tab.destroyed || wc.isDestroyed()) throw new BrowserActionError('标签页已经关掉了', 409);
+    if (tab.destroyed || wc.isDestroyed()) throw new BrowserActionError(tr('标签页已经关掉了'), 409);
     tab.error = null;
     tab.loading = true;
     tab.address = url;
@@ -1140,14 +1141,14 @@ export class SessionBrowserManager {
       const failed = tab.error as BrowserTaskState['error'];
       if ((err as { timeout?: boolean }).timeout) {
         if (now && /^https?:\/\//i.test(now)) return; // 还在加载图片等资源，页面本身已经可以用了
-        throw new BrowserActionError(`页面 ${Math.round(LOAD_TIMEOUT_MS / 1000)} 秒还没打开`, 504);
+        throw new BrowserActionError(tr('页面 {Math} 秒还没打开', { Math: Math.round(LOAD_TIMEOUT_MS / 1000) }), 504);
       }
       if (now && now !== url && /^https?:\/\//i.test(now) && !failed) {
         tab.address = now;
         return;
       }
-      if (failed) throw new BrowserActionError(`打不开：${failed.description}（${failed.code}）`, 502);
-      throw new BrowserActionError(`打不开：${(err as Error).message}`, 502);
+      if (failed) throw new BrowserActionError(tr('打不开：{description}（{code}）', { description: failed.description, code: failed.code }), 502);
+      throw new BrowserActionError(tr('打不开：{message}', { message: (err as Error).message }), 502);
     } finally {
       if (timer) clearTimeout(timer);
       if (!wc.isDestroyed() && !wc.isLoading()) tab.loading = false;
@@ -1235,7 +1236,7 @@ export class SessionBrowserManager {
         url: tab.address,
         detail,
         sender,
-        actor: sender === 'user' ? '你' : tab.ownerLabel,
+        actor: sender === 'user' ? tr('你') : tab.ownerLabel,
         tabId: tab.id,
         ok: true,
       });

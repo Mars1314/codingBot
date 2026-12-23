@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { ContextUsageInfo } from '../types';
 import { Popover } from './Popover';
 
+import { tr } from '../i18n';
 /** 上下文用量圆环：悬停显示明细，点击可手动压缩。 */
 export function ContextRing({ usage, busy, onCompact }: { usage: ContextUsageInfo | null; busy?: boolean; onCompact: () => void }) {
   const [open, setOpen] = useState(false);
@@ -10,7 +11,7 @@ export function ContextRing({ usage, busy, onCompact }: { usage: ContextUsageInf
   const pct = usage.percent ?? (usage.tokens === null ? null : Math.min(100, (usage.tokens / usage.contextWindow) * 100));
   const shown = pct === null ? 0 : Math.max(0, Math.min(100, pct));
   const color = shown >= 90 ? 'var(--color-err)' : shown >= 70 ? 'var(--color-warn)' : 'var(--color-brand)';
-  const label = usage.tokens === null ? `上限 ${Math.round(usage.contextWindow / 1000)}k` : `${Math.round(usage.tokens / 1000)}k / ${Math.round(usage.contextWindow / 1000)}k`;
+  const label = usage.tokens === null ? tr('上限 {Math}k', { Math: Math.round(usage.contextWindow / 1000) }) : `${Math.round(usage.tokens / 1000)}k / ${Math.round(usage.contextWindow / 1000)}k`;
   return (
     <div
       className="relative"
@@ -24,7 +25,7 @@ export function ContextRing({ usage, busy, onCompact }: { usage: ContextUsageInf
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
         disabled={busy}
-        title={`上下文已用 ${pct === null ? '未知' : `${pct.toFixed(0)}%`}（点击压缩）`}
+        title={tr('上下文已用 {p}（点击压缩）', { p: pct === null ? tr('未知') : `${pct.toFixed(0)}%` })}
         className="flex min-h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] text-fg-faint hover:bg-hover hover:text-fg-subtle disabled:opacity-50"
       >
         <span
@@ -44,10 +45,10 @@ export function ContextRing({ usage, busy, onCompact }: { usage: ContextUsageInf
         maxWidth={220}
         className="rounded-lg border border-line-strong bg-card px-3 py-2 text-[11px] shadow-xl"
       >
-        <div className="flex justify-between"><span className="text-fg-faint">已用</span><span>{usage.tokens ?? '未知'}</span></div>
-        <div className="flex justify-between"><span className="text-fg-faint">上限</span><span>{usage.contextWindow}</span></div>
-        <div className="flex justify-between"><span className="text-fg-faint">占比</span><span>{pct === null ? '未知' : `${pct.toFixed(1)}%`}</span></div>
-        <div className="mt-1 text-fg-faint">点击圆环可手动压缩上下文</div>
+        <div className="flex justify-between"><span className="text-fg-faint">{tr('已用')}</span><span>{usage.tokens ?? tr('未知')}</span></div>
+        <div className="flex justify-between"><span className="text-fg-faint">{tr('上限')}</span><span>{usage.contextWindow}</span></div>
+        <div className="flex justify-between"><span className="text-fg-faint">{tr('占比')}</span><span>{pct === null ? tr('未知') : `${pct.toFixed(1)}%`}</span></div>
+        <div className="mt-1 text-fg-faint">{tr('点击圆环可手动压缩上下文')}</div>
       </Popover>
     </div>
   );

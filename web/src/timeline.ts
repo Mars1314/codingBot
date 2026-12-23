@@ -1,5 +1,6 @@
 import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, AuditCounts, AuditIssue, PlanItem, StoredEvent, UiEvent, WorkerRun } from './types';
 
+import { tr } from './i18n';
 const hiddenSupervisorTools = new Set(['dispatch_worker', 'dispatch_batch', 'wait_workers', 'run_check', 'inspect_page', 'propose_memory', 'update_plan', 'review_delivery']);
 
 // 不同会话可能使用相同的调用编号。旧记录没有编号时，仍按会话内的同名调用倒序匹配。
@@ -37,7 +38,16 @@ export type TimelineItem =
   | { kind: 'failover'; seq: number; from: string; to: string; reason: string; ok: boolean }
   | { kind: 'diagnosis'; seq: number; title: string; detail: string; actions: string[]; advice: string[] }
   | { kind: 'approval'; seq: number; approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }
-  | { kind: 'compaction'; seq: number; reason: string; done: boolean; ok?: boolean; error?: string; detail?: string }
+  | {
+      kind: 'compaction';
+      seq: number;
+      reason: string;
+      done: boolean;
+      ok?: boolean;
+      error?: string;
+      /** 上下文瘦身（reason 是 trim）：清了几条、省了多少，文字在渲染时按当前语言拼 */
+      trim?: { count: number; savedTokens: number; before: number; contextWindow: number };
+    }
   | { kind: 'memory'; seq: number; id: string; text: string; accepted: boolean | null }
   | { kind: 'merged'; seq: number; commit: string; into: string }
   /** 多任务改同一文件时的协调记录（排队 / 轮到 / 拦下 / 重读 / 重叠 / 对方在改 / 接手） */
@@ -103,7 +113,7 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
   const detail = (id: string, fallback?: WorkerRun): RunDetail => {
     if (!runs[id]) {
       runs[id] = {
-        run: fallback ?? { id, title: '工单', status: 'running', sessionFile: null, cost: 0, startedAt: 0, endedAt: null, summary: null },
+        run: fallback ?? { id, title: tr('未命名工单'), status: 'running', sessionFile: null, cost: 0, startedAt: 0, endedAt: null, summary: null },
         streaming: '',
         thinking: '',
         thinkingDone: false,
@@ -308,18 +318,16 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
           items.push({ kind: 'compaction', seq, reason: e.reason, done: true, ok: e.ok, ...(e.error ? { error: e.error } : {}) });
         }
         break;
-      case 'context_trim': {
-        const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.max(0, Math.round(n))));
+      case 'context_trim':
         items.push({
           kind: 'compaction',
           seq,
           reason: 'trim',
           done: true,
           ok: true,
-          detail: `清掉 ${e.count} 条能重新读取的旧内容（约 ${k(e.savedTokens)} token；清之前约 ${k(e.before)} / ${k(e.contextWindow)}）`,
+          trim: { count: e.count, savedTokens: e.savedTokens, before: e.before, contextWindow: e.contextWindow },
         });
         break;
-      }
       case 'memory_proposal': {
         const it: Extract<TimelineItem, { kind: 'memory' }> = { kind: 'memory', seq, id: e.id, text: e.text, accepted: null };
         memories.set(e.id, it);

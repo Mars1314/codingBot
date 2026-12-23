@@ -1,6 +1,7 @@
-export class SchedulerCancelled extends Error {
+
+import { tr } from '../i18n.js';export class SchedulerCancelled extends Error {
   constructor() {
-    super('排队已取消');
+    super(tr('排队已取消'));
     this.name = 'SchedulerCancelled';
   }
 }

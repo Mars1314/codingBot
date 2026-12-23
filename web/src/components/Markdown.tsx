@@ -6,6 +6,7 @@ import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import { desktop } from '../platform';
 
+import { tr, trx } from '../i18n';
 function textOf(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
   if (Array.isArray(node)) return node.map(textOf).join('');
@@ -13,7 +14,7 @@ function textOf(node: ReactNode): string {
   return '';
 }
 
-export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
+export function CopyButton({ text, label = tr('复制') }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
   return (
     <button
@@ -26,7 +27,7 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
         });
       }}
     >
-      {done ? '已复制' : label}
+      {done ? tr('已复制') : label}
     </button>
   );
 }
@@ -39,7 +40,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   return (
     <div className="codeblock">
       <div className="code-head">
-        <span>{lang || '代码'}</span>
+        <span>{lang || tr('代码')}</span>
         <CopyButton text={code} />
       </div>
       <pre>{children}</pre>
@@ -61,7 +62,7 @@ const components: Components = {
     );
   },
   // 不加载远程图片，避免模型输出的图片地址泄露信息或触发请求
-  img: ({ alt }) => <span className="text-fg-faint">[图片：{alt || '未命名'}]</span>,
+  img: ({ alt }) => <span className="text-fg-faint">{trx('[图片：{p}]', { p: alt || tr('未命名') })}</span>,
 };
 
 const REMARK_PLUGINS = [remarkGfm];

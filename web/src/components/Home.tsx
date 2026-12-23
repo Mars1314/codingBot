@@ -2,6 +2,7 @@ import { useApp } from '../store';
 import { Composer } from './Composer';
 import { Icon } from './Icon';
 
+import { tr } from '../i18n';
 /** 与桌面端同一枚安全帽。两条独立的工作线各自推进，再交给班头验收。 */
 function CrewGraphic() {
   return (
@@ -52,9 +53,9 @@ export function Home() {
       <section className="m-auto w-full max-w-[800px] shrink-0">
         <div className="anim-rise mb-6 flex items-center justify-between gap-6">
           <div>
-            <h1 className="text-[26px] font-semibold leading-tight tracking-tight sm:text-[30px]">开始一项新任务</h1>
+            <h1 className="text-[26px] font-semibold leading-tight tracking-tight sm:text-[30px]">{tr('开始一项新任务')}</h1>
             <p className="mt-3 text-[14px] leading-relaxed text-fg-subtle">
-              选好项目，写下开发目标和验收标准。独立的工作可以并行推进。
+              {tr('选好项目，写下开发目标和验收标准。独立的工作可以并行推进。')}
             </p>
           </div>
           <CrewGraphic />
@@ -63,9 +64,9 @@ export function Home() {
         {noModel && (
           <div className="mt-6 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-4 text-[12.5px] text-fg-subtle">
             <Icon name="key" className="text-warn" />
-            <span>首次使用，请在「密钥」中添加 API Key，再选择默认班头和工人。</span>
+            <span>{tr('首次使用，请在「密钥」中添加 API Key，再选择默认班头和工人。')}</span>
             <button className="ml-auto flex min-h-8 items-center gap-1 rounded-md px-2 text-brand hover:bg-brand/10" onClick={() => actions.openSettings(true)}>
-              配置模型<Icon name="arrowRight" size={14} />
+              {tr('配置模型')}<Icon name="arrowRight" size={14} />
             </button>
           </div>
         )}

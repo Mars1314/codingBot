@@ -3,6 +3,7 @@ import { Icon } from './Icon';
 import { useMediaQuery } from '../useMediaQuery';
 import type { PlanItem } from '../types';
 
+import { tr, trx } from '../i18n';
 /**
  * 主模型维护的任务清单。放在输入框上方，一眼看出做到哪一步。
  * 点标题行可以收起/展开。
@@ -40,7 +41,7 @@ export function PlanList({
   const head = (
     <>
       {/* panel 模式下上面就是「任务清单」这一节的标题，别再说第二遍 */}
-      {!panel && <span className="shrink-0 text-[11px] text-fg-faint">任务清单</span>}
+      {!panel && <span className="shrink-0 text-[11px] text-fg-faint">{tr('任务清单')}</span>}
       <span className={`h-1 shrink-0 overflow-hidden rounded-full bg-card ${panel ? 'flex-1' : 'w-14'}`}>
         <span
           className={`block h-full rounded-full transition-all ${allDone ? 'bg-ok' : 'bg-brand'}`}
@@ -48,12 +49,12 @@ export function PlanList({
         />
       </span>
       <span className={`shrink-0 text-[11px] ${allDone ? 'text-ok' : 'text-fg-subtle'}`}>
-        {done}/{items.length} 完成
+        {done}{trx('/{n} 完成', { n: items.length })}
       </span>
       {!panel && (
         <>
           <span className="min-w-0 flex-1 truncate text-[11px] text-fg-faint">
-            {!open && (underway.length > 1 ? `${underway.length} 项并行中` : current ? `进行中：${current.text}` : allDone ? '全部完成' : stageDone ? '阶段完成，班头继续推进' : '')}
+            {!open && (underway.length > 1 ? tr('{n} 项并行中', { n: underway.length }) : current ? tr('进行中：{text}', { text: current.text }) : allDone ? tr('全部完成') : stageDone ? tr('阶段完成，班头继续推进') : '')}
           </span>
           <span className="shrink-0 text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
         </>
@@ -70,7 +71,7 @@ export function PlanList({
           type="button"
           onClick={() => setOpen((o) => !o)}
           className="flex w-full items-center gap-2 px-3 py-2 text-left"
-          title={open ? '收起任务清单' : '展开任务清单'}
+          title={open ? tr('收起任务清单') : tr('展开任务清单')}
           aria-expanded={open}
         >
           {head}
@@ -95,14 +96,14 @@ export function PlanList({
                   >
                     {it.text}
                   </span>
-                  {running && <span className="shrink-0 text-[10px] text-brand">进行中</span>}
+                  {running && <span className="shrink-0 text-[10px] text-brand">{tr('进行中')}</span>}
                 </li>
               );
             })}
           </ol>
           {!current && !allDone && (
             <div className="mt-1 text-[11px] text-fg-faint">
-              {stageDone ? '这一段已完成，班头正在推进下一阶段' : taskActive ? '等待班头安排下一步' : `仍有 ${items.length - done} 项待办`}
+              {stageDone ? tr('这一段已完成，班头正在推进下一阶段') : taskActive ? tr('等待班头安排下一步') : tr('仍有 {p} 项待办', { p: items.length - done })}
             </div>
           )}
         </div>

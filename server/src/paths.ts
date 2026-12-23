@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
+import { tr } from './i18n.js';
 /** 每次调用都读环境变量，方便测试里切换目录。 */
 export function dataDir(): string {
   return process.env.CODINGBOT_HOME ?? path.join(os.homedir(), '.codingbot');
@@ -19,12 +20,12 @@ export function isValidAttachmentId(id: unknown): id is string {
 }
 
 function assertTaskId(id: string): string {
-  if (!isValidTaskId(id)) throw new Error(`非法的任务 id: ${String(id).slice(0, 40)}`);
+  if (!isValidTaskId(id)) throw new Error(tr('非法的任务 id: {p}', { p: String(id).slice(0, 40) }));
   return id;
 }
 
 function assertAttachmentId(id: string): string {
-  if (!isValidAttachmentId(id)) throw new Error(`非法的附件 id: ${String(id).slice(0, 40)}`);
+  if (!isValidAttachmentId(id)) throw new Error(tr('非法的附件 id: {p}', { p: String(id).slice(0, 40) }));
   return id;
 }
 

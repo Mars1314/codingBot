@@ -6,12 +6,13 @@ import { useRunNavigation } from './RunNavigation';
 import { groupOf, RunRow, useRunClock } from './WorkerRunCard';
 import type { RunGroup } from './WorkerRunCard';
 
+import { N, tr, trx } from '../i18n';
 const filters = {
-  all: '全部',
-  running: '执行中',
-  waiting: '等待',
-  done: '完成',
-  failed: '未成功',
+  all: N('全部'),
+  running: N('执行中'),
+  waiting: N('等待'),
+  done: N('完成'),
+  failed: N('未成功'),
 };
 type Filter = keyof typeof filters;
 
@@ -52,8 +53,8 @@ export function BatchBoard({
   const now = useRunClock(expanded && visible.some(({ d }) => d?.run.status === 'running'));
   const complete = done && counts.done === counts.all;
   const summary = complete
-    ? taskActive ? '本批完成' : '全部完成'
-    : `${counts.done} / ${counts.all} 完成${counts.failed ? ` · ${counts.failed} 未成功` : ''}`;
+    ? taskActive ? tr('本批完成') : tr('全部完成')
+    : tr('{done} / {all} 完成{p}', { done: counts.done, all: counts.all, p: counts.failed ? tr(' · {failed} 未成功', { failed: counts.failed }) : '' });
 
   const navigate = (event: KeyboardEvent<HTMLOListElement>) => {
     const target = event.target as HTMLElement;
@@ -95,7 +96,7 @@ export function BatchBoard({
       </div>
       {expanded && (
         <>
-          <div className="flex flex-wrap gap-1 px-2 py-2 text-[11.5px]" role="group" aria-label="按工单状态筛选">
+          <div className="flex flex-wrap gap-1 px-2 py-2 text-[11.5px]" role="group" aria-label={tr('按工单状态筛选')}>
             {(Object.keys(filters) as Filter[]).map((id) => {
               if (!counts[id] && show !== id) return null;
               return (
@@ -109,7 +110,7 @@ export function BatchBoard({
                     if (selected && id !== 'all' && groupOf(runs[selected]) !== id) select(null);
                   }}
                 >
-                  {filters[id]} <span className={id === 'failed' ? 'text-err' : id === 'waiting' ? 'text-warn' : 'text-fg-subtle'}>{counts[id]}</span>
+                  {tr(filters[id])} <span className={id === 'failed' ? 'text-err' : id === 'waiting' ? 'text-warn' : 'text-fg-subtle'}>{counts[id]}</span>
                 </button>
               );
             })}
@@ -129,7 +130,7 @@ export function BatchBoard({
                   />
                 ) : (
                   <div className="flex min-h-14 items-center gap-2 px-3 text-[12px] text-fg-faint">
-                    <Icon name="clock" size={14} /> 工单 #{n} 等待开始…
+                    <Icon name="clock" size={14} /> {trx('工单 #{n} 等待开始…', { n })}
                   </div>
                 )}
               </li>
@@ -141,7 +142,7 @@ export function BatchBoard({
               className="w-full border-t border-line py-4 text-[12px] text-fg-subtle hover:text-brand"
               onClick={() => setFilter('all')}
             >
-              暂无匹配工单，查看全部
+              {tr('暂无匹配工单，查看全部')}
             </button>
           )}
         </>

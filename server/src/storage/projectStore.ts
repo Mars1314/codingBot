@@ -3,6 +3,7 @@ import path from 'node:path';
 import { dataDir } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
+import { tr } from '../i18n.js';
 const MAX_RECENT = 30;
 const MAX_CHECK = 2000;
 const file = () => path.join(dataDir(), 'projects.json');
@@ -53,7 +54,7 @@ export class ProjectStore {
   async touch(p: string): Promise<string> {
     let abs = path.resolve(p);
     const st = await fs.stat(abs).catch(() => null);
-    if (!st?.isDirectory()) throw new Error(`目录不存在：${p}`);
+    if (!st?.isDirectory()) throw new Error(tr('目录不存在：{p}', { p }));
     await withLock(file(), async () => {
       const v = await this.read();
       const key = projectKey(abs);
@@ -98,11 +99,11 @@ export class ProjectStore {
   /** 设置或清除（传 null / 空串）这个项目的检查命令 */
   async setCheck(p: string, command: string | null): Promise<string | null> {
     const c = typeof command === 'string' ? command.trim() : '';
-    if (c.length > MAX_CHECK) throw new ProjectCheckError(`检查命令太长（最多 ${MAX_CHECK} 个字符）`);
-    if (/[\r\n]/.test(c)) throw new ProjectCheckError('检查命令只能是一行；要跑多条命令请用 && 连起来');
+    if (c.length > MAX_CHECK) throw new ProjectCheckError(tr('检查命令太长（最多 {MAX_CHECK} 个字符）', { MAX_CHECK }));
+    if (/[\r\n]/.test(c)) throw new ProjectCheckError(tr('检查命令只能是一行；要跑多条命令请用 && 连起来'));
     const abs = path.resolve(p);
     const st = await fs.stat(abs).catch(() => null);
-    if (!st?.isDirectory()) throw new ProjectCheckError(`目录不存在：${p}`);
+    if (!st?.isDirectory()) throw new ProjectCheckError(tr('目录不存在：{p}', { p }));
     await withLock(file(), async () => {
       const v = await this.read();
       const checks = { ...this.extractChecks(v) };

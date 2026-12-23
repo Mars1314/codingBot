@@ -10,6 +10,7 @@
  */
 import type { GuardKind } from './workerGuardTypes.js';
 
+import { tr } from '../i18n.js';
 export type { GuardKind };
 
 export interface GuardPolicy {
@@ -123,28 +124,28 @@ export class WorkerGuard {
     const idle = this.now() - this.lastAt;
     // 模型本身没动静由 dispatchWorker 的「诊断后自动重发」处理，这里只管工具（例如命令）卡住不返回的情况
     if (this.openTools > 0 && idle >= this.policy.stallMs) {
-      return { kind: 'stall', text: `工人有工具已经 ${Math.round(idle / 1000)} 秒没有返回（疑似卡死）` };
+      return { kind: 'stall', text: tr('工人有工具已经 {Math} 秒没有返回（疑似卡死）', { Math: Math.round(idle / 1000) }) };
     }
     const repeat = this.policy.repeatCalls;
     if (this.calls.length >= repeat) {
       const tail = this.calls.slice(-repeat);
       if (tail.every((c) => c === tail[0])) {
         const name = tail[0].split('\u0000')[0];
-        return { kind: 'loop', text: `工人连续 ${repeat} 次在重复同一个操作「${name}」（疑似死循环）` };
+        return { kind: 'loop', text: tr('工人连续 {repeat} 次在重复同一个操作「{name}」（疑似死循环）', { repeat, name }) };
       }
     }
     const repeats = this.policy.repeatErrors;
     if (this.errors.length >= repeats) {
       const tail = this.errors.slice(-repeats);
       if (tail.every((e) => e === tail[0])) {
-        return { kind: 'loop', text: `工人连续 ${repeats} 次撞同一个错误「${tail[0]}」（疑似死循环）` };
+        return { kind: 'loop', text: tr('工人连续 {repeats} 次撞同一个错误「{p}」（疑似死循环）', { repeats, p: tail[0] }) };
       }
     }
     if (this.compactions >= this.policy.compactions) {
-      const size = this.contextWindow ? `（窗口约 ${Math.round(this.contextWindow / 1000)}k tokens）` : '';
+      const size = this.contextWindow ? tr('（窗口约 {Math}k tokens）', { Math: Math.round(this.contextWindow / 1000) }) : '';
       return {
         kind: 'too-big',
-        text: `工人的上下文已经压缩了 ${this.compactions} 次${size}，早期信息很可能已经丢了`,
+        text: tr('工人的上下文已经压缩了 {compactions} 次{size}，早期信息很可能已经丢了', { compactions: this.compactions, size }),
       };
     }
     return null;

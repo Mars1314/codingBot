@@ -1,5 +1,6 @@
 import type { ApprovalInfo, PermissionMode } from '../types.js';
 
+import { tr } from '../i18n.js';
 export type ToolKind = 'read' | 'edit' | 'bash' | 'other';
 
 const READ_TOOLS = new Set([
@@ -38,7 +39,7 @@ export function needsApproval(mode: PermissionMode, kind: ToolKind): boolean {
   return true;
 }
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n…（共 ${s.length} 个字符，已截断）` : s);
+const clip = (s: string, n: number) => (s.length > n ? tr('{s}\n…（共 {n} 个字符，已截断）', { s: s.slice(0, n), n: s.length }) : s);
 const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined ? '' : JSON.stringify(v, null, 2));
 
 /** 给审批卡片用的说明：一句话摘要 + 完整内容（命令全文、写入内容、修改前后） */
@@ -46,20 +47,20 @@ export function describeToolCall(name: string, input: unknown): Pick<ApprovalInf
   const a = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   if (BASH_TOOLS.has(name)) {
     const cmd = str(a.command);
-    return { summary: `运行命令：${cmd.split('\n')[0].slice(0, 100)}`, detail: clip(cmd, 4000) };
+    return { summary: tr('运行命令：{p}', { p: cmd.split('\n')[0].slice(0, 100) }), detail: clip(cmd, 4000) };
   }
   if (name === 'write') {
-    return { summary: `写入文件 ${str(a.path)}`, detail: clip(str(a.content), 3000) };
+    return { summary: tr('写入文件 {p}', { p: str(a.path) }), detail: clip(str(a.content), 3000) };
   }
   if (name === 'edit') {
     const edits = Array.isArray(a.edits) ? a.edits : [a];
     const parts = edits.slice(0, 8).map((e) => {
       const x = (e ?? {}) as Record<string, unknown>;
-      return `--- 原文\n${str(x.oldText)}\n+++ 改为\n${str(x.newText)}`;
+      return tr('--- 原文\n{p}\n+++ 改为\n{p1}', { p: str(x.oldText), p1: str(x.newText) });
     });
-    return { summary: `修改文件 ${str(a.path)}（${edits.length} 处）`, detail: clip(parts.join('\n\n'), 3000) };
+    return { summary: tr('修改文件 {p}（{n} 处）', { p: str(a.path), n: edits.length }), detail: clip(parts.join('\n\n'), 3000) };
   }
-  return { summary: `调用工具 ${name}`, detail: clip(str(input), 3000) };
+  return { summary: tr('调用工具 {name}', { name }), detail: clip(str(input), 3000) };
 }
 
 export function denyReason(feedback?: string): string {

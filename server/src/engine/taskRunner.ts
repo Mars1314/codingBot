@@ -90,7 +90,7 @@ export interface RunnerDeps {
 }
 
 export class TaskBusyError extends Error {
-  constructor(message = '任务正在运行，请等它结束或先中止') {
+  constructor(message = tr('任务正在运行，请等它结束或先中止')) {
     super(message);
   }
 }
@@ -117,7 +117,7 @@ const SUPERVISOR_TOOLS = [
 /** 工人在浏览器面板标签页上的名字：「工人·工单标题」，太长截断 */
 export function workerActorLabel(title: string): string {
   const t = String(title ?? '').replace(/\s+/g, ' ').trim();
-  return t ? `工人·${t.length > 14 ? `${t.slice(0, 14)}…` : t}` : '工人';
+  return t ? tr('工人·{p}', { p: t.length > 14 ? `${t.slice(0, 14)}…` : t }) : tr('工人');
 }
 /**
  * 单干模式：班头自己带全套手脚（能改文件、能跑命令），不再派工。
@@ -149,6 +149,7 @@ export function supervisorToolsFor(mode: 'crew' | 'solo' | undefined): string[] 
 }
 
 import { briefArgs, composeResumeBrief } from './resumeBrief.js';
+import { tr } from '../i18n.js';
 export { composeResumeBrief };
 
 /**
@@ -314,8 +315,8 @@ export class TaskRunner {
       external?: boolean;
     },
   ): Promise<TaskRunner> {
-    if (!input.external) deps.models.getUsableModel(input.supervisor, '班头');
-    deps.models.getUsableModel(input.worker, '工人');
+    if (!input.external) deps.models.getUsableModel(input.supervisor, tr('班头'));
+    deps.models.getUsableModel(input.worker, tr('工人'));
     const id = newTaskId();
     const ws = await createWorkspace(id, input.projectPath, input.workspace ?? 'isolated');
     // 工作区建好之后再去备笔记：路径非法在这里已经拦下了，不会替用户凭空建目录
@@ -323,7 +324,7 @@ export class TaskRunner {
     const now = Date.now();
     const task: TaskRecord = {
       id,
-      title: input.prompt.replace(/\s+/g, ' ').trim().slice(0, 40) || '新任务',
+      title: input.prompt.replace(/\s+/g, ' ').trim().slice(0, 40) || tr('新任务'),
       projectPath: input.projectPath,
       workDir: ws.workDir,
       isolation: ws.isolation,
@@ -386,7 +387,7 @@ export class TaskRunner {
           t: 'approval_resolved',
           id: e.approval.id,
           decision: 'deny',
-          feedback: '应用重启，这条审批已失效；需要的话请重新发消息让模型再试一次',
+          feedback: tr('应用重启，这条审批已失效；需要的话请重新发消息让模型再试一次'),
         });
       }
     }
@@ -397,7 +398,7 @@ export class TaskRunner {
       await runner
         .touchProgress({
           interruptedAt: Date.now(),
-          interruptedReason: '应用重启，上一轮没跑到收尾',
+          interruptedReason: tr('应用重启，上一轮没跑到收尾'),
           openSteps: runner.openSteps(),
         })
         .catch(() => undefined);
@@ -409,11 +410,11 @@ export class TaskRunner {
         r.status = 'aborted';
         delete r.waitingFor;
         r.endedAt ??= Date.now();
-        r.summary = '应用重启时被中断';
+        r.summary = tr('应用重启时被中断');
         await runner.emit({ t: 'worker_run', run: { ...r } });
       }
       for (const batch of unfinished.values()) await runner.emit({ ...batch, status: 'done' });
-      await runner.emit({ t: 'error', message: '上次运行被中断（应用重启或崩溃），点「继续」接着做' });
+      await runner.emit({ t: 'error', message: tr('上次运行被中断（应用重启或崩溃），点「继续」接着做') });
       await runner.finish('error');
     }
     return runner;
@@ -438,9 +439,9 @@ export class TaskRunner {
   async resume(): Promise<void> {
     // 和 send() 走同一套登记：不登记的话这一轮点不了中止、还能被再发一条消息并行跑第二轮，
     // HTTP 请求也会一直挂到整轮跑完
-    if (this.isBusy()) throw new TaskBusyError('这一轮还在跑，等它结束再点继续');
-    const where = this.progressSnapshot().orderTitle ?? this.openSteps()[0] ?? '上次的位置';
-    this.current = this.run(this.buildResumeBrief(), [], { displayText: `继续（接着做：${where}）` }).finally(() => {
+    if (this.isBusy()) throw new TaskBusyError(tr('这一轮还在跑，等它结束再点继续'));
+    const where = this.progressSnapshot().orderTitle ?? this.openSteps()[0] ?? tr('上次的位置');
+    this.current = this.run(this.buildResumeBrief(), [], { displayText: tr('继续（接着做：{where}）', { where }) }).finally(() => {
       this.current = null;
     });
   }
@@ -571,9 +572,9 @@ export class TaskRunner {
   async send(text: string, attachmentIds: string[] = []): Promise<void> {
     const t = this.task;
     const attached = attachmentIds.length > 0 ? await this.takeAttachments(attachmentIds) : [];
-    if (this.aborting) throw new TaskBusyError('正在中止本轮任务');
+    if (this.aborting) throw new TaskBusyError(tr('正在中止本轮任务'));
     if (this.current) {
-      if ((t.status !== 'running' && t.status !== 'waiting') || !this.session) throw new Error('任务正在排队或启动，暂时不能发送消息');
+      if ((t.status !== 'running' && t.status !== 'waiting') || !this.session) throw new TaskBusyError(tr('任务正在排队或启动，暂时不能发送消息'));
       await this.emit({ t: 'user', text, ...(attached.length > 0 ? { attachments: attached } : {}) });
       const payload = await this.attachmentPayload(attached, text);
       await this.session.steer(payload.text, payload.images);
@@ -596,11 +597,11 @@ export class TaskRunner {
     this.abortCtl?.abort();
     this.deps.scheduler.cancel(this.task.id);
     // 先让等待审批的工具调用结束，否则会话停不下来
-    for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', '任务已被用户中止');
+    for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', tr('任务已被用户中止'));
     // 中止也留痕：下次点继续时，模型要知道上次是被用户按停的，而不是跑完了
     await this.touchProgress({
       interruptedAt: Date.now(),
-      interruptedReason: '用户中止了这一轮',
+      interruptedReason: tr('用户中止了这一轮'),
       openSteps: this.openSteps(),
     }).catch(() => undefined);
     // 双保险：主会话中止会通过 signal 级联到打工会话，这里再逐个直接停一次
@@ -625,8 +626,8 @@ export class TaskRunner {
 
   /** 只更新任务的模型快照；主模型在下一轮开始时生效，打工模型在下一次派工时生效。 */
   async setModels(patch: { supervisor?: ModelRef; worker?: ModelRef }): Promise<void> {
-    if (patch.supervisor) this.deps.models.getUsableModel(patch.supervisor, '班头');
-    if (patch.worker) this.deps.models.getUsableModel(patch.worker, '工人');
+    if (patch.supervisor) this.deps.models.getUsableModel(patch.supervisor, tr('班头'));
+    if (patch.worker) this.deps.models.getUsableModel(patch.worker, tr('工人'));
     if (patch.supervisor) this.task.models.supervisor = { ...patch.supervisor };
     if (patch.worker) this.task.models.worker = { ...patch.worker };
     await this.save();
@@ -644,8 +645,8 @@ export class TaskRunner {
   }): Promise<void> {
     if (patch.title !== undefined) {
       const title = patch.title.replace(/\s+/g, ' ').trim();
-      if (!title) throw new Error('标题不能为空');
-      if (title.length > MAX_TITLE) throw new Error(`标题最多 ${MAX_TITLE} 个字符`);
+      if (!title) throw new Error(tr('标题不能为空'));
+      if (title.length > MAX_TITLE) throw new Error(tr('标题最多 {MAX_TITLE} 个字符', { MAX_TITLE }));
       this.task.title = title;
       this.task.titleEdited = true;
       try {
@@ -693,8 +694,8 @@ export class TaskRunner {
   async resolveMemory(id: string, accept: boolean): Promise<void> {
     const events = await this.deps.store.readEvents(this.task.id, 0);
     const proposal = events.find((e) => e.event.t === 'memory_proposal' && e.event.id === id)?.event as Extract<UiEvent, { t: 'memory_proposal' }> | undefined;
-    if (!proposal) throw new Error('没有这条记忆提议');
-    if (events.some((e) => e.event.t === 'memory_resolved' && e.event.id === id)) throw new Error('这条记忆提议已经处理过了');
+    if (!proposal) throw new Error(tr('没有这条记忆提议'));
+    if (events.some((e) => e.event.t === 'memory_resolved' && e.event.id === id)) throw new Error(tr('这条记忆提议已经处理过了'));
     if (accept) {
       await this.deps.memory.append(this.task.projectPath, proposal.text);
       this.sessionStale = true;
@@ -713,7 +714,7 @@ export class TaskRunner {
 
   /** 手动压缩主模型的上下文 */
   async compact(): Promise<ContextUsageInfo | null> {
-    if (this.isBusy()) throw new TaskBusyError('任务正在运行，结束后才能压缩上下文');
+    if (this.isBusy()) throw new TaskBusyError(tr('任务正在运行，结束后才能压缩上下文'));
     const job = (async () => {
       const session = await this.ensureSession();
       try {
@@ -721,8 +722,8 @@ export class TaskRunner {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         // pi 在对话还很短时会报英文错误，翻译成用户能看懂的话
-        if (/nothing to compact|too small/i.test(msg)) throw new Error('对话还很短，没有可压缩的内容');
-        if (/already compacted/i.test(msg)) throw new Error('上下文已经是压缩过的，无需再压缩');
+        if (/nothing to compact|too small/i.test(msg)) throw new Error(tr('对话还很短，没有可压缩的内容'));
+        if (/already compacted/i.test(msg)) throw new Error(tr('上下文已经是压缩过的，无需再压缩'));
         throw e;
       }
       this.publishContext();
@@ -735,7 +736,7 @@ export class TaskRunner {
   }
 
   async merge(): Promise<{ commit: string; into: string; files: number }> {
-    if (this.current) throw new TaskBusyError('任务正在运行，结束后才能合并');
+    if (this.current) throw new TaskBusyError(tr('任务正在运行，结束后才能合并'));
     return this.exclusive(async () => {
       const r = await mergeTask(this.task);
       this.task.mergedAt = Date.now();
@@ -752,7 +753,7 @@ export class TaskRunner {
   }
 
   dispose(): void {
-    for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', '任务已关闭');
+    for (const id of [...this.pending.keys()]) this.resolveApproval(id, 'deny', tr('任务已关闭'));
     try {
       this.session?.dispose();
     } catch {
@@ -883,7 +884,7 @@ export class TaskRunner {
       // 记下「是怎么断的」：点继续时要原样告诉模型，别让它以为一切正常
       await this.touchProgress({
         interruptedAt: Date.now(),
-        interruptedReason: `出错了：${raw.slice(0, 200)}`,
+        interruptedReason: tr('出错了：{raw}', { raw: raw.slice(0, 200) }),
         openSteps: this.openSteps(),
       });
       await this.finish('error').catch(() => undefined);
@@ -916,7 +917,7 @@ export class TaskRunner {
     if (this.inbox.pending) {
       // 异常退出、重试耗尽或用户中止。不能在释放工作区后留下孤立工人。
       this.abortCtl?.abort();
-      for (const id of this.pending.keys()) this.resolveApproval(id, 'deny', '本轮已停止');
+      for (const id of this.pending.keys()) this.resolveApproval(id, 'deny', tr('本轮已停止'));
       await this.inbox.drain();
     }
     await Promise.all(this.runWrites);
@@ -980,10 +981,10 @@ export class TaskRunner {
               scope: 'supervisor',
               verdict: 'skipped',
               message: r.error
-                ? '这一轮改了界面/图形，收工前补做交付审查时模型调用失败（' +
+                ? tr('这一轮改了界面/图形，收工前补做交付审查时模型调用失败（') +
                   shortReason(r.error, 160) +
-                  '），所以这一轮没有经过审查。不是班头跳过了审查；请自己看一眼交付物，或点「继续」让它补审。'
-                : '这一轮改了界面/图形，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。',
+                  tr('），所以这一轮没有经过审查。不是班头跳过了审查；请自己看一眼交付物，或点「继续」让它补审。')
+                : tr('这一轮改了界面/图形，但没有做交付审查：既没核对交付物是不是在正确的位置/比例/顺序上，也没判断这个做法该不该这么做。质量结论请你自己看一眼。'),
             });
             return;
           }
@@ -1001,7 +1002,7 @@ export class TaskRunner {
             t: 'review',
             scope: 'supervisor',
             verdict: 'skipped',
-            message: `自动返工时模型调用失败（${shortReason(r.error, 160)}），未能完成返工。`,
+            message: tr('自动返工时模型调用失败（{p}），未能完成返工。', { p: shortReason(r.error, 160) }),
           });
           return;
         }
@@ -1016,7 +1017,7 @@ export class TaskRunner {
         t: 'review',
         scope: 'supervisor',
         verdict: 'skipped',
-        message: `审查连续判「要返工」，自动返工 ${MAX_REWORK_ROUNDS} 轮仍未通过：问题还挂在交付物上，返工要求见上面的审查卡片。`,
+        message: tr('审查连续判「要返工」，自动返工 {MAX_REWORK_ROUNDS} 轮仍未通过：问题还挂在交付物上，返工要求见上面的审查卡片。', { MAX_REWORK_ROUNDS }),
       });
     }
   }
@@ -1101,7 +1102,7 @@ export class TaskRunner {
   /** 工人模型的上下文窗口：派工粒度、看门狗的压缩阈值都按它算 */
   private workerContextWindow(): number | null {
     try {
-      const m = this.deps.models.getUsableModel(this.task.models.worker, '工人') as { contextWindow?: number };
+      const m = this.deps.models.getUsableModel(this.task.models.worker, tr('工人')) as { contextWindow?: number };
       const w = m.contextWindow;
       return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : null;
     } catch {
@@ -1146,14 +1147,14 @@ export class TaskRunner {
       breaker: this.workerBreaker,
       probe: async () => {
         try {
-          const m = this.deps.models.getUsableModel(this.task.models.worker, '工人') as { baseUrl?: string };
-          if (!m.baseUrl) return { reachable: true, reason: '无法诊断：没有服务地址' };
+          const m = this.deps.models.getUsableModel(this.task.models.worker, tr('工人')) as { baseUrl?: string };
+          if (!m.baseUrl) return { reachable: true, reason: tr('无法诊断：没有服务地址') };
           const r = await testConnectivity(m.baseUrl, await resolveProxy(this.deps.getSettings().proxy), 8000);
           return r.status !== null
-            ? { reachable: true, reason: `HTTP ${r.status}，${r.ms}ms` }
-            : { reachable: false, reason: r.error ?? '连接失败' };
+            ? { reachable: true, reason: tr('HTTP {status}，{ms}ms', { status: r.status, ms: r.ms }) }
+            : { reachable: false, reason: r.error ?? tr('连接失败') };
         } catch {
-          return { reachable: true, reason: '无法诊断' };
+          return { reachable: true, reason: tr('无法诊断') };
         }
       },
       // 同时开工只扫描一次。结束即清空，后继工单和最终验收重新读取工作区。
@@ -1201,7 +1202,7 @@ export class TaskRunner {
     if (this.session) return this.session;
     const t = this.task;
     const ref = this.supervisorRef();
-    const model = this.deps.models.getUsableModel(ref, '班头');
+    const model = this.deps.models.getUsableModel(ref, tr('班头'));
     const file = t.supervisorSessionFile;
     const sessionManager =
       file && existsSync(file)
@@ -1219,7 +1220,7 @@ export class TaskRunner {
       taskId: () => t.id,
       onEvent: (e) => void this.emit(e),
       scope: () => ({ scope: 'supervisor' as const }),
-      actorLabel: () => '班头',
+      actorLabel: () => tr('班头'),
     });
     // 浏览器：单干时自己实测，带队时用来验收（打开页面、点一遍流程、看截图）
     const browser = createBrowserTool({
@@ -1227,7 +1228,7 @@ export class TaskRunner {
       saveShot: (taskId, png, name) => this.saveBrowserShot(taskId, png, name),
       onEvent: (e: UiEvent) => void this.emit(e),
       scope: () => ({ scope: 'supervisor' as const }),
-      actorLabel: () => '班头',
+      actorLabel: () => tr('班头'),
       imagesOk: () => this.toolImagesOk('supervisor'),
     });
     const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
@@ -1348,7 +1349,7 @@ export class TaskRunner {
             phase: 'end',
             reason: e.reason,
             ok: !e.aborted && !e.errorMessage && !!e.result,
-            ...(e.errorMessage ? { error: e.errorMessage } : e.aborted ? { error: '已中断' } : {}),
+            ...(e.errorMessage ? { error: e.errorMessage } : e.aborted ? { error: tr('已中断') } : {}),
           });
           this.lastContext = null;
           this.publishContext();
@@ -1364,7 +1365,7 @@ export class TaskRunner {
 
   private async applyModel(session: PiSession): Promise<void> {
     const ref = this.supervisorRef();
-    const model = this.deps.models.getUsableModel(ref, '班头');
+    const model = this.deps.models.getUsableModel(ref, tr('班头'));
     if (session.model?.provider !== model.provider || session.model?.id !== model.id) await session.setModel(model);
     if (session.thinkingLevel !== ref.thinkingLevel) session.setThinkingLevel(ref.thinkingLevel);
   }
@@ -1391,7 +1392,7 @@ export class TaskRunner {
     }
     let backupName: string;
     try {
-      const m = this.deps.models.getUsableModel(backupRef, '备用模型');
+      const m = this.deps.models.getUsableModel(backupRef, tr('备用模型'));
       backupName = m.name || backupRef.modelId;
     } catch {
       // 备用模型自己也没配好，那就没得换
@@ -1512,7 +1513,7 @@ export class TaskRunner {
     const runTitle = this.task.workerRuns.find((r) => r.id === runId)?.title ?? this.task.title;
     return {
       taskId: `${this.task.id}#${runId}`,
-      title: `${this.task.title}（工单：${runTitle}）`,
+      title: tr('{title}（工单：{runTitle}）', { title: this.task.title, runTitle }),
       projectPath: this.task.projectPath,
       workDir: this.task.workDir,
     };
@@ -1639,7 +1640,7 @@ export class TaskRunner {
     const keepTurns = Number.isInteger(testKeep) && testKeep > 0 ? testKeep : undefined;
     const windowNow = (): number => {
       try {
-        const m = this.deps.models.getUsableModel(this.supervisorRef(), '班头') as { contextWindow?: number };
+        const m = this.deps.models.getUsableModel(this.supervisorRef(), tr('班头')) as { contextWindow?: number };
         return typeof m.contextWindow === 'number' && m.contextWindow > 0 ? m.contextWindow : 0;
       } catch {
         return 0;
@@ -1674,7 +1675,7 @@ export class TaskRunner {
   /** 模型配置里写了 compat.forceAdaptiveThinking 就算声明过（pi 原生也认这个字段） */
   private modelForcesAdaptiveThinking(ref: ModelRef): boolean {
     try {
-      const m = this.deps.models.getUsableModel(ref, '模型') as { compat?: { forceAdaptiveThinking?: boolean } };
+      const m = this.deps.models.getUsableModel(ref, tr('模型')) as { compat?: { forceAdaptiveThinking?: boolean } };
       return m?.compat?.forceAdaptiveThinking === true;
     } catch {
       return false;
@@ -1701,7 +1702,7 @@ export class TaskRunner {
   }
 
   private async requestApproval(runId: string, tool: string, kind: ApprovalInfo['kind'], input: unknown): Promise<{ decision: ApprovalDecision; feedback?: string }> {
-    if (this.aborting || this.abortCtl?.signal.aborted) return { decision: 'deny', feedback: '任务已被用户中止' };
+    if (this.aborting || this.abortCtl?.signal.aborted) return { decision: 'deny', feedback: tr('任务已被用户中止') };
     const info: ApprovalInfo = { id: newId('a_'), runId, tool, kind, ...describeToolCall(tool, input), createdAt: Date.now() };
     // 先把状态改成 waiting，再让审批对外可见：任何人看到待审批时，任务状态一定已经是 waiting
     this.task.unread = true;
@@ -1709,7 +1710,7 @@ export class TaskRunner {
     else await this.save();
     // 上面落盘期间用户可能已经点了中止：abort() 那时还看不到这条审批，没法替它拒绝，
     // 这里再登记就没人会处理了，打工会话会一直卡在等批准上，中止也跟着卡住
-    if (this.aborting || this.abortCtl?.signal.aborted) return { decision: 'deny', feedback: '任务已被用户中止' };
+    if (this.aborting || this.abortCtl?.signal.aborted) return { decision: 'deny', feedback: tr('任务已被用户中止') };
     const result = new Promise<{ decision: ApprovalDecision; feedback?: string }>((resolve) => this.pending.set(info.id, { info, resolve }));
     await this.emit({ t: 'approval_request', approval: info });
     return result;
@@ -1724,7 +1725,7 @@ export class TaskRunner {
   private async createWorkerSession(title: string, runId: string): Promise<PiSession> {
     const t = this.task;
     const ref = t.models.worker;
-    const model = this.deps.models.getUsableModel(ref, '工人');
+    const model = this.deps.models.getUsableModel(ref, tr('工人'));
     // 浏览器面板的标签页上显示「工人·工单标题」，并行的几个工人各有各的标签页
     const actorLabel = () => workerActorLabel(title);
     const { session } = await createAgentSession({

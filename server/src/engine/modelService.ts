@@ -5,6 +5,7 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { paths } from '../paths.js';
 import type { ModelInfo, ModelRef, Settings } from '../types.js';
 
+import { tr } from '../i18n.js';
 type PiModel = NonNullable<ReturnType<ModelRuntime['getModel']>>;
 
 /** 模型声明的输入类型；SDK 里没有或为空时按只能输入文字。 */
@@ -153,8 +154,8 @@ export class ModelService {
   /** 模型存在且有密钥才返回，否则抛带中文原因的错误。 */
   getUsableModel(ref: ModelRef, label: string): PiModel {
     const model = this.getModel(ref);
-    if (!model) throw new Error(`${label}：找不到模型 ${ref.provider}/${ref.modelId}`);
-    if (!this.runtime.hasConfiguredAuth(ref.provider)) throw new Error(`${label}：${ref.provider} 还没有配置密钥`);
+    if (!model) throw new Error(tr('{label}：找不到模型 {provider}/{modelId}', { label, provider: ref.provider, modelId: ref.modelId }));
+    if (!this.runtime.hasConfiguredAuth(ref.provider)) throw new Error(tr('{label}：{provider} 还没有配置密钥', { label, provider: ref.provider }));
     return model;
   }
 }

@@ -2,7 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import type { ModelInfo, ModelRef, ThinkingLevel } from '../types';
 import { Popover } from './Popover';
 
-export const LEVEL_LABEL: Record<string, string> = { off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
+import { N, tr, trx } from '../i18n';
+export const LEVEL_LABEL: Record<string, string> = { off: N('关闭'), minimal: N('极低'), low: N('低'), medium: N('中'), high: N('高'), xhigh: N('超高'), max: N('最高') };
 
 /**
  * 换模型时尽量保留原来的思考强度；不支持就用关闭，再不行取第一个。
@@ -32,7 +33,8 @@ export function pickLevel(m: ModelInfo, prev: string | undefined, role: 'supervi
 const MAX_RENDER = 80;
 
 export function ModelPicker(props: {
-  label: '班' | '工';
+  /** 给班头还是工人选：决定按钮上的角标和默认思考档位 */
+  role: 'supervisor' | 'worker';
   hint: string;
   value: ModelRef | null;
   models: ModelInfo[];
@@ -40,7 +42,7 @@ export function ModelPicker(props: {
   onNeedKey?: () => void;
   disabled?: boolean;
 }) {
-  const { label, hint, value, models, onChange, onNeedKey, disabled } = props;
+  const { role, hint, value, models, onChange, onNeedKey, disabled } = props;
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const btn = useRef<HTMLButtonElement>(null);
@@ -56,7 +58,7 @@ export function ModelPicker(props: {
     return { groups: [...map.entries()], hidden: hiddenCount, total: list.length };
   }, [models, q]);
 
-  const levelText = current && current.thinkingLevels.length > 1 && value ? ` · ${LEVEL_LABEL[value.thinkingLevel] ?? value.thinkingLevel}` : '';
+  const levelText = current && current.thinkingLevels.length > 1 && value ? ` · ${tr(LEVEL_LABEL[value.thinkingLevel] ?? value.thinkingLevel)}` : '';
 
   return (
     <div className="relative">
@@ -68,8 +70,8 @@ export function ModelPicker(props: {
         title={hint}
         className="flex max-w-[210px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-fg-subtle hover:bg-hover disabled:opacity-50"
       >
-        <span className="rounded bg-surface px-1 text-[11px] font-medium text-fg">{label}</span>
-        <span className="truncate">{value ? `${current?.name ?? value.modelId}${levelText}` : '选择模型'}</span>
+        <span className="rounded bg-surface px-1 text-[11px] font-medium text-fg">{role === 'worker' ? tr('工') : tr('班')}</span>
+        <span className="truncate">{value ? `${current?.name ?? value.modelId}${levelText}` : tr('选择模型')}</span>
         <span className="text-[10px]">▾</span>
       </button>
       {/* 浮层走 portal：输入卡片是 overflow-hidden，挂在卡片里的 absolute 会被裁掉 */}
@@ -87,16 +89,16 @@ export function ModelPicker(props: {
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索模型或 provider"
+            placeholder={tr('搜索模型或 provider')}
             className="mb-2 w-full shrink-0 rounded-lg border border-line bg-app px-2 py-1.5 text-[12px] focus:border-brand"
           />
           <div className="min-h-0 max-h-[300px] flex-1 overflow-y-auto">
             {groups.length === 0 && (
               <div className="px-2 py-3 text-[12px] text-fg-subtle">
-                还没有可用的模型。
+                {tr('还没有可用的模型。')}
                 {onNeedKey && (
                   <button className="ml-1 text-brand underline" onClick={() => { setOpen(false); onNeedKey(); }}>
-                    去配置密钥
+                    {tr('去配置密钥')}
                   </button>
                 )}
               </div>
@@ -115,24 +117,24 @@ export function ModelPicker(props: {
                         onChange({
                           provider: m.provider,
                           modelId: m.id,
-                          thinkingLevel: pickLevel(m, value?.thinkingLevel, label === '工' ? 'worker' : 'supervisor'),
+                          thinkingLevel: pickLevel(m, value?.thinkingLevel, role),
                         });
                       }}
                       className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent ${selected ? 'bg-surface' : ''}`}
                     >
                       <span className="truncate">{m.name}</span>
-                      <span className="ml-2 shrink-0 text-[11px] text-fg-faint">{m.hasAuth ? (selected ? '✓' : unpricedInfo(m) ? '未定价' : `${m.cost.input}/${m.cost.output}`) : '未配置密钥'}</span>
+                      <span className="ml-2 shrink-0 text-[11px] text-fg-faint">{m.hasAuth ? (selected ? '✓' : unpricedInfo(m) ? tr('未定价') : `${m.cost.input}/${m.cost.output}`) : tr('未配置密钥')}</span>
                     </button>
                   );
                 })}
               </div>
             ))}
-            {total > MAX_RENDER && <div className="px-2 py-1 text-[11px] text-fg-faint">只显示前 {MAX_RENDER} 个，请继续搜索缩小范围</div>}
-            {hidden > 0 && <div className="px-2 py-1 text-[11px] text-fg-faint">另有 {hidden} 个模型未配置密钥，搜索可以看到</div>}
+            {total > MAX_RENDER && <div className="px-2 py-1 text-[11px] text-fg-faint">{trx('只显示前 {MAX_RENDER} 个，请继续搜索缩小范围', { MAX_RENDER })}</div>}
+            {hidden > 0 && <div className="px-2 py-1 text-[11px] text-fg-faint">{trx('另有 {hidden} 个模型未配置密钥，搜索可以看到', { hidden })}</div>}
           </div>
           {current && current.thinkingLevels.length > 1 && value && (
             <div className="mt-2 flex shrink-0 items-center justify-between border-t border-line px-2 pt-2 text-[12px]">
-              <span className="text-fg-subtle">思考强度</span>
+              <span className="text-fg-subtle">{tr('思考强度')}</span>
               <select
                 value={value.thinkingLevel}
                 onChange={(e) => onChange({ ...value, thinkingLevel: e.target.value as ThinkingLevel })}
@@ -140,7 +142,7 @@ export function ModelPicker(props: {
               >
                 {current.thinkingLevels.map((l) => (
                   <option key={l} value={l}>
-                    {LEVEL_LABEL[l] ?? l}
+                    {tr(LEVEL_LABEL[l] ?? l)}
                   </option>
                 ))}
               </select>

@@ -8,6 +8,7 @@ import { useRunNavigation } from './RunNavigation';
 import { ThinkingBlock } from './Thinking';
 import { money } from './Sidebar';
 
+import { N, tr } from '../i18n';
 export type RunGroup = 'running' | 'waiting' | 'done' | 'failed';
 
 export function groupOf(d?: RunDetail): RunGroup {
@@ -27,13 +28,13 @@ const tones = {
 };
 
 export function runLabel(d: RunDetail): string {
-  if (d.run.status === 'aborted') return '已中止';
-  if (d.run.status === 'error') return '失败';
-  if (d.run.status === 'done') return '已完成';
-  if (d.run.waitingFor) return '排队中';
-  if (d.retry?.phase === 'wait') return '重试中';
-  if (d.approvals.some((a) => a.decision === null)) return '待审批';
-  return '执行中';
+  if (d.run.status === 'aborted') return tr('已中止');
+  if (d.run.status === 'error') return tr('失败');
+  if (d.run.status === 'done') return tr('已完成');
+  if (d.run.waitingFor) return tr('排队中');
+  if (d.retry?.phase === 'wait') return tr('重试中');
+  if (d.approvals.some((a) => a.decision === null)) return tr('待审批');
+  return tr('执行中');
 }
 
 /** 每批工单共用一次计时，不随工单数量增加定时器。 */
@@ -90,13 +91,13 @@ function ToolLine({ t, now, fallback, stopped }: { t: WorkerTool; now: number; f
       />
       {t.intent && (
         <div className="mb-1 flex gap-2 text-[11.5px] leading-relaxed text-fg-subtle">
-          <span className="shrink-0 text-fg-faint">为什么</span>
+          <span className="shrink-0 text-fg-faint">{tr('为什么')}</span>
           <span className="md-pre min-w-0">{t.intent}</span>
         </div>
       )}
       <div className="flex items-start gap-2">
         <span className={`md-pre min-w-0 flex-1 font-mono text-[12px] ${t.isError ? 'text-err' : 'text-fg'}`}>{text}</span>
-        {(t.isError || interrupted) && <span className="text-[11px] text-err">{interrupted ? '未完成' : '错误'}</span>}
+        {(t.isError || interrupted) && <span className="text-[11px] text-err">{interrupted ? tr('未完成') : tr('错误')}</span>}
         {duration && <span className="shrink-0 text-[11px] tabular-nums text-fg-faint">{duration}</span>}
       </div>
       {t.preview && (
@@ -105,7 +106,7 @@ function ToolLine({ t, now, fallback, stopped }: { t: WorkerTool; now: number; f
           aria-expanded={open}
           onClick={() => setOpen(!open)}
           className="mt-0.5 flex min-h-[24px] w-full items-start gap-1 rounded text-left font-mono text-[11.5px] hover:bg-hover"
-          title={open ? '点击收起' : '点击展开全文'}
+          title={open ? tr('点击收起') : tr('点击展开全文')}
         >
           <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} className="mt-1 text-fg-faint" />
           {open ? (
@@ -120,10 +121,10 @@ function ToolLine({ t, now, fallback, stopped }: { t: WorkerTool; now: number; f
 }
 
 const toolFilters = {
-  trajectory: { label: '全部步骤', matches: (_: WorkerTool) => true },
-  writes: { label: '文件写入', matches: (t: WorkerTool) => t.name === 'edit' || t.name === 'write' },
-  commands: { label: '命令', matches: (t: WorkerTool) => t.name === 'bash' || t.name === 'shell' },
-  errors: { label: '错误', matches: (t: WorkerTool) => t.isError },
+  trajectory: { label: N('全部步骤'), matches: (_: WorkerTool) => true },
+  writes: { label: N('文件写入'), matches: (t: WorkerTool) => t.name === 'edit' || t.name === 'write' },
+  commands: { label: N('命令'), matches: (t: WorkerTool) => t.name === 'bash' || t.name === 'shell' },
+  errors: { label: N('错误'), matches: (t: WorkerTool) => t.isError },
 };
 
 function Activity({ d, now }: { d: RunDetail; now: number }) {
@@ -134,7 +135,7 @@ function Activity({ d, now }: { d: RunDetail; now: number }) {
   const toolsRef = useFollowBottom<HTMLDivElement>(running && follow, [visible.length, filter]);
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1 text-[11.5px]" role="group" aria-label="筛选工具">
+      <div className="flex flex-wrap items-center gap-1 text-[11.5px]" role="group" aria-label={tr('筛选工具')}>
         {(Object.keys(toolFilters) as (keyof typeof toolFilters)[]).map((id) => {
           const { label, matches } = toolFilters[id];
           const count = d.tools.filter(matches).length;
@@ -147,7 +148,7 @@ function Activity({ d, now }: { d: RunDetail; now: number }) {
               aria-pressed={id === filter}
               onClick={() => setFilter(id)}
             >
-              {label} {count}
+              {tr(label)} {count}
             </button>
           );
         })}
@@ -159,7 +160,7 @@ function Activity({ d, now }: { d: RunDetail; now: number }) {
             onClick={() => setFollow(!follow)}
           >
             <Icon name={follow ? 'check' : 'chevronDown'} size={13} />
-            跟随最新
+            {tr('跟随最新')}
           </button>
         )}
       </div>
@@ -203,7 +204,7 @@ function RunDetails({ d, now, dependencies, onJump }: Pick<RunProps, 'd' | 'now'
     <div
       id={`run-details-${run.id}`}
       role="region"
-      aria-label={`${run.title}详情`}
+      aria-label={tr('{title}详情', { title: run.title })}
       className="space-y-2.5 border-t border-line bg-app px-4 py-3 text-[12px]"
     >
       {d.approvals.map(({ approval, decision }) => decision === null && (
@@ -218,14 +219,14 @@ function RunDetails({ d, now, dependencies, onJump }: Pick<RunProps, 'd' | 'now'
           className="flex min-h-8 max-w-full items-center gap-2 rounded-md bg-warn/10 px-2 py-1 text-warn hover:bg-warn/20"
         >
           <Icon name="alert" size={14} />
-          <span className="truncate">查看审批请求 · {approval.summary}</span>
+          <span className="truncate">{tr('查看审批请求 ·')} {approval.summary}</span>
           <Icon name="arrowRight" size={13} />
         </button>
       ))}
       {!!dependencies?.length && (
         <div className="flex flex-wrap items-center gap-1">
           <Icon name="branch" size={14} className="text-fg-faint" />
-          <span className="mr-1 text-fg-subtle">前置工单</span>
+          <span className="mr-1 text-fg-subtle">{tr('前置工单')}</span>
           {dependencies.map(({ number, d: parent }) => (
             <button
               key={number}
@@ -244,14 +245,14 @@ function RunDetails({ d, now, dependencies, onJump }: Pick<RunProps, 'd' | 'now'
       {!!run.files?.length && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-fg-subtle">
           <Icon name="folder" size={14} className="text-fg-faint" />
-          <span>允许修改</span>
+          <span>{tr('允许修改')}</span>
           {run.files.map((file, i) => <code key={i} className="max-w-full break-all font-mono text-[11.5px] text-fg">{file}</code>)}
         </div>
       )}
       {report && (
         <section>
           <div className="flex items-center justify-between text-fg-subtle">
-            <span className={run.status === 'done' ? undefined : 'text-err'}>{run.status === 'done' ? '汇报' : '未完成原因'}</span>
+            <span className={run.status === 'done' ? undefined : 'text-err'}>{run.status === 'done' ? tr('汇报') : tr('未完成原因')}</span>
             <CopyButton text={report} />
           </div>
           <div className="max-h-60 overflow-auto leading-relaxed">
@@ -263,13 +264,13 @@ function RunDetails({ d, now, dependencies, onJump }: Pick<RunProps, 'd' | 'now'
       {d.tools.length > 0 && <Activity d={d} now={now} />}
       {notes.length > 0 && (
         <details className="text-fg-subtle">
-          <summary className="cursor-pointer py-1">过程说明</summary>
+          <summary className="cursor-pointer py-1">{tr('过程说明')}</summary>
           <div className="md-pre max-h-40 overflow-auto">{notes.join('\n\n')}</div>
         </details>
       )}
       {d.streaming && (
         <div>
-          <div className="mb-1 text-fg-faint">{running ? '正在输出' : '最后输出'}</div>
+          <div className="mb-1 text-fg-faint">{running ? tr('正在输出') : tr('最后输出')}</div>
           <div ref={stream} className="md-pre max-h-[120px] overflow-y-auto text-fg-subtle">{d.streaming}</div>
         </div>
       )}
@@ -287,7 +288,7 @@ export function RunRow({ d, now, open, onToggle, order, dependencies, onJump }: 
   const phase = runPhase(d, now);
   const group = groupOf(d);
   const report = reportSummary(d);
-  const line = running ? phaseText(phase, d, now) : report || (group === 'done' ? '没有汇报' : '工单未完成');
+  const line = running ? phaseText(phase, d, now) : report || (group === 'done' ? tr('没有汇报') : tr('工单未完成'));
   const elapsed = durText((run.endedAt ?? now) - run.startedAt);
   const steps = d.tools.length;
   return (
@@ -315,7 +316,7 @@ export function RunRow({ d, now, open, onToggle, order, dependencies, onJump }: 
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
             <span className="truncate text-[13px] font-medium" title={run.title}>{run.title}</span>
-            {run.step && <span className="shrink-0 text-[11px] text-fg-faint">步骤 {run.step}</span>}
+            {run.step && <span className="shrink-0 text-[11px] text-fg-faint">{tr('步骤')} {run.step}</span>}
           </span>
           <span
             className={`mt-0.5 block truncate text-[12px] ${group === 'failed' ? 'text-err' : phase.stale || group === 'waiting' ? 'text-warn' : 'text-fg-subtle'}`}
@@ -324,7 +325,7 @@ export function RunRow({ d, now, open, onToggle, order, dependencies, onJump }: 
             {line}
           </span>
         </span>
-        {steps > 0 && <span className="hidden shrink-0 text-[11px] text-fg-faint @min-[500px]:inline">{running ? `第 ${steps} 步` : `共 ${steps} 步`}</span>}
+        {steps > 0 && <span className="hidden shrink-0 text-[11px] text-fg-faint @min-[500px]:inline">{running ? tr('第 {steps} 步', { steps }) : tr('共 {steps} 步', { steps })}</span>}
         <span className="shrink-0 text-right">
           <span className={`flex items-center justify-end gap-1 text-[11.5px] ${tones[group]}`}>
             <RunMark d={d} />

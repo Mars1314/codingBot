@@ -8,6 +8,7 @@ import { BrowserSteps } from './BrowserSteps';
 import type { StepItem } from './BrowserSteps';
 import { Icon } from './Icon';
 
+import { tr, trx } from '../i18n';
 /** 订阅某个会话的浏览器状态（主进程推送 + 进来时主动取一次） */
 export function useBrowserState(taskId: string): BrowserTaskState {
   const [bs, setBs] = useState<BrowserTaskState>(() => EMPTY_BROWSER_STATE(taskId));
@@ -51,7 +52,7 @@ function hostOf(url: string): string {
 }
 
 function TabButton({ t, active, onSelect, onClose }: { t: BrowserTabInfo; active: boolean; onSelect: () => void; onClose: () => void }) {
-  const label = t.title || (t.url ? hostOf(t.url) : '新标签页');
+  const label = t.title || (t.url ? hostOf(t.url) : tr('新标签页'));
   return (
     <div
       role="tab"
@@ -64,17 +65,17 @@ function TabButton({ t, active, onSelect, onClose }: { t: BrowserTabInfo; active
           onSelect();
         }
       }}
-      title={`${t.ownerLabel || '你'} · ${t.title || t.url || '新标签页'}`}
+      title={`${t.ownerLabel || tr('你')} · ${t.title || t.url || tr('新标签页')}`}
       className={`group relative flex h-[30px] min-w-[120px] max-w-[220px] flex-1 cursor-pointer items-center gap-1.5 rounded-t-lg pl-2.5 pr-1 text-[12px] transition-colors ${
         active ? 'bg-card text-fg' : 'text-fg-subtle hover:bg-hover hover:text-fg'
       }`}
     >
-      {t.loading || t.busy ? <span className="spinner shrink-0 text-brand" aria-label="正在加载" /> : <Icon name="globe" size={13} className="text-fg-faint" />}
-      <span className={`shrink-0 rounded px-1 text-[10px] leading-4 ${OWNER_TONE[t.owner]}`}>{t.owner === 'user' ? '你' : t.owner === 'worker' ? '工人' : '班头'}</span>
+      {t.loading || t.busy ? <span className="spinner shrink-0 text-brand" aria-label={tr('正在加载')} /> : <Icon name="globe" size={13} className="text-fg-faint" />}
+      <span className={`shrink-0 rounded px-1 text-[10px] leading-4 ${OWNER_TONE[t.owner]}`}>{t.owner === 'user' ? tr('你') : t.owner === 'worker' ? tr('工人') : tr('班头')}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <button
         type="button"
-        aria-label={`关闭标签页 ${label}`}
+        aria-label={tr('关闭标签页 {label}', { label })}
         onClick={(e) => {
           e.stopPropagation();
           onClose();
@@ -226,7 +227,7 @@ export function BrowserPane({
     if (!d || !text) return;
     const r = await d.browserNavigate(taskId, text).catch((err: unknown) => ({ ok: false, error: String(err) }));
     if (!r.ok) {
-      setHint(r.error ?? '打不开这个地址');
+      setHint(r.error ?? tr('打不开这个地址'));
       return;
     }
     setHint(null);
@@ -254,18 +255,18 @@ export function BrowserPane({
       id="browser-pane"
       data-browser-pane=""
       data-mode={mode}
-      aria-label="内置浏览器"
+      aria-label={tr('内置浏览器')}
       style={mode === 'split' && width ? { width } : undefined}
       className={`flex min-w-0 flex-col bg-sidebar ${mode === 'overlay' ? 'absolute inset-0 z-20' : 'shrink-0 border-l border-line'}`}
     >
       {/* 标签栏：每个操作者一个标签页，右边是模型正在做的事和面板按钮 */}
       <div className="flex h-[38px] shrink-0 items-end gap-1 pl-2 pr-1.5">
-        <div role="tablist" aria-label="标签页" className="flex min-w-0 flex-1 items-end gap-0.5 overflow-hidden">
+        <div role="tablist" aria-label={tr('标签页')} className="flex min-w-0 flex-1 items-end gap-0.5 overflow-hidden">
           {bs.tabs.map((t) => (
             <TabButton key={t.id} t={t} active={t.id === bs.activeTabId} onSelect={() => tabOp('select', t.id)} onClose={() => tabOp('close', t.id)} />
           ))}
           {desktopEnv && (
-            <button type="button" title="新标签页" aria-label="新标签页" onClick={() => tabOp('new')} className="tb-btn mb-[3px]">
+            <button type="button" title={tr('新标签页')} aria-label={tr('新标签页')} onClick={() => tabOp('new')} className="tb-btn mb-[3px]">
               <Icon name="plus" size={15} />
             </button>
           )}
@@ -275,21 +276,21 @@ export function BrowserPane({
             <span className="mr-1 flex max-w-[260px] items-center gap-1.5 rounded-full bg-brand/10 px-2 py-0.5 text-[11.5px] text-brand" role="status" aria-live="polite">
               <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-brand" />
               <span className="truncate">
-                {agent.actor}正在{agent.detail}
+                {tr('{actor}正在{detail}', { actor: agent.actor, detail: agent.detail })}
               </span>
             </span>
           )}
           <button
             type="button"
-            title="用系统浏览器打开当前页面"
-            aria-label="用系统浏览器打开"
+            title={tr('用系统浏览器打开当前页面')}
+            aria-label={tr('用系统浏览器打开')}
             disabled={!/^https?:\/\//.test(bs.url)}
             onClick={() => window.open(bs.url, '_blank', 'noopener')}
             className="tb-btn"
           >
             <Icon name="external" size={15} />
           </button>
-          <button type="button" title={mode === 'overlay' ? '回到对话（Ctrl+1）' : '收起浏览器（Ctrl+2）'} aria-label={mode === 'overlay' ? '回到对话' : '收起浏览器'} onClick={onClose} className="tb-btn">
+          <button type="button" title={mode === 'overlay' ? tr('回到对话（Ctrl+1）') : tr('收起浏览器（Ctrl+2）')} aria-label={mode === 'overlay' ? tr('回到对话') : tr('收起浏览器')} onClick={onClose} className="tb-btn">
             <Icon name={mode === 'overlay' ? 'chat' : 'close'} size={15} />
           </button>
         </div>
@@ -297,18 +298,18 @@ export function BrowserPane({
 
       {/* 工具栏：后退 / 前进 / 刷新 + 地址栏 */}
       <div className="flex h-10 shrink-0 items-center gap-1 bg-card px-2">
-        <button type="button" onClick={() => ctl('back')} disabled={!bs.canGoBack} title="后退" aria-label="后退" className="tb-btn">
+        <button type="button" onClick={() => ctl('back')} disabled={!bs.canGoBack} title={tr('后退')} aria-label={tr('后退')} className="tb-btn">
           <Icon name="arrowLeft" size={15} />
         </button>
-        <button type="button" onClick={() => ctl('forward')} disabled={!bs.canGoForward} title="前进" aria-label="前进" className="tb-btn">
+        <button type="button" onClick={() => ctl('forward')} disabled={!bs.canGoForward} title={tr('前进')} aria-label={tr('前进')} className="tb-btn">
           <Icon name="arrowRight" size={15} />
         </button>
         <button
           type="button"
           onClick={() => ctl(bs.loading ? 'stop' : 'reload')}
           disabled={!bs.open}
-          title={bs.loading ? '停止加载' : '刷新'}
-          aria-label={bs.loading ? '停止加载' : '刷新'}
+          title={bs.loading ? tr('停止加载') : tr('刷新')}
+          aria-label={bs.loading ? tr('停止加载') : tr('刷新')}
           className="tb-btn"
         >
           <Icon name={bs.loading ? 'close' : 'refresh'} size={15} />
@@ -316,7 +317,7 @@ export function BrowserPane({
         <form className="flex min-w-0 flex-1" onSubmit={(e) => void submit(e)}>
           <label
             className={`flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-full border bg-app px-3 focus-within:border-brand/60 ${hint ? 'border-err/60' : 'border-line'}`}
-            title={hint ?? '每个会话一个独立浏览器，Cookie 和登录态与其它会话互不共享'}
+            title={hint ?? tr('每个会话一个独立浏览器，Cookie 和登录态与其它会话互不共享')}
           >
             {bs.loading ? (
               <span className="spinner shrink-0 text-brand" aria-hidden />
@@ -325,7 +326,7 @@ export function BrowserPane({
             )}
             <input
               ref={address}
-              aria-label="地址"
+              aria-label={tr('地址')}
               value={input}
               onChange={(e) => {
                 setEditing(true);
@@ -345,7 +346,7 @@ export function BrowserPane({
                   e.currentTarget.blur();
                 }
               }}
-              placeholder={desktopEnv ? '输入网址，回车打开' : '网页版没有内置浏览器'}
+              placeholder={desktopEnv ? tr('输入网址，回车打开') : tr('网页版没有内置浏览器')}
               disabled={!desktopEnv}
               spellCheck={false}
               className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-fg placeholder:font-sans placeholder:text-fg-faint"
@@ -360,24 +361,24 @@ export function BrowserPane({
         <div ref={stage} className="relative h-full w-full overflow-hidden rounded-[5px] bg-app">
           {frozen && nativeHidden && <img src={frozen} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover object-left-top" />}
           {!desktopEnv ? (
-            <Empty title="网页版没有内置浏览器" text="桌面版里，班头和工人打开的网页会显示在这里，你能看到它们每一步在页面上做了什么。" />
+            <Empty title={tr('网页版没有内置浏览器')} text={tr('桌面版里，班头和工人打开的网页会显示在这里，你能看到它们每一步在页面上做了什么。')} />
           ) : bs.error ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
               <Icon name="alert" size={28} className="text-err" />
-              <div className="text-[14px] font-medium text-fg">打不开这个网页</div>
+              <div className="text-[14px] font-medium text-fg">{tr('打不开这个网页')}</div>
               <div className="max-w-[440px] break-all text-[12.5px] leading-relaxed text-fg-subtle">
                 {bs.error.description}
-                {bs.error.code ? <span className="ml-1 font-mono text-fg-faint">（{bs.error.code}）</span> : null}
+                {bs.error.code ? <span className="ml-1 font-mono text-fg-faint">{trx('（{code}）', { code: bs.error.code })}</span> : null}
               </div>
               {bs.error.url && <div className="max-w-[440px] break-all font-mono text-[11.5px] text-fg-faint">{bs.error.url}</div>}
               <button type="button" onClick={() => ctl('reload')} className="mt-1 min-h-8 rounded-lg border border-line-strong px-3 text-[12.5px] hover:bg-hover">
-                重新加载
+                {tr('重新加载')}
               </button>
             </div>
           ) : !bs.open ? (
             <Empty
-              title="这个会话还没打开过网页"
-              text="在上面的地址栏输入网址回车，或者对班头说「打开 http://… 点一遍注册流程」。它在这里打开、点击、输入，你都能看到。"
+              title={tr('这个会话还没打开过网页')}
+              text={tr('在上面的地址栏输入网址回车，或者对班头说「打开 http://… 点一遍注册流程」。它在这里打开、点击、输入，你都能看到。')}
             />
           ) : null}
         </div>

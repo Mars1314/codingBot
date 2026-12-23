@@ -4,6 +4,7 @@
  */
 import { isToolImageUnsupportedError } from './toolImageCompat.js';
 
+import { tr } from '../i18n.js';
 export type ErrorClass = 'permanent' | 'limited' | 'transient';
 
 /** 永久性：不重试，直接报错。顺序上必须排在 429 之前（有的服务用 429 表示额度用完）。 */
@@ -129,21 +130,21 @@ export function backoffMs(policy: RecoveryPolicy, attempt: number): number {
 /** 给人看的短句。 */
 export function describeError(message: string): string {
   const m = message ?? '';
-  if (isToolImageUnsupportedError(m)) return '接口不接受工具结果里的图片，已改为只发文字';
-  if (isUsageCapReached(m) || /insufficient[_\s-]*quota|quota[\s_-]*(exceeded|exhausted)|余额不足|额度(不足|用完|已用尽)/i.test(m)) return '额度用完或余额不足';
-  if (/\b(401|403)\b|invalid[\s_-]*api[\s_-]*key|unauthorized/i.test(m)) return '密钥无效或没有权限';
-  if (/\b429\b|rate[\s_-]*limit|too many requests/i.test(m)) return '上游服务繁忙（429）';
-  if (/\b(500|502|503|504|520|524)\b|service unavailable|bad gateway|internal server error|overloaded/i.test(m)) return '上游服务出错（5xx）';
-  if (/timeout|timed out|ETIMEDOUT/i.test(m)) return '请求超时';
-  if (LIMITED_RULES.some((r) => r.test(m))) return '模型没有给出可显示的回答';
-  if (/fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|network error|connection/i.test(m)) return '网络连接中断';
-  if (/upstream|stream|SSE|premature close|other side closed/i.test(m)) return '上游流式连接中断';
-  return '其它错误';
+  if (isToolImageUnsupportedError(m)) return tr('接口不接受工具结果里的图片，已改为只发文字');
+  if (isUsageCapReached(m) || /insufficient[_\s-]*quota|quota[\s_-]*(exceeded|exhausted)|余额不足|额度(不足|用完|已用尽)/i.test(m)) return tr('额度用完或余额不足');
+  if (/\b(401|403)\b|invalid[\s_-]*api[\s_-]*key|unauthorized/i.test(m)) return tr('密钥无效或没有权限');
+  if (/\b429\b|rate[\s_-]*limit|too many requests/i.test(m)) return tr('上游服务繁忙（429）');
+  if (/\b(500|502|503|504|520|524)\b|service unavailable|bad gateway|internal server error|overloaded/i.test(m)) return tr('上游服务出错（5xx）');
+  if (/timeout|timed out|ETIMEDOUT/i.test(m)) return tr('请求超时');
+  if (LIMITED_RULES.some((r) => r.test(m))) return tr('模型没有给出可显示的回答');
+  if (/fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|network error|connection/i.test(m)) return tr('网络连接中断');
+  if (/upstream|stream|SSE|premature close|other side closed/i.test(m)) return tr('上游流式连接中断');
+  return tr('其它错误');
 }
 
 /** limited 类给用户的建议。 */
 export function limitedAdvice(): string {
-  return '模型没有给出可显示的回答，可能是输出上限（maxTokens）太小被思考用光，请调大该模型的最大输出，或降低思考强度。';
+  return tr('模型没有给出可显示的回答，可能是输出上限（maxTokens）太小被思考用光，请调大该模型的最大输出，或降低思考强度。');
 }
 
 /** 恢复后发给同一会话的提示。不要让界面看到这条，它会被当作普通用户消息排除掉。 */
@@ -241,7 +242,7 @@ export function makeRetryReporter(emit: RetryEventSink, scope: 'supervisor' | 'w
     recovered: (i) => {
       if (!waited) return;
       waited = false;
-      emit({ t: 'retry', scope, ...(runId ? { runId } : {}), phase: 'recovered', attempt: i.attempts, reason: '已恢复' });
+      emit({ t: 'retry', scope, ...(runId ? { runId } : {}), phase: 'recovered', attempt: i.attempts, reason: tr('已恢复') });
     },
     gaveUp: (i) => {
       if (!waited) return;

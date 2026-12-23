@@ -4,6 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ChangedFile, ChangesResult, TaskRecord } from '../types.js';
 
+import { tr } from '../i18n.js';
 const run = promisify(execFile);
 const MAX_DIFF = 400_000;
 
@@ -69,9 +70,9 @@ export async function worktreeRoot(dir: string): Promise<string> {
 
 /** 任务相对开始时带来的改动：已提交 + 未提交 + 新文件 */
 export async function taskChanges(task: TaskRecord): Promise<ChangesResult> {
-  if (task.isolation !== 'worktree') return { available: false, reason: '这个任务直接在原目录里运行，没有隔离，无法单独计算它的改动。', files: [], diff: '', truncated: false };
+  if (task.isolation !== 'worktree') return { available: false, reason: tr('这个任务直接在原目录里运行，没有隔离，无法单独计算它的改动。'), files: [], diff: '', truncated: false };
   const st = await fs.stat(task.workDir).catch(() => null);
-  if (!st?.isDirectory()) return { available: false, reason: '任务的 worktree 目录已不存在。', files: [], diff: '', truncated: false };
+  if (!st?.isDirectory()) return { available: false, reason: tr('任务的 worktree 目录已不存在。'), files: [], diff: '', truncated: false };
   const root = await worktreeRoot(task.workDir);
   const base = task.baseCommit ?? 'HEAD';
 
@@ -121,34 +122,34 @@ async function ensureIdentity(cwd: string): Promise<string[]> {
  * 原目录有未提交的已跟踪改动时拒绝；冲突时 merge --abort，保证原目录回到合并前的样子。
  */
 export async function mergeTask(task: TaskRecord): Promise<{ commit: string; into: string; files: number }> {
-  if (task.isolation !== 'worktree' || !task.branch) throw new GitError('只有在独立 worktree 里运行的任务才能合并');
+  if (task.isolation !== 'worktree' || !task.branch) throw new GitError(tr('只有在独立 worktree 里运行的任务才能合并'));
   const project = task.projectPath;
   const into = await currentBranch(project);
-  if (!into) throw new GitError('原项目当前不在任何分支上（detached HEAD），请先切换到要合并进去的分支');
-  if (into === task.branch) throw new GitError('原项目当前就在任务分支上，无需合并');
+  if (!into) throw new GitError(tr('原项目当前不在任何分支上（detached HEAD），请先切换到要合并进去的分支'));
+  if (into === task.branch) throw new GitError(tr('原项目当前就在任务分支上，无需合并'));
   const dirty = (await git(project, ['status', '--porcelain', '--untracked-files=no'])).trim();
-  if (dirty) throw new GitError(`原项目目录有未提交的改动，请先提交或暂存后再合并：\n${dirty.split('\n').slice(0, 10).join('\n')}`, 409);
+  if (dirty) throw new GitError(tr('原项目目录有未提交的改动，请先提交或暂存后再合并：\n{p}', { p: dirty.split('\n').slice(0, 10).join('\n') }), 409);
 
   // 1) 把 worktree 里的改动提交到任务分支
   const wt = await worktreeRoot(task.workDir);
   const ident = await ensureIdentity(wt);
   if ((await git(wt, ['status', '--porcelain'])).trim()) {
     await git(wt, ['add', '-A']);
-    await git(wt, [...ident, 'commit', '-q', '-m', `codingBot：${task.title}`]);
+    await git(wt, [...ident, 'commit', '-q', '-m', tr('codingBot：{title}', { title: task.title })]);
   }
   const ahead = Number((await git(project, ['rev-list', '--count', `${into}..${task.branch}`])).trim()) || 0;
-  if (ahead === 0) throw new GitError('任务分支上没有需要合并的改动');
+  if (ahead === 0) throw new GitError(tr('任务分支上没有需要合并的改动'));
   const changed = (await git(project, ['diff', '--name-only', `${into}...${task.branch}`])).split('\n').filter(Boolean);
 
   // 2) 合并到原分支
   const identP = await ensureIdentity(project);
-  const r = await gitAllowFail(project, [...identP, 'merge', '--no-ff', '-m', `合并 codingBot 任务：${task.title}`, task.branch]);
+  const r = await gitAllowFail(project, [...identP, 'merge', '--no-ff', '-m', tr('合并 codingBot 任务：{title}', { title: task.title }), task.branch]);
   if (r.code !== 0) {
     const conflicts = (await gitAllowFail(project, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean);
     const merging = (await gitAllowFail(project, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0;
     if (merging) await gitAllowFail(project, ['merge', '--abort']);
-    if (conflicts.length > 0) throw new GitError(`有冲突，已自动撤销本次合并，原目录没有变化。冲突文件：${conflicts.join('、')}`, 409, conflicts);
-    throw new GitError(`合并失败，原目录没有变化：${(r.stderr || r.stdout).trim().slice(0, 600)}`, 409);
+    if (conflicts.length > 0) throw new GitError(tr('有冲突，已自动撤销本次合并，原目录没有变化。冲突文件：{conflicts}', { conflicts: conflicts.join(tr('、')) }), 409, conflicts);
+    throw new GitError(tr('合并失败，原目录没有变化：{p}', { p: (r.stderr || r.stdout).trim().slice(0, 600) }), 409);
   }
   return { commit: (await git(project, ['rev-parse', 'HEAD'])).trim(), into, files: changed.length };
 }

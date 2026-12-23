@@ -3,6 +3,7 @@ import { isValidTaskId, paths } from '../paths.js';
 import type { ChangeRecord, StoredEvent, TaskRecord } from '../types.js';
 import { appendLine, appendLines, readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
+import { tr } from '../i18n.js';
 /** 第一轮保存的任务文件没有这些字段，读取时补上默认值 */
 export function normalizeTask(raw: TaskRecord): TaskRecord {
   const t = raw as Partial<TaskRecord> & TaskRecord;
@@ -135,7 +136,7 @@ export class TaskStore {
 
   /** 追加一条变更记录（每个工单做完一条） */
   async appendChange(taskId: string, rec: ChangeRecord): Promise<void> {
-    if (!isValidTaskId(taskId)) throw new Error(`非法的任务 id: ${String(taskId).slice(0, 40)}`);
+    if (!isValidTaskId(taskId)) throw new Error(tr('非法的任务 id: {p}', { p: String(taskId).slice(0, 40) }));
     const file = paths.changesFile(taskId);
     await withLock(file, () => appendLine(file, JSON.stringify(rec)));
   }

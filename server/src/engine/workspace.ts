@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { paths } from '../paths.js';
 import type { TaskRecord } from '../types.js';
 
+import { tr } from '../i18n.js';
 const run = promisify(execFile);
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -29,7 +30,7 @@ export type WorkspaceChoice = 'isolated' | 'inplace';
 export async function createWorkspace(taskId: string, projectPath: string, choice: WorkspaceChoice = 'isolated'): Promise<Workspace> {
   const abs = path.resolve(projectPath);
   const st = await fs.stat(abs).catch(() => null);
-  if (!st?.isDirectory()) throw new Error(`项目路径不存在或不是目录：${projectPath}`);
+  if (!st?.isDirectory()) throw new Error(tr('项目路径不存在或不是目录：{projectPath}', { projectPath }));
   if (choice === 'inplace') return { workDir: abs, isolation: 'none', branch: null, baseCommit: null };
 
   let inside = false;

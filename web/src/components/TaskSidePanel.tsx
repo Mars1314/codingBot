@@ -12,6 +12,7 @@ import type { IconName } from './Icon';
 import { useRunNavigation } from './RunNavigation';
 import { groupOf, runLabel, RunMark, useRunClock } from './WorkerRunCard';
 
+import { tr, trx } from '../i18n';
 function Section({ title, icon, children }: { title: string; icon: IconName; children: ReactNode }) {
   return (
     <section className="min-w-0 border-b border-line px-4 py-4 last:border-0">
@@ -46,16 +47,16 @@ function RunIndex({ runs }: { runs: Record<string, RunDetail> }) {
   const groups = groupedRuns(runs);
   const { selectedId, select } = useRunNavigation();
   const now = useRunClock(groups.some((group) => group.active));
-  if (!groups.length) return <div className="text-fg-faint">还没派工</div>;
+  if (!groups.length) return <div className="text-fg-faint">{tr('还没派工')}</div>;
   const counts = { running: 0, waiting: 0, done: 0, failed: 0 };
   for (const d of Object.values(runs)) counts[groupOf(d)]++;
 
   return (
     <>
       <div className="mb-1.5 text-[11.5px] text-fg-subtle">
-        {counts.running} 执行中 · {counts.done} 已完成
-        {counts.waiting > 0 && <span className="text-warn"> · {counts.waiting} 等待</span>}
-        {counts.failed > 0 && <span className="text-err"> · {counts.failed} 未成功</span>}
+        {counts.running} {trx('执行中 · {done} 已完成', { done: counts.done })}
+        {counts.waiting > 0 && <span className="text-warn"> {trx('· {waiting} 等待', { waiting: counts.waiting })}</span>}
+        {counts.failed > 0 && <span className="text-err"> {trx('· {failed} 未成功', { failed: counts.failed })}</span>}
       </div>
       <div className="-mx-1.5 max-h-80 overflow-y-auto">
         {groups.map(({ rows }) => (
@@ -78,7 +79,7 @@ function RunIndex({ runs }: { runs: Record<string, RunDetail> }) {
                     <span className="flex items-center gap-1.5">
                       {run.batchId && (
                         <span className="shrink-0 text-[10.5px] tabular-nums text-fg-faint">
-                          并行 {(run.batchIndex ?? 0) + 1}/{rows.length}
+                          {trx('并行 {p}/', { p: (run.batchIndex ?? 0) + 1 })}{rows.length}
                         </span>
                       )}
                       <span className="truncate">{run.title}</span>
@@ -120,31 +121,31 @@ export function TaskSidePanel({
 
   return (
     <aside className="w-[320px] shrink-0 overflow-y-auto border-l border-line bg-sidebar/40 text-[12px]">
-      <Section title="任务清单" icon="layers">
+      <Section title={tr('任务清单')} icon="layers">
         {plan && plan.length > 0 ? (
           <PlanList items={plan} taskActive={active} variant="panel" />
-        ) : <div className="text-fg-faint">班头还没列清单</div>}
+        ) : <div className="text-fg-faint">{tr('班头还没列清单')}</div>}
       </Section>
 
-      <Section title="工单" icon="crew">
+      <Section title={tr('工单')} icon="crew">
         <RunIndex runs={runs} />
       </Section>
 
-      <Section title="费用" icon="bolt">
+      <Section title={tr('费用')} icon="bolt">
         <dl
           className="grid grid-cols-[auto_1fr] gap-y-1.5 text-fg-subtle [&_dd]:text-right [&_dd]:font-mono [&_dd]:tabular-nums"
-          title={anyUnpriced ? '有模型未定价，可在设置中的自定义 provider 填写单价' : '按模型返回的用量和模型目录单价估算'}
+          title={anyUnpriced ? tr('有模型未定价，可在设置中的自定义 provider 填写单价') : tr('按模型返回的用量和模型目录单价估算')}
         >
-          <dt>班头</dt><dd>{costLabel(task.cost.supervisor, supUnpriced)}</dd>
-          <dt>工人</dt><dd>{costLabel(task.cost.worker, wrkUnpriced)}</dd>
-          <dt className="text-fg">合计{anyUnpriced ? '（不含未定价的模型）' : ''}</dt>
+          <dt>{tr('班头')}</dt><dd>{costLabel(task.cost.supervisor, supUnpriced)}</dd>
+          <dt>{tr('工人')}</dt><dd>{costLabel(task.cost.worker, wrkUnpriced)}</dd>
+          <dt className="text-fg">{tr('合计')}{anyUnpriced ? tr('（不含未定价的模型）') : ''}</dt>
           <dd className="text-fg">{money(task.cost.supervisor + task.cost.worker)}</dd>
         </dl>
       </Section>
 
-      <Section title="工作区" icon="folder">
+      <Section title={tr('工作区')} icon="folder">
         <div className="break-all text-fg-subtle">
-          {task.isolation === 'worktree' ? `独立 worktree（${task.branch}）` : '未隔离，直接使用原目录'}
+          {task.isolation === 'worktree' ? tr('独立 worktree（{branch}）', { branch: task.branch }) : tr('未隔离，直接使用原目录')}
         </div>
         <div className="mt-1 break-all font-mono text-[11px] text-fg-faint">{task.workDir}</div>
         <div className="mt-3 flex gap-2">
@@ -152,14 +153,14 @@ export function TaskSidePanel({
             type="button"
             onClick={() => void actions.openInExplorer(task.workDir)}
             className="flex min-h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-fg-subtle hover:bg-hover hover:text-fg"
-            title="在资源管理器中打开任务目录"
+            title={tr('在资源管理器中打开任务目录')}
           >
             <Icon name="folder" size={14} />
-            打开目录
+            {tr('打开目录')}
           </button>
           <button type="button" onClick={onOpenChanges} className="flex min-h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-fg-subtle hover:bg-hover hover:text-fg">
             <Icon name="branch" size={14} />
-            查看改动
+            {tr('查看改动')}
           </button>
         </div>
       </Section>

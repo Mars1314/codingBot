@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useFollowBottom } from '../useFollowBottom';
 
+import { tr } from '../i18n';
 // 思考块：进行中就直接把正文流出来（用户要看过程），结束后折成一行但随时点得开。
 function useTicker(active: boolean, startedAt: number): number {
   const [now, setNow] = useState(() => Date.now());
@@ -13,7 +14,7 @@ function useTicker(active: boolean, startedAt: number): number {
 }
 
 /** 模型正在思考：三个跳动的点 + 流光文字 + 已用秒数。纯 CSS，不用 GIF。 */
-export function ThinkingIndicator({ label = '正在思考', since }: { label?: string; since?: number }) {
+export function ThinkingIndicator({ label = tr('正在思考'), since }: { label?: string; since?: number }) {
   const [start] = useState(() => since ?? Date.now());
   const secs = useTicker(true, start);
   return (
@@ -50,7 +51,7 @@ export function ThinkingBlock({ text, done, durationMs }: { text: string; done: 
         type="button"
         onClick={() => setManual(!open)}
         aria-expanded={open}
-        title={open ? '收起思考' : '展开看思考过程'}
+        title={open ? tr('收起思考') : tr('展开看思考过程')}
         className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[12px] text-fg-faint transition-colors hover:bg-hover hover:text-fg-subtle"
       >
         <svg
@@ -64,8 +65,8 @@ export function ThinkingBlock({ text, done, durationMs }: { text: string; done: 
         </svg>
         {done ? (
           <span className="tabular-nums">
-            {secs >= 1 ? `思考 · 持续了 ${secs} 秒` : '思考'}
-            {body ? '' : ' · 没有正文'}
+            {secs >= 1 ? tr('思考 · 持续了 {secs} 秒', { secs }) : tr('思考')}
+            {body ? '' : tr(' · 没有正文')}
           </span>
         ) : (
           <>
@@ -74,7 +75,7 @@ export function ThinkingBlock({ text, done, durationMs }: { text: string; done: 
               <span />
               <span />
             </span>
-            <span className="shimmer-text">正在思考</span>
+            <span className="shimmer-text">{tr('正在思考')}</span>
           </>
         )}
       </button>
@@ -92,8 +93,8 @@ export function ThinkingBlock({ text, done, durationMs }: { text: string; done: 
           ) : (
             <div className="text-fg-faint italic">
               {done
-                ? '这次没拿到思考正文：上游没返回摘要，或者中转站把 thinking 内容过滤掉了。'
-                : '模型正在想，还没有输出内容…'}
+                ? tr('这次没拿到思考正文：上游没返回摘要，或者中转站把 thinking 内容过滤掉了。')
+                : tr('模型正在想，还没有输出内容…')}
             </div>
           )}
         </div>

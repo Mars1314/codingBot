@@ -18,7 +18,7 @@ import { STATUS_TEXT, StatusDot, money } from './Sidebar';
 import { isUnpriced } from './ModelPicker';
 
 /** 单价为 0 的模型：花了多少没法估算，标「未定价」而不是显示 $0 */
-export const costLabel = (usd: number, unpriced: boolean) => (unpriced ? (usd > 0 ? `${money(usd)}+未定价` : '未定价') : money(usd));
+export const costLabel = (usd: number, unpriced: boolean) => (unpriced ? (usd > 0 ? tr('{p}+未定价', { p: money(usd) }) : tr('未定价')) : money(usd));
 import { ThinkingBlock, ThinkingIndicator } from './Thinking';
 import { humanSecs } from '../runPhase';
 import { Icon } from './Icon';
@@ -29,6 +29,7 @@ import { BrowserPane, useBrowserState } from './BrowserPane';
 import { BatchBoard } from './BatchBoard';
 import { useMediaQuery } from '../useMediaQuery';
 
+import { N, tr, trx } from '../i18n';
 const ChangesPanel = lazy(() => import('./ChangesPanel').then((m) => ({ default: m.ChangesPanel })));
 
 /**
@@ -62,7 +63,7 @@ function MessageAttachments({ attachments }: { attachments: AttachmentMeta[] }) 
               key={a.id}
               type="button"
               onClick={() => setZoom({ url: url(a.id), name: a.name })}
-              title={`${a.name}（点击放大）`}
+              title={tr('{name}（点击放大）', { name: a.name })}
               className="h-[76px] w-[76px] overflow-hidden rounded-lg border border-line"
             >
               <img src={url(a.id)} alt={a.name} className="h-full w-full object-cover" />
@@ -72,7 +73,7 @@ function MessageAttachments({ attachments }: { attachments: AttachmentMeta[] }) 
               key={a.id}
               href={url(a.id)}
               download={a.name}
-              title={`下载 ${a.name}`}
+              title={tr('下载 {name}', { name: a.name })}
               className="flex max-w-[200px] items-center gap-2 rounded-lg border border-line bg-surface px-2 py-1.5 text-[12px] hover:bg-hover"
             >
               <Icon name="file" />
@@ -89,16 +90,16 @@ function MessageAttachments({ attachments }: { attachments: AttachmentMeta[] }) 
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-8"
           onClick={() => setZoom(null)}
           role="dialog"
-          aria-label="图片预览"
+          aria-label={tr('图片预览')}
         >
           <img src={zoom.url} alt={zoom.name} className="max-h-full max-w-full rounded-lg" />
           <button
             type="button"
-            aria-label="关闭预览"
+            aria-label={tr('关闭预览')}
             onClick={() => setZoom(null)}
             className="absolute right-6 top-5 rounded-lg bg-white/15 px-3 py-1.5 text-[12px] text-white hover:bg-white/25"
           >
-            关闭（Esc）
+            {tr('关闭（Esc）')}
           </button>
         </div>
       )}
@@ -112,8 +113,8 @@ function CheckCard({ it }: { it: Extract<TimelineItem, { kind: 'check' }> }) {
   return (
     <div className="my-2 rounded-xl border border-line bg-surface">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px]">
-        <span className="rounded bg-card px-1.5 text-[11px]">检查</span>
-        <span className={ok ? 'text-ok' : 'text-err'}>{it.timedOut ? '超时' : `退出码 ${it.exitCode ?? '未知'}`}</span>
+        <span className="rounded bg-card px-1.5 text-[11px]">{tr('检查')}</span>
+        <span className={ok ? 'text-ok' : 'text-err'}>{it.timedOut ? tr('超时') : tr('退出码 {p}', { p: it.exitCode ?? tr('未知') })}</span>
                 <span className="flex-1 text-[11px] text-fg-faint">
                   {it.durationMs >= 60_000 ? humanSecs(it.durationMs / 1000) : `${(it.durationMs / 1000).toFixed(1)}s`}
                 </span>
@@ -121,7 +122,7 @@ function CheckCard({ it }: { it: Extract<TimelineItem, { kind: 'check' }> }) {
       </button>
       <div className={`collapse ${open ? 'open' : ''}`}>
         <div className="collapse-inner">
-          <pre className="md-pre max-h-[260px] overflow-auto border-t border-line px-3 py-2 font-mono text-[12px]">{it.output || '（无输出）'}</pre>
+          <pre className="md-pre max-h-[260px] overflow-auto border-t border-line px-3 py-2 font-mono text-[12px]">{it.output || tr('（无输出）')}</pre>
         </div>
       </div>
     </div>
@@ -158,39 +159,39 @@ export function CheckMissingCard({ it }: { it: Extract<TimelineItem, { kind: 'ch
   if (configured) {
     return (
       <div className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[12px] text-ok">
-        这个项目的检查命令已配置：<code className="font-mono">{configured}</code>。之后班头调用 run_check 就会真的跑它。
+        {trx('这个项目的检查命令已配置：{el}。之后班头调用 run_check 就会真的跑它。', { el: <code className="font-mono">{configured}</code> })}
       </div>
     );
   }
   const btn = 'min-h-[26px] rounded-lg border border-line-strong px-2.5 text-[12px] hover:bg-hover disabled:opacity-40';
   return (
-    <div className="my-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-[13px]" role="group" aria-label="配置检查命令">
-      <div className="font-medium text-warn">这个项目还没配检查命令</div>
+    <div className="my-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-[13px]" role="group" aria-label={tr('配置检查命令')}>
+      <div className="font-medium text-warn">{tr('这个项目还没配检查命令')}</div>
       <div className="mt-1 text-[12px] leading-relaxed text-fg-subtle">
-        班头这一轮没法自己跑测试来验收，只能看 diff 和工人实际跑过的命令。配一条检查命令（跑测试或构建），之后每次验收都会真的跑一遍。命令以你的用户权限运行、不经审批，只填你信得过的命令。
+        {tr('班头这一轮没法自己跑测试来验收，只能看 diff 和工人实际跑过的命令。配一条检查命令（跑测试或构建），之后每次验收都会真的跑一遍。命令以你的用户权限运行、不经审批，只填你信得过的命令。')}
       </div>
       {!editing && it.suggested ? (
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <span className="text-[12px] text-fg-subtle">按项目文件猜的：</span>
+          <span className="text-[12px] text-fg-subtle">{tr('按项目文件猜的：')}</span>
           <code className="rounded bg-card px-1.5 py-0.5 font-mono text-[12px]">{it.suggested}</code>
           <button className={btn} disabled={saving} onClick={() => void save(it.suggested!)}>
-            用这条
+            {tr('用这条')}
           </button>
           <button className={btn} onClick={() => setEditing(true)}>
-            自己填
+            {tr('自己填')}
           </button>
         </div>
       ) : (
         <div className="mt-2 flex items-center gap-2">
           <input
-            aria-label="检查命令"
+            aria-label={tr('检查命令')}
             className="min-w-0 flex-1 rounded-lg border border-line bg-app px-2.5 py-1 font-mono text-[12px] placeholder:text-fg-faint focus:border-brand"
             value={cmd}
             onChange={(e) => setCmd(e.target.value)}
-            placeholder="例如 npm test"
+            placeholder={tr('例如 npm test')}
           />
           <button className={btn} disabled={saving || !cmd.trim()} onClick={() => void save(cmd)}>
-            保存
+            {tr('保存')}
           </button>
         </div>
       )}
@@ -198,7 +199,7 @@ export function CheckMissingCard({ it }: { it: Extract<TimelineItem, { kind: 'ch
   );
 }
 
-const TOOL_LABEL: Record<string, string> = { read: '读取', grep: '搜索', find: '查找', ls: '列目录', edit: '修改', write: '写入', bash: '运行命令', browser: '浏览器' };
+const TOOL_LABEL: Record<string, string> = { read: N('读取'), grep: N('搜索'), find: N('查找'), ls: N('列目录'), edit: N('修改'), write: N('写入'), bash: N('运行命令'), browser: N('浏览器') };
 
 function briefArgs(args: unknown, name?: string): string {
   if (!args || typeof args !== 'object') return '';
@@ -227,7 +228,7 @@ function ToolGroup({ tools }: { tools: Array<{ name: string; args: unknown; done
     return (
       <div className="my-1 flex min-h-[24px] items-center gap-1.5 pl-9 text-[12px] text-fg-subtle" title={arg || undefined}>
         <span className={`shrink-0 ${markCls}`}>{mark}</span>
-        <span className="shrink-0">{TOOL_LABEL[t.name] ?? t.name}</span>
+        <span className="shrink-0">{tr(TOOL_LABEL[t.name] ?? t.name)}</span>
         <span className="min-w-0 truncate font-mono text-[11.5px] text-fg-faint">{arg}</span>
       </div>
     );
@@ -235,14 +236,14 @@ function ToolGroup({ tools }: { tools: Array<{ name: string; args: unknown; done
 
   const counts = new Map<string, number>();
   for (const t of tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
-  const summary = [...counts.entries()].map(([n, c]) => `${TOOL_LABEL[n] ?? n} ${c}`).join(' · ');
+  const summary = [...counts.entries()].map(([n, c]) => `${tr(TOOL_LABEL[n] ?? n)} ${c}`).join(' · ');
   const lastArg = briefArgs(tools[tools.length - 1].args, tools[tools.length - 1].name);
   return (
     <div className="my-1 pl-9 text-[12px] text-fg-subtle">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title={open ? '收起每一步' : '展开每一步'}
+        title={open ? tr('收起每一步') : tr('展开每一步')}
         className="flex min-h-[24px] w-full items-center gap-1.5 rounded px-1 text-left hover:bg-hover"
       >
         <span className={`shrink-0 ${markCls}`}>{mark}</span>
@@ -259,7 +260,7 @@ function ToolGroup({ tools }: { tools: Array<{ name: string; args: unknown; done
                 <span className={`shrink-0 ${t.isError ? 'text-err' : t.done ? 'text-ok' : 'text-brand'}`}>
                   {t.isError ? '✗' : t.done ? '✓' : '…'}
                 </span>
-                <span className="shrink-0 text-fg">{TOOL_LABEL[t.name] ?? t.name}</span>
+                <span className="shrink-0 text-fg">{tr(TOOL_LABEL[t.name] ?? t.name)}</span>
                 <span className="min-w-0 truncate font-mono text-[11.5px] text-fg-faint">{arg}</span>
               </div>
             );
@@ -288,39 +289,39 @@ export function ReviewCard({ it }: { it: Extract<TimelineItem, { kind: 'review' 
   const items = it.items ?? [];
   const bad = items.filter((x) => !x.ok);
   const tone = it.verdict === 'pass' ? 'border-ok/40' : it.verdict === 'rework' ? 'border-warn/50' : 'border-line';
-  const badge = it.verdict === 'pass' ? '审查通过' : it.verdict === 'rework' ? '要返工' : '未做审查';
+  const badge = it.verdict === 'pass' ? tr('审查通过') : it.verdict === 'rework' ? tr('要返工') : tr('未做审查');
   const badgeTone = it.verdict === 'pass' ? 'text-ok' : it.verdict === 'rework' ? 'text-warn' : 'text-fg-faint';
   return (
     <div className={`my-2 rounded-xl border ${tone} bg-surface`}>
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px]">
-        <span className="rounded bg-card px-1.5 text-[11px]">交付审查</span>
+        <span className="rounded bg-card px-1.5 text-[11px]">{tr('交付审查')}</span>
         <span className={badgeTone}>{badge}</span>
         {items.length > 0 && (
           <span className="text-[11px] text-fg-faint">
-            {items.length} 项位置/关系 · {bad.length === 0 ? '全部对上' : `${bad.length} 项不对`}
+            {tr('{n} 项位置/关系 ·', { n: items.length })} {bad.length === 0 ? tr('全部对上') : tr('{n} 项不对', { n: bad.length })}
           </span>
         )}
-        <span className="ml-auto text-[11px] text-fg-faint">{open ? '收起' : '展开'}</span>
+        <span className="ml-auto text-[11px] text-fg-faint">{open ? tr('收起') : tr('展开')}</span>
       </button>
-      {!open && it.demand && <div className="px-3 pb-2 text-[12px] text-fg-subtle">要的是：{it.demand}</div>}
+      {!open && it.demand && <div className="px-3 pb-2 text-[12px] text-fg-subtle">{tr('要的是：')}{it.demand}</div>}
       {open && (
         <div className="space-y-2 border-t border-line px-3 py-2 text-[12px]">
           {it.demand && (
             <div>
-              <span className="text-fg-faint">要的是什么：</span>
+              <span className="text-fg-faint">{tr('要的是什么：')}</span>
               {it.demand}
             </div>
           )}
           {items.length > 0 && (
             <div className="space-y-1">
-              <div className="text-fg-faint">逐项核对（位置 / 比例 / 关系）：</div>
+              <div className="text-fg-faint">{tr('逐项核对（位置 / 比例 / 关系）：')}</div>
               {items.map((x, i) => (
                 <div key={`${x.name}-${i}`} className="flex gap-1.5">
                   <span className={x.ok ? 'text-ok' : 'text-err'}>{x.ok ? '✓' : '✗'}</span>
                   <span className="flex-1">
                     <span className="text-fg">{x.name}</span>
                     <span className="text-fg-faint"> — {x.where}</span>
-                    {x.note && <span className="text-err">（差在：{x.note}）</span>}
+                    {x.note && <span className="text-err">{trx('（差在：{note}）', { note: x.note })}</span>}
                   </span>
                 </div>
               ))}
@@ -328,23 +329,23 @@ export function ReviewCard({ it }: { it: Extract<TimelineItem, { kind: 'review' 
           )}
           {it.placement && (
             <div>
-              <span className="text-fg-faint">位置与关系：</span>
+              <span className="text-fg-faint">{tr('位置与关系：')}</span>
               {it.placement}
             </div>
           )}
           {it.rationale && (
             <div>
-              <span className="text-fg-faint">该不该这么做：</span>
+              <span className="text-fg-faint">{tr('该不该这么做：')}</span>
               {it.rationale}
             </div>
           )}
           {it.extras && (
             <div>
-              <span className="text-fg-faint">多做 / 漏做：</span>
+              <span className="text-fg-faint">{tr('多做 / 漏做：')}</span>
               {it.extras}
             </div>
           )}
-          {it.rework && <div className="text-warn">返工要求：{it.rework}</div>}
+          {it.rework && <div className="text-warn">{tr('返工要求：')}{it.rework}</div>}
           {it.message && <div className="text-fg-subtle">{it.message}</div>}
         </div>
       )}
@@ -353,30 +354,39 @@ export function ReviewCard({ it }: { it: Extract<TimelineItem, { kind: 'review' 
 }
 
 function CompactionNote({ it }: { it: Extract<TimelineItem, { kind: 'compaction' }> }) {
-  if (!it.done) return <div className="anim-fade my-2 text-[12px] text-brand">正在压缩上下文…</div>;
-  if (it.ok === false) return <div className="my-2 text-[12px] text-err">压缩上下文失败：{it.error ?? '未知错误'}</div>;
+  if (!it.done) return <div className="anim-fade my-2 text-[12px] text-brand">{tr('正在压缩上下文…')}</div>;
+  if (it.ok === false) return <div className="my-2 text-[12px] text-err">{tr('压缩上下文失败：')}{it.error ?? tr('未知错误')}</div>;
   if (it.reason === 'trim') {
+    const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.max(0, Math.round(n))));
+    const t = it.trim;
     return (
       <div
         className="anim-fade my-2 text-[12px] text-fg-faint"
-        title="上下文超过模型窗口的 30% 时，旧的读文件、搜索结果和旧派工结果里程序附上的 diff 换成一句说明，需要时班头会重新读取。对话、思考、计划和工人汇报都原样保留。"
+        title={tr('上下文超过模型窗口的 30% 时，旧的读文件、搜索结果和旧派工结果里程序附上的 diff 换成一句说明，需要时班头会重新读取。对话、思考、计划和工人汇报都原样保留。')}
       >
-        上下文瘦身：{it.detail ?? '清掉了能重新读取的旧内容'}，对话、计划和工人汇报都保留
+        {t
+          ? tr('上下文瘦身：清掉 {count} 条能重新读取的旧内容（约 {saved} token；清之前约 {before} / {window}），对话、计划和工人汇报都保留', {
+              count: t.count,
+              saved: k(t.savedTokens),
+              before: k(t.before),
+              window: k(t.contextWindow),
+            })
+          : tr('上下文瘦身：清掉了能重新读取的旧内容，对话、计划和工人汇报都保留')}
       </div>
     );
   }
-  const why = it.reason === 'manual' ? '手动' : it.reason === 'threshold' ? '接近上限自动' : '超出上限';
-  return <div className="anim-fade my-2 text-[12px] text-fg-faint">上下文已压缩（{why}）</div>;
+  const why = it.reason === 'manual' ? tr('手动') : it.reason === 'threshold' ? tr('接近上限自动') : tr('超出上限');
+  return <div className="anim-fade my-2 text-[12px] text-fg-faint">{trx('上下文已压缩（{why}）', { why })}</div>;
 }
 
 const COORD_LABEL: Record<Extract<TimelineItem, { kind: 'coord' }>['coordKind'], string> = {
-  wait: '排队改文件',
-  acquired: '轮到了',
-  blocked: '已拦下',
-  stale: '要求重读',
-  overlap: '可能冲突',
-  'busy-read': '对方在改',
-  takeover: '接手',
+  wait: N('排队改文件'),
+  acquired: N('轮到了'),
+  blocked: N('已拦下'),
+  stale: N('要求重读'),
+  overlap: N('可能冲突'),
+  'busy-read': N('对方在改'),
+  takeover: N('接手'),
 };
 
 /** 多任务改到同一个文件时的协调提示：一行小字，不抢主对话的视觉 */
@@ -388,7 +398,7 @@ function CoordNote({ it }: { it: Extract<TimelineItem, { kind: 'coord' }> }) {
         ⇆
       </span>
       <span className="min-w-0 break-words">
-        <span className="mr-1.5 opacity-80">{COORD_LABEL[it.coordKind]}</span>
+        <span className="mr-1.5 opacity-80">{tr(COORD_LABEL[it.coordKind])}</span>
         {it.text}
       </span>
     </div>
@@ -399,19 +409,19 @@ function MemoryCard({ it }: { it: Extract<TimelineItem, { kind: 'memory' }> }) {
   const { state, actions } = useApp();
   return (
     <div className="anim-pop my-2 rounded-xl border border-brand/40 bg-brand/5 px-3 py-2">
-      <div className="mb-1 text-[11px] text-brand">想记住这条</div>
+      <div className="mb-1 text-[11px] text-brand">{tr('想记住这条')}</div>
       <div className="md-pre text-[13px]">{it.text}</div>
       {it.accepted === null ? (
         <div className="mt-2 flex gap-2">
           <button className="rounded-lg bg-fg px-3 py-1 text-[12px] font-medium text-app" onClick={() => void actions.resolveMemory(state.currentId, it.id, true)}>
-            记住
+            {tr('记住')}
           </button>
           <button className="rounded-lg border border-line-strong px-3 py-1 text-[12px] hover:bg-hover" onClick={() => void actions.resolveMemory(state.currentId, it.id, false)}>
-            不用了
+            {tr('不用了')}
           </button>
         </div>
       ) : (
-        <div className={`mt-1 text-[12px] ${it.accepted ? 'text-ok' : 'text-fg-faint'}`}>{it.accepted ? '已写入项目记忆' : '已忽略'}</div>
+        <div className={`mt-1 text-[12px] ${it.accepted ? 'text-ok' : 'text-fg-faint'}`}>{it.accepted ? tr('已写入项目记忆') : tr('已忽略')}</div>
       )}
     </div>
   );
@@ -463,7 +473,7 @@ export function TaskView() {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [events]);
 
-  if (!task) return <div className="flex flex-1 items-center justify-center text-fg-subtle">加载中…</div>;
+  if (!task) return <div className="flex flex-1 items-center justify-center text-fg-subtle">{tr('加载中…')}</div>;
   const active = task.status === 'running' || task.status === 'queued' || task.status === 'waiting';
   const supUnpriced = isUnpriced(state.models, task.models.supervisor);
   const wrkUnpriced = isUnpriced(state.models, task.models.worker);
@@ -482,19 +492,19 @@ export function TaskView() {
         <div className="min-w-0 flex-1" title={task.projectPath}>
           <h1 className="truncate text-[14px] font-semibold leading-5">{task.title}</h1>
           <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-fg-faint">
-            <span className="shrink-0">{STATUS_TEXT[task.status]}</span>
+            <span className="shrink-0">{tr(STATUS_TEXT[task.status])}</span>
             <Icon name={task.isolation === 'worktree' ? 'branch' : 'folder'} size={12} />
-            <span className="truncate">{task.isolation === 'worktree' ? (task.branch ?? '独立 worktree') : task.projectPath.split(/[\\/]/).filter(Boolean).pop() || '原目录'}</span>
+            <span className="truncate">{task.isolation === 'worktree' ? (task.branch ?? tr('独立 worktree')) : task.projectPath.split(/[\\/]/).filter(Boolean).pop() || tr('原目录')}</span>
           </div>
         </div>
         {!panel && !split && (
           <div
             className="hidden shrink-0 flex-col items-end whitespace-nowrap text-[12px] tabular-nums text-fg-subtle min-[650px]:flex"
-            title={anyUnpriced ? '有模型未定价，合计只包含已定价的模型' : '按模型返回的用量和模型目录单价估算'}
+            title={anyUnpriced ? tr('有模型未定价，合计只包含已定价的模型') : tr('按模型返回的用量和模型目录单价估算')}
           >
             <span>{money(task.cost.supervisor + task.cost.worker)}{anyUnpriced ? '+' : ''}</span>
             <span className="text-[11px] text-fg-faint">
-              主 {costLabel(task.cost.supervisor, supUnpriced)} · 工 {costLabel(task.cost.worker, wrkUnpriced)}
+              {trx('主 {p} · 工', { p: costLabel(task.cost.supervisor, supUnpriced) })} {costLabel(task.cost.worker, wrkUnpriced)}
             </span>
           </div>
         )}
@@ -502,7 +512,7 @@ export function TaskView() {
           type="button"
           onClick={() => void actions.openInExplorer(task.workDir)}
           className="grid size-8 shrink-0 place-items-center rounded-lg text-fg-subtle hover:bg-hover hover:text-fg"
-          title="打开目录" aria-label="打开目录"
+          title={tr('打开目录')} aria-label={tr('打开目录')}
         >
           <Icon name="folder" />
         </button>}
@@ -518,28 +528,28 @@ export function TaskView() {
           type="button" onClick={() => setShowChanges(true)}
           className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg"
         >
-          <Icon name="branch" size={15} />改动
+          <Icon name="branch" size={15} />{tr('改动')}
         </button>
         {task.isolation === 'worktree' && !task.mergedAt && (
           <button
             type="button" disabled={active}
             onClick={() => {
-              if (confirm(`把任务分支合并到原项目的当前分支？\n要求原项目目录没有未提交改动；冲突会自动回滚。`)) void actions.merge();
+              if (confirm(tr('把任务分支合并到原项目的当前分支？\n要求原项目目录没有未提交改动；冲突会自动回滚。'))) void actions.merge();
             }}
             className="min-h-8 shrink-0 rounded-lg border border-line px-2.5 text-[12px] hover:bg-hover disabled:opacity-40"
           >
-            合并
+            {tr('合并')}
           </button>
         )}
-        {task.mergedAt && <span className="shrink-0 text-[11px] text-ok">已合并</span>}
+        {task.mergedAt && <span className="shrink-0 text-[11px] text-ok">{tr('已合并')}</span>}
         {task.status === 'queued' && (
           <button type="button" onClick={() => void actions.abort()}
             className="min-h-8 shrink-0 rounded-lg px-2.5 text-[12px] text-err hover:bg-err/10"
           >
-            中止
+            {tr('中止')}
           </button>
         )}
-        {wide && !paneOpen && <button type="button" aria-expanded={panel} title={panel ? '收起任务详情' : '展开任务详情'}
+        {wide && !paneOpen && <button type="button" aria-expanded={panel} title={panel ? tr('收起任务详情') : tr('展开任务详情')}
           className="grid size-8 place-items-center rounded-lg text-fg-subtle hover:bg-hover hover:text-fg"
           onClick={() => setShowPanel((v) => !v)}>
           <Icon name="panel" className="rotate-180" />
@@ -572,7 +582,7 @@ export function TaskView() {
                     case 'sup':
                       return (
                         <div key={it.seq} className="anim-msg group my-3.5 flex gap-3">
-                          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-brand/10 text-brand" title="班头"><Icon name="terminal" size={16} /></span>
+                          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-brand/10 text-brand" title={tr('班头')}><Icon name="terminal" size={16} /></span>
                           <div className="min-w-0 flex-1">
                             <Markdown text={it.text} streaming={!it.done} />
                             {!it.done && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-subtle align-middle" />}
@@ -622,7 +632,7 @@ export function TaskView() {
                     case 'memory':
                       return <MemoryCard key={it.seq} it={it} />;
                     case 'merged':
-                      return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">已合并到 {it.into}（{it.commit.slice(0, 7)}）</div>;
+                      return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">{trx('已合并到 {into}（{p}）', { into: it.into, p: it.commit.slice(0, 7) })}</div>;
                     case 'check':
                       return <CheckCard key={it.seq} it={it} />;
                     case 'check_missing':
@@ -669,7 +679,7 @@ export function TaskView() {
                           </span>
                           <div className="min-w-0 text-[12.5px]">
                             <div className="text-fg">
-                              {it.ok ? '已自动换模型接力完成' : '这个模型调不通，正在换另一个模型顶上'}
+                              {it.ok ? tr('已自动换模型接力完成') : tr('这个模型调不通，正在换另一个模型顶上')}
                               <span className="ml-1.5 font-mono text-[11.5px] text-fg-faint">
                                 {short(it.from)} → {short(it.to)}
                               </span>
@@ -701,7 +711,7 @@ export function TaskView() {
                             <div className="space-y-2.5 border-t border-line bg-black/10 px-3.5 py-2.5 text-[12.5px]">
                               {it.actions.length > 0 && (
                                 <div>
-                                  <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">已经自动做的</div>
+                                  <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">{tr('已经自动做的')}</div>
                                   <ul className="space-y-1 text-fg-subtle">
                                     {it.actions.map((a, i) => (
                                       <li key={i} className="flex gap-1.5">
@@ -714,7 +724,7 @@ export function TaskView() {
                               )}
                               {it.advice.length > 0 && (
                                 <div>
-                                  <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">你可以这样做</div>
+                                  <div className="mb-1 text-[10.5px] font-medium tracking-wider text-fg-faint">{tr('你可以这样做')}</div>
                                   <ul className="space-y-1 text-fg-subtle">
                                     {it.advice.map((a, i) => (
                                       <li key={i} className="flex gap-1.5">
@@ -731,8 +741,8 @@ export function TaskView() {
                       );
                   }
                 })}
-                {task.status === 'queued' && <div className="my-3 text-[12px] text-warn">已达到并发上限，排队等待中…</div>}
-                {task.status === 'running' && !working && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label="班头正在思考" /></div>}
+                {task.status === 'queued' && <div className="my-3 text-[12px] text-warn">{tr('已达到并发上限，排队等待中…')}</div>}
+                {task.status === 'running' && !working && !items.some((i) => i.kind === 'sup' && !i.done) && <div className="my-2 pl-9"><ThinkingIndicator label={tr('班头正在思考')} /></div>}
               </div>
             </div>
             {!atBottom && (
@@ -745,7 +755,7 @@ export function TaskView() {
                 }}
                 className="anim-fade absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-line-strong bg-card px-3 py-1 text-[12px] shadow-lg hover:bg-hover"
               >
-                ↓ 回到最新
+                {tr('↓ 回到最新')}
               </button>
             )}
           </div>
@@ -770,8 +780,8 @@ export function TaskView() {
                     target?.focus({ preventScroll: true });
                   }}>
                   <Icon name="alert" size={15} />
-                  <span className="truncate">{approvals.length} 项待确认 · {runs[approvals[0].approval.runId]?.run.title ?? approvals[0].approval.summary}</span>
-                  <span className="ml-auto shrink-0">查看请求</span><Icon name="arrowRight" size={14} />
+                  <span className="truncate">{tr('{n} 项待确认 ·', { n: approvals.length })} {runs[approvals[0].approval.runId]?.run.title ?? approvals[0].approval.summary}</span>
+                  <span className="ml-auto shrink-0">{tr('查看请求')}</span><Icon name="arrowRight" size={14} />
                 </button>
               )}
               {!panel && plan && plan.length > 0 && <PlanList items={plan} taskActive={active} />}
@@ -917,13 +927,13 @@ function PaneSplitter({
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label="拖动调整对话和浏览器的宽度，双击恢复默认"
+      aria-label={tr('拖动调整对话和浏览器的宽度，双击恢复默认')}
       tabIndex={0}
       onPointerDown={start}
       onDoubleClick={onReset}
       onKeyDown={nudge}
       className="group relative z-10 w-[6px] shrink-0 cursor-col-resize touch-none bg-sidebar"
-      title="拖动调整宽度，双击恢复默认"
+      title={tr('拖动调整宽度，双击恢复默认')}
     >
       <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-line transition-colors group-hover:bg-brand/70 group-focus-visible:bg-brand" />
     </div>
@@ -941,15 +951,15 @@ function BrowserToggle({ taskId, open, attention, onToggle }: { taskId: string; 
       aria-pressed={open}
       aria-controls="browser-pane"
       onClick={onToggle}
-      title={open ? '收起浏览器（Ctrl+2）' : '打开浏览器（Ctrl+2）'}
+      title={open ? tr('收起浏览器（Ctrl+2）') : tr('打开浏览器（Ctrl+2）')}
       className={`relative flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] hover:bg-hover ${open ? 'bg-brand/10 text-brand' : 'text-fg-subtle hover:text-fg'}`}
     >
       <Icon name="browser" size={15} />
-      <span className="hidden min-[900px]:inline">浏览器</span>
+      <span className="hidden min-[900px]:inline">{tr('浏览器')}</span>
       {busy ? (
-        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand" aria-label="浏览器正在加载或被操作" />
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand" aria-label={tr('浏览器正在加载或被操作')} />
       ) : attention && !open ? (
-        <span className="h-1.5 w-1.5 rounded-full bg-warn" aria-label="模型打开了网页" />
+        <span className="h-1.5 w-1.5 rounded-full bg-warn" aria-label={tr('模型打开了网页')} />
       ) : null}
     </button>
   );

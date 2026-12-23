@@ -72,7 +72,12 @@ export interface Settings {
   failover?: boolean;
   /** 模型请求走的网络代理。缺省跟随系统（老设置没有这个字段）。 */
   proxy?: ProxySettings;
+  /** 界面语言：按钮、菜单、提示文字和程序生成的提示都按它显示。缺省英文（老设置没有这个字段）。模型写的内容不翻译。 */
+  language?: UiLanguage;
 }
+/** 界面语言 */
+export const UI_LANGUAGES = ['en', 'zh'] as const;
+export type UiLanguage = (typeof UI_LANGUAGES)[number];
 
 /**
  * system：跟随系统（环境变量 HTTPS_PROXY / HTTP_PROXY，桌面版取系统代理，Windows 读 Internet 设置）

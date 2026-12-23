@@ -7,6 +7,7 @@ import type { AttachmentStore } from '../storage/attachmentStore.js';
 import { MAX_ATTACHMENTS_PER_MESSAGE, imageExt } from '../storage/attachmentStore.js';
 import type { AttachmentMeta } from '../types.js';
 
+import { tr } from '../i18n.js';
 export type ImagePart = { type: 'image'; data: string; mimeType: string };
 
 /**
@@ -14,7 +15,7 @@ export type ImagePart = { type: 'image'; data: string; mimeType: string };
  */
 export async function takeAttachments(store: AttachmentStore, taskId: string, ids: string[]): Promise<AttachmentMeta[]> {
   if (ids.length > MAX_ATTACHMENTS_PER_MESSAGE) {
-    throw new Error(`每条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+    throw new Error(tr('每条消息最多 {MAX_ATTACHMENTS_PER_MESSAGE} 个附件', { MAX_ATTACHMENTS_PER_MESSAGE }));
   }
   const out: AttachmentMeta[] = [];
   for (const id of ids) {
@@ -24,7 +25,7 @@ export async function takeAttachments(store: AttachmentStore, taskId: string, id
       continue;
     }
     const moved = await store.moveToTask(taskId, id);
-    if (!moved) throw new Error('附件不存在或已过期，请重新上传');
+    if (!moved) throw new Error(tr('附件不存在或已过期，请重新上传'));
     out.push(moved);
   }
   return out;

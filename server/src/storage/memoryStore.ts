@@ -6,6 +6,7 @@ import type { MemoryItem } from '../types.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 import { projectKey } from './projectStore.js';
 
+import { tr } from '../i18n.js';
 export const MAX_MEMORY_CHARS = 8000;
 
 const dir = () => path.join(dataDir(), 'memory');
@@ -39,7 +40,7 @@ export class MemoryStore {
 
   private async setLocked(projectPath: string, text: string): Promise<string> {
     const clean = text.replace(/\r\n/g, '\n').trim();
-    if (clean.length > MAX_MEMORY_CHARS) throw new Error(`项目记忆最多 ${MAX_MEMORY_CHARS} 个字符，现在是 ${clean.length} 个`);
+    if (clean.length > MAX_MEMORY_CHARS) throw new Error(tr('项目记忆最多 {MAX_MEMORY_CHARS} 个字符，现在是 {n} 个', { MAX_MEMORY_CHARS, n: clean.length }));
     const f = fileOf(projectPath);
     if (clean === '') await fs.rm(f, { force: true });
     else await writeTextAtomic(f, clean + '\n');
@@ -56,7 +57,7 @@ export class MemoryStore {
   /** 追加一条，格式为 Markdown 列表项 */
   async append(projectPath: string, line: string): Promise<string> {
     const item = line.replace(/\s+/g, ' ').trim();
-    if (!item) throw new Error('记忆内容不能为空');
+    if (!item) throw new Error(tr('记忆内容不能为空'));
     const f = fileOf(projectPath);
     const clean = await withLock(f, async () => {
       const cur = await this.get(projectPath);

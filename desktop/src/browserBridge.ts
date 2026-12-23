@@ -10,6 +10,8 @@ import { isBrowserAction, ownerKey, readTarget } from './pageTools.js';
 import type { Actor } from './pageTools.js';
 import type { ActRequest, SessionBrowserManager } from './sessionBrowser.js';
 
+import { getLang, tr } from './i18n.js';
+import type { Lang } from './i18n.js';
 export interface BridgeHandle {
   baseUrl: string;
   token: string;
@@ -47,7 +49,7 @@ function readBody(req: http.IncomingMessage): Promise<string> {
     req.on('data', (c: Buffer) => {
       size += c.length;
       if (size > MAX_BODY) {
-        reject(Object.assign(new Error('请求体太大'), { status: 413 }));
+        reject(Object.assign(new Error(tr('请求体太大')), { status: 413 }));
         req.destroy();
         return;
       }
@@ -78,7 +80,7 @@ function optStr(v: unknown, max: number): string | undefined {
 
 function readTaskId(body: ShotBody): string {
   const id = String(body.taskId ?? '').trim();
-  if (!id) throw Object.assign(new Error('缺少会话 id（taskId）'), { status: 400 });
+  if (!id) throw Object.assign(new Error(tr('缺少会话 id（taskId）')), { status: 400 });
   return id;
 }
 
@@ -91,7 +93,7 @@ function readActor(body: ShotBody): Actor {
 
 function openOptions(parsed: ShotBody) {
   const url = String(parsed.url ?? '').trim();
-  if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error('网址必须是 http:// 或 https://'), { status: 400 });
+  if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error(tr('网址必须是 http:// 或 https://')), { status: 400 });
   return {
     url,
     width: num(parsed.width, 1280, 320, 2400),
@@ -100,7 +102,7 @@ function openOptions(parsed: ShotBody) {
 }
 
 function closedWhileQueued(): Error {
-  return Object.assign(new Error('浏览器已关闭，本次排队请求已取消'), { status: 409 });
+  return Object.assign(new Error(tr('浏览器已关闭，本次排队请求已取消')), { status: 409 });
 }
 
 /** 把请求体整理成一次浏览器操作；参数不合法时抛 400，错误文字直接给模型看 */
@@ -108,13 +110,13 @@ export function parseActRequest(body: ShotBody, fallbackAction?: 'open'): ActReq
   const taskId = readTaskId(body);
   const action = body.action === undefined && fallbackAction ? fallbackAction : body.action;
   if (!isBrowserAction(action)) {
-    throw Object.assign(new Error('action 只能是 open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload'), { status: 400 });
+    throw Object.assign(new Error(tr('action 只能是 open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload')), { status: 400 });
   }
   const req: ActRequest = { taskId, action, actor: readActor(body) };
   const target = readTarget(body);
   if (action === 'open') {
     const url = String(body.url ?? '').trim();
-    if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error(`网址必须是 http:// 或 https:// 开头，收到的是：${url || '(空)'}`), { status: 400 });
+    if (!/^https?:\/\//i.test(url)) throw Object.assign(new Error(tr('网址必须是 http:// 或 https:// 开头，收到的是：{p}', { p: url || tr('(空)') })), { status: 400 });
     req.url = url;
   }
   if (action === 'wait') {
@@ -127,21 +129,21 @@ export function parseActRequest(body: ShotBody, fallbackAction?: 'open'): ActReq
     req.target = target;
   }
   if (action === 'type') {
-    if (typeof body.text !== 'string') throw Object.assign(new Error('type 要传 text（要输入的文字，传空字符串表示清空）'), { status: 400 });
+    if (typeof body.text !== 'string') throw Object.assign(new Error(tr('type 要传 text（要输入的文字，传空字符串表示清空）')), { status: 400 });
     req.text = body.text.slice(0, 20_000);
   }
   if (action === 'select') {
     const value = optStr(body.value, 200) ?? optStr(body.text, 200);
-    if (!value) throw Object.assign(new Error('select 要传 value（选项的文字或值）'), { status: 400 });
+    if (!value) throw Object.assign(new Error(tr('select 要传 value（选项的文字或值）')), { status: 400 });
     req.value = value;
   }
   if (action === 'press') {
     const key = optStr(body.key, 40);
-    if (!key) throw Object.assign(new Error('press 要传 key，例如 Enter、Tab、Escape、Control+A'), { status: 400 });
+    if (!key) throw Object.assign(new Error(tr('press 要传 key，例如 Enter、Tab、Escape、Control+A')), { status: 400 });
     req.key = key;
   }
   if (action === 'click' && !target && (typeof body.x !== 'number' || typeof body.y !== 'number')) {
-    throw Object.assign(new Error('click 要指定元素：ref（snapshot 里的编号）、label（看得见的文字）、selector，或者坐标 x / y'), { status: 400 });
+    throw Object.assign(new Error(tr('click 要指定元素：ref（snapshot 里的编号）、label（看得见的文字）、selector，或者坐标 x / y')), { status: 400 });
   }
   const direction = optStr(body.direction, 10);
   if (direction) req.direction = direction;
@@ -221,7 +223,10 @@ async function inspectStandalone(body: ShotBody): Promise<AuditOutcome> {
  * 页面质量审计脚本：在页面里量真实几何，只报机器能判定的问题。
  * 故意不做"好不好看"的主观判断——那要人看；这里保证的是"没溢出、点得到、不叠、不空白、图没坏"。
  */
-const AUDIT_SCRIPT = String.raw`(() => {
+/** 审查脚本：问题说明按界面语言写（同一份结果给界面上的质量审查卡片，也回给模型） */
+const auditScript = (lang: Lang): string => String.raw`(() => {
+  const EN_UI = ${lang === 'en' ? 'true' : 'false'};
+  const L = (zh, en) => (EN_UI ? en : zh);
   const issues = [];
   const de = document.documentElement;
   const vw = de.clientWidth;
@@ -231,7 +236,7 @@ const AUDIT_SCRIPT = String.raw`(() => {
       url: location.href,
       title: document.title || '',
       ok: false,
-      issues: [{ kind: 'bad-viewport', detail: '测量窗口宽度只有 ' + vw + 'px，这次结果不可信（内置浏览器没有拿到尺寸），不算通过也不代表页面有问题' }],
+      issues: [{ kind: 'bad-viewport', detail: L('测量窗口宽度只有 ' + vw + 'px，这次结果不可信（内置浏览器没有拿到尺寸），不算通过也不代表页面有问题', 'The measuring window is only ' + vw + 'px wide, so this result is unreliable (the built-in browser got no size). It does not pass, but that does not mean the page has a problem') }],
       counts: { elements: 0, clickable: 0, textLen: 0, viewport: vw },
     };
   }
@@ -249,14 +254,14 @@ const AUDIT_SCRIPT = String.raw`(() => {
   const all = Array.from(document.querySelectorAll('body *')).filter(vis);
   const clickables = all.filter((el) => /^(BUTTON|A|SELECT|INPUT|TEXTAREA|LABEL)$/.test(el.tagName) || el.getAttribute('role') === 'button');
   if (de.scrollWidth > vw + 1) {
-    issues.push({ kind: 'h-overflow', detail: '页面横向溢出 ' + (de.scrollWidth - vw) + 'px（视口 ' + vw + 'px）' });
+    issues.push({ kind: 'h-overflow', detail: L('页面横向溢出 ' + (de.scrollWidth - vw) + 'px（视口 ' + vw + 'px）', 'The page overflows horizontally by ' + (de.scrollWidth - vw) + 'px (viewport ' + vw + 'px)') });
   }
   let tiny = 0;
   for (const el of clickables) {
     const r = el.getBoundingClientRect();
     if (r.height < 24 || r.width < 24) {
       tiny += 1;
-      if (tiny <= 6) issues.push({ kind: 'tiny-target', selector: sel(el), detail: '点击区 ' + Math.round(r.width) + '×' + Math.round(r.height) + 'px，小于 24px' });
+      if (tiny <= 6) issues.push({ kind: 'tiny-target', selector: sel(el), detail: L('点击区 ' + Math.round(r.width) + '×' + Math.round(r.height) + 'px，小于 24px', 'Click target is ' + Math.round(r.width) + '×' + Math.round(r.height) + 'px, smaller than 24px') });
     }
   }
   let out = 0;
@@ -265,7 +270,7 @@ const AUDIT_SCRIPT = String.raw`(() => {
     if (r.width === 0) continue;
     if (r.right > vw + 1) {
       out += 1;
-      if (out <= 6) issues.push({ kind: 'out-of-view', selector: sel(el), detail: '右边缘 ' + Math.round(r.right) + 'px 超出视口 ' + vw + 'px' });
+      if (out <= 6) issues.push({ kind: 'out-of-view', selector: sel(el), detail: L('右边缘 ' + Math.round(r.right) + 'px 超出视口 ' + vw + 'px', 'Right edge at ' + Math.round(r.right) + 'px is past the ' + vw + 'px viewport') });
     }
   }
   const boxes = clickables.map((el) => ({ el, r: el.getBoundingClientRect() })).filter((b) => b.r.width > 0 && b.r.height > 0);
@@ -279,16 +284,16 @@ const AUDIT_SCRIPT = String.raw`(() => {
       const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
       if (ox > 2 && oy > 2) {
         overlap += 1;
-        issues.push({ kind: 'overlap', selector: sel(a.el) + ' × ' + sel(b.el), detail: '点击区重叠 ' + Math.round(ox) + '×' + Math.round(oy) + 'px' });
+        issues.push({ kind: 'overlap', selector: sel(a.el) + ' × ' + sel(b.el), detail: L('点击区重叠 ' + Math.round(ox) + '×' + Math.round(oy) + 'px', 'Click targets overlap by ' + Math.round(ox) + '×' + Math.round(oy) + 'px') });
         break;
       }
     }
   }
   Array.from(document.images).filter((img) => img.complete && img.naturalWidth === 0 && vis(img)).slice(0, 3).forEach((img) => {
-    issues.push({ kind: 'image-broken', selector: sel(img), detail: '图片加载失败：' + String(img.getAttribute('src') || '').slice(0, 80) });
+    issues.push({ kind: 'image-broken', selector: sel(img), detail: L('图片加载失败：' + String(img.getAttribute('src') || '').slice(0, 80), 'Image failed to load: ' + String(img.getAttribute('src') || '').slice(0, 80)) });
   });
   const textLen = (document.body && document.body.innerText ? document.body.innerText : '').trim().length;
-  if (textLen === 0 && clickables.length === 0) issues.push({ kind: 'blank', detail: '页面几乎是空白：没有文字也没有可点击元素' });
+  if (textLen === 0 && clickables.length === 0) issues.push({ kind: 'blank', detail: L('页面几乎是空白：没有文字也没有可点击元素', 'The page is almost blank: no text and nothing clickable') });
   // ---- 「细看不对劲」的几何规则：不靠模型审美，靠渲染事实 ----
   const clipAncestor = (el) => {
     let p = el.parentElement;
@@ -317,7 +322,7 @@ const AUDIT_SCRIPT = String.raw`(() => {
     const cut = Math.max(cutX, cutY);
     if (cut > 4) {
       clipped += 1;
-      if (clipped <= 4) issues.push({ kind: 'clipped', selector: sel(el), detail: '被父级 ' + sel(c.p) + ' 裁掉 ' + Math.round(cut) + 'px（看着像缺一块）' });
+      if (clipped <= 4) issues.push({ kind: 'clipped', selector: sel(el), detail: L('被父级 ' + sel(c.p) + ' 裁掉 ' + Math.round(cut) + 'px（看着像缺一块）', 'Clipped by its parent ' + sel(c.p) + ' by ' + Math.round(cut) + 'px (looks like a piece is missing)') });
     }
   }
   // 2) 空图形/畸形图形：尺寸接近 0，或属性里有 NaN/Infinity
@@ -332,7 +337,7 @@ const AUDIT_SCRIPT = String.raw`(() => {
     const zero = !!bb && bb.width < 0.5 && bb.height < 0.5;
     if (bad || zero) {
       degenerate += 1;
-      if (degenerate <= 4) issues.push({ kind: 'degenerate-shape', selector: sel(el), detail: bad ? '图形属性里有 NaN/Infinity，画出来是畸形的' : '图形尺寸接近 0，等于没画出来' });
+      if (degenerate <= 4) issues.push({ kind: 'degenerate-shape', selector: sel(el), detail: L(bad ? '图形属性里有 NaN/Infinity，画出来是畸形的' : '图形尺寸接近 0，等于没画出来', bad ? 'The shape has NaN/Infinity attributes, so it renders distorted' : 'The shape is nearly zero-size, so nothing is really drawn') });
     }
   }
   // 3) 被盖住：可点元素的中心点最上层不是它自己
@@ -392,7 +397,7 @@ const AUDIT_SCRIPT = String.raw`(() => {
           if (hit) {
             penetrates += 1;
             if (penetrates <= 3) {
-              issues.push({ kind: 'penetrates', selector: sel(g), detail: '这条线穿进了 ' + sel(h.c) + ' 内部（疑似穿模，请对照截图核对）' });
+              issues.push({ kind: 'penetrates', selector: sel(g), detail: L('这条线穿进了 ' + sel(h.c) + ' 内部（疑似穿模，请对照截图核对）', 'This line goes inside ' + sel(h.c) + ' (possible overlap; check it against the screenshot)') });
             }
           }
         }
@@ -433,13 +438,13 @@ const AUDIT_SCRIPT = String.raw`(() => {
         if (gap > 0.75 && gap <= 12) {
           floating += 1;
           if (floating <= 2) {
-            issues.push({ kind: 'floating', selector: sel(c), detail: '部件底部离下面那条横线还有 ' + Math.round(gap) + 'px（疑似悬空，不符合物理）' });
+            issues.push({ kind: 'floating', selector: sel(c), detail: L('部件底部离下面那条横线还有 ' + Math.round(gap) + 'px（疑似悬空，不符合物理）', 'The bottom of this part is ' + Math.round(gap) + 'px above the line below it (possibly floating, physically odd)') });
           }
         } else if (gap < -2 && gap > -radius) {
           // 只算「陷进去一点」；线从圆心穿过属于穿模，交给 penetrates 报，不重复报
           floating += 1;
           if (floating <= 2) {
-            issues.push({ kind: 'sunken', selector: sel(c), detail: '部件底部穿过了下面那条横线 ' + Math.round(-gap) + 'px（疑似陷进地面）' });
+            issues.push({ kind: 'sunken', selector: sel(c), detail: L('部件底部穿过了下面那条横线 ' + Math.round(-gap) + 'px（疑似陷进地面）', 'The bottom of this part goes ' + Math.round(-gap) + 'px past the line below it (possibly sunk into the ground)') });
           }
         }
       }
@@ -467,12 +472,12 @@ const AUDIT_SCRIPT = String.raw`(() => {
         if (radiusGap > 1.5) {
           asymmetric += 1;
           if (asymmetric <= 2) {
-            issues.push({ kind: 'asymmetric', selector: sel(b.el), detail: '并排的两个圆半径不一致（' + Math.round(rMin) + ' vs ' + Math.round(rMax) + '），看着一大一小' });
+            issues.push({ kind: 'asymmetric', selector: sel(b.el), detail: L('并排的两个圆半径不一致（' + Math.round(rMin) + ' vs ' + Math.round(rMax) + '），看着一大一小', 'Two side-by-side circles have different radii (' + Math.round(rMin) + ' vs ' + Math.round(rMax) + '), so one looks bigger') });
           }
         } else if (dy > 2) {
           asymmetric += 1;
           if (asymmetric <= 2) {
-            issues.push({ kind: 'asymmetric', selector: sel(b.el), detail: '并排的两个圆没对齐（差 ' + Math.round(dy) + 'px），看着一高一低' });
+            issues.push({ kind: 'asymmetric', selector: sel(b.el), detail: L('并排的两个圆没对齐（差 ' + Math.round(dy) + 'px），看着一高一低', 'Two side-by-side circles are not aligned (off by ' + Math.round(dy) + 'px), so one looks higher') });
           }
         }
       }
@@ -489,7 +494,7 @@ const AUDIT_SCRIPT = String.raw`(() => {
     try { top = document.elementFromPoint(cx, cy); } catch (err) { top = null; }
     if (!top || top === el || el.contains(top)) continue;
     occluded += 1;
-    if (occluded <= 4) issues.push({ kind: 'occluded', selector: sel(el), detail: '中心点最上层是 ' + sel(top) + '，这个可点元素被盖住了' });
+    if (occluded <= 4) issues.push({ kind: 'occluded', selector: sel(el), detail: L('中心点最上层是 ' + sel(top) + '，这个可点元素被盖住了', 'The topmost element at its center is ' + sel(top) + ', so this clickable element is covered') });
   }
   // 4) 文字被切：容器比文字小，读起来少字
   let textClip = 0;
@@ -506,7 +511,7 @@ const AUDIT_SCRIPT = String.raw`(() => {
     const cut = Math.max(el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth);
     if (cut > 4) {
       textClip += 1;
-      if (textClip <= 4) issues.push({ kind: 'text-clipped', selector: sel(el), detail: '文字被容器切掉 ' + Math.round(cut) + 'px' });
+      if (textClip <= 4) issues.push({ kind: 'text-clipped', selector: sel(el), detail: L('文字被容器切掉 ' + Math.round(cut) + 'px', 'Text is cut off by its container by ' + Math.round(cut) + 'px') });
     }
   }
   return {
@@ -564,23 +569,23 @@ async function inspectInWindow(win: BrowserWindow, width: number, waitMs: number
       await new Promise((r) => setTimeout(r, 250));
       isReady = await drawable();
     }
-    const raw = (await win.webContents.executeJavaScript(AUDIT_SCRIPT)) as Partial<AuditOutcome> | undefined;
+    const raw = (await win.webContents.executeJavaScript(auditScript(getLang()))) as Partial<AuditOutcome> | undefined;
     const issues = Array.isArray(raw?.issues) ? raw!.issues! : [];
     const counts = raw?.counts ?? { elements: 0, clickable: 0, textLen: 0, viewport: width };
     // 审查脚本没返回结果、或页面压根没东西，都不能算通过
     if (!Array.isArray(raw?.issues)) {
-      issues.push({ kind: 'audit-failed', detail: '审查脚本没有返回结果（页面可能崩溃或还没渲染），这次审查不算通过' });
+      issues.push({ kind: 'audit-failed', detail: tr('审查脚本没有返回结果（页面可能崩溃或还没渲染），这次审查不算通过') });
     } else if (!isReady || (counts.elements ?? 0) === 0) {
-      issues.push({ kind: 'not-ready', detail: '等待期间页面没有渲染出可视内容（空白或还在加载），这次审查不算通过' });
+      issues.push({ kind: 'not-ready', detail: tr('等待期间页面没有渲染出可视内容（空白或还在加载），这次审查不算通过') });
     }
     // 打不开的页面（404/500/连不上）也是一张能渲染的页面，不拦下来就会被当成「零问题」通过
     const pageTitle = String(raw?.title ?? '').trim();
     if (loadError) {
-      issues.push({ kind: 'load-failed', detail: `页面没打开成功：${loadError}` });
+      issues.push({ kind: 'load-failed', detail: tr('页面没打开成功：{loadError}', { loadError }) });
     } else if (/^(error response|error|not found|bad gateway|service unavailable)$/i.test(pageTitle) || /^(404|500|502|503)\b/.test(pageTitle)) {
-      issues.push({ kind: 'load-failed', detail: `打开的是一个报错页面（标题「${pageTitle}」），不是真正的界面` });
+      issues.push({ kind: 'load-failed', detail: tr('打开的是一个报错页面（标题「{pageTitle}」），不是真正的界面', { pageTitle }) });
     } else if ((counts.textLen ?? 0) === 0 && (counts.elements ?? 0) <= 5) {
-      issues.push({ kind: 'blank', detail: '页面上没有任何文字，元素也几乎为空——多半是白屏或加载失败' });
+      issues.push({ kind: 'blank', detail: tr('页面上没有任何文字，元素也几乎为空——多半是白屏或加载失败') });
     }
     return {
       url: win.webContents.getURL(),
@@ -606,8 +611,8 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
     };
 
     const ROUTES = ['/shot', '/act', '/audit', '/state', '/close', '/actions'];
-    if (req.method !== 'POST' || !ROUTES.includes(String(req.url))) return send(404, { error: '没有这个接口' });
-    if (req.headers['x-bridge-token'] !== token) return send(403, { error: '令牌不对' });
+    if (req.method !== 'POST' || !ROUTES.includes(String(req.url))) return send(404, { error: tr('没有这个接口') });
+    if (req.headers['x-bridge-token'] !== token) return send(403, { error: tr('令牌不对') });
 
     void (async () => {
       try {
@@ -616,7 +621,7 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
         try {
           parsed = JSON.parse(raw) as ShotBody;
         } catch {
-          return send(400, { error: '请求体不是合法 JSON' });
+          return send(400, { error: tr('请求体不是合法 JSON') });
         }
         const browsers = opts.browsers;
         if (req.url === '/actions') {
@@ -625,7 +630,7 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
         }
         if (req.url === '/state' || req.url === '/close') {
           const taskId = readTaskId(parsed);
-          if (!browsers) return send(503, { error: '会话浏览器没有启动' });
+          if (!browsers) return send(503, { error: tr('会话浏览器没有启动') });
           if (req.url === '/close') {
             browsers.close(taskId);
             return send(200, { ok: true });
@@ -643,7 +648,7 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
           const result = await queue.run(`${taskId}|${ownerKey(actor)}`, () => {
             if (res.destroyed) return Promise.resolve(null);
             if (wasOpen && !browsers.has(taskId)) throw closedWhileQueued();
-            return browsers.inspect(taskId, { url, width, height, waitMs, script: AUDIT_SCRIPT, actor });
+            return browsers.inspect(taskId, { url, width, height, waitMs, script: auditScript(getLang()), actor });
           });
           return send(200, result);
         }
@@ -651,7 +656,7 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
         // /shot 是旧接口，等于 action=open
         const act = parseActRequest(parsed, req.url === '/shot' ? 'open' : undefined);
         if (!browsers) {
-          if (act.action !== 'open') return send(503, { error: '会话浏览器没有启动，只能打开网页截图' });
+          if (act.action !== 'open') return send(503, { error: tr('会话浏览器没有启动，只能打开网页截图') });
           const out = await shootStandalone(parsed);
           const png = out.png.toString('base64');
           return send(200, { ok: true, action: 'open', url: out.url, title: out.title, page: out.text, text: out.text, image: png, imageMime: 'image/png', png });

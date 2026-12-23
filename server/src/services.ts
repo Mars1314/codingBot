@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { EventHub } from './engine/eventHub.js';
+import { applySettingsLang } from './i18n.js';
 import { projectGitInfo } from './engine/gitOps.js';
 import { ModelService } from './engine/modelService.js';
 import { applyProxy, resolveProxy, restoreProxyPassword } from './engine/network.js';
@@ -35,6 +36,8 @@ export class Services {
     const s = new Services();
     s.models = await ModelService.create();
     s.settings = await s.settingsStore.load({ reservedProviderIds: s.models.builtinProviderIds() });
+    // 程序生成、显示在界面上的文字按界面语言出（见 i18n.ts）
+    applySettingsLang(s.settings.language);
     await s.models.apply(s.settings, await s.secrets.all());
     s.scheduler = new Scheduler(() => s.settings.maxConcurrentTasks);
     s.workerPool = new WorkerPool(() => s.settings);
@@ -64,6 +67,7 @@ export class Services {
       current: this.settings,
     });
     this.settings = saved;
+    applySettingsLang(saved.language);
     await this.models.apply(saved, await this.secrets.all());
     this.scheduler.refresh();
     this.workerPool.refresh();

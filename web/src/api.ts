@@ -1,5 +1,6 @@
 import type { ContextUsageInfo, CustomProvider, ModelInfo, ProjectInfo, ProviderInfo, Settings, StoredEvent, TaskRecord, ApprovalInfo } from './types';
 
+import { tr } from './i18n';
 export type { CustomProvider, ModelInfo, ProviderInfo, Settings, StoredEvent, TaskRecord };
 
 /** 接口错误：除了给人看的 message，还带 HTTP 状态和服务端返回的其它字段（例如 code、files） */
@@ -39,7 +40,7 @@ export async function api<T = void>(method: string, url: string, body?: unknown,
   }
   if (!res.ok) {
     const body = (data ?? {}) as { error?: string } & Record<string, unknown>;
-    throw new ApiError(body.error ?? `请求失败（HTTP ${res.status}）`, res.status, body);
+    throw new ApiError(body.error ?? tr('请求失败（HTTP {status}）', { status: res.status }), res.status, body);
   }
   return data as T;
 }

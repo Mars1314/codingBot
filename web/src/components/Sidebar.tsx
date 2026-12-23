@@ -6,7 +6,8 @@ import type { TaskRecord, TaskStatus } from '../types';
 import { Icon } from './Icon';
 import { Popover } from './Popover';
 
-export const STATUS_TEXT: Record<TaskStatus, string> = { queued: '排队中', running: '运行中', waiting: '等待确认', idle: '已完成', done: '已完成', error: '出错', aborted: '已中止' };
+import { N, tr } from '../i18n';
+export const STATUS_TEXT: Record<TaskStatus, string> = { queued: N('排队中'), running: N('运行中'), waiting: N('等待确认'), idle: N('已完成'), done: N('已完成'), error: N('出错'), aborted: N('已中止') };
 const DOT: Record<TaskStatus, string> = { queued: 'bg-warn', running: 'bg-brand animate-pulse', waiting: 'bg-warn animate-pulse', idle: 'bg-ok', done: 'bg-ok', error: 'bg-err', aborted: 'bg-fg-faint' };
 
 /** 小额保留 4 位小数，避免 $0.0131 被显示成 $0.01 */
@@ -14,14 +15,14 @@ export const money = (n: number) => (n === 0 ? '$0' : n < 0.1 ? `$${n.toFixed(4)
 
 function ago(ts: number): string {
   const s = Math.max(0, (Date.now() - ts) / 1000);
-  if (s < 60) return '刚刚';
-  if (s < 3600) return `${Math.floor(s / 60)}分钟`;
-  if (s < 86400) return `${Math.floor(s / 3600)}小时`;
-  return `${Math.floor(s / 86400)}天`;
+  if (s < 60) return tr('刚刚');
+  if (s < 3600) return tr('{Math}分钟', { Math: Math.floor(s / 60) });
+  if (s < 86400) return tr('{Math}小时', { Math: Math.floor(s / 3600) });
+  return tr('{Math}天', { Math: Math.floor(s / 86400) });
 }
 
 export function StatusDot({ status }: { status: TaskStatus }) {
-  return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${DOT[status]}`} title={STATUS_TEXT[status]} />;
+  return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${DOT[status]}`} title={tr(STATUS_TEXT[status])} />;
 }
 
 function projectName(path: string): string {
@@ -64,7 +65,7 @@ function Row({ t, onOpen }: { t: TaskRecord; onOpen: (id: string) => void }) {
       {renaming ? (
         <input
           autoFocus
-          aria-label="任务名称"
+          aria-label={tr('任务名称')}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
@@ -90,17 +91,17 @@ function Row({ t, onOpen }: { t: TaskRecord; onOpen: (id: string) => void }) {
           <span className={`min-w-0 flex-1 truncate text-[13px] ${active ? 'text-brand' : t.unread ? 'font-medium text-fg' : 'text-fg-subtle'}`} title={t.title}>
             {t.title}
           </span>
-          {t.unread && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" title="有未读更新" />}
+          {t.unread && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" title={tr('有未读更新')} />}
           {needsAttention ? (
             <span className={`shrink-0 text-[11px] ${t.status === 'error' ? 'text-err' : 'text-warn'}`}>
-              {reconnecting ? '重连中' : STATUS_TEXT[t.status]}
+              {reconnecting ? tr('重连中') : tr(STATUS_TEXT[t.status])}
             </span>
           ) : live > 0 ? (
-            <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-brand" title={`${live} 名工人执行中`}>
+            <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-brand" title={tr('{live} 名工人执行中', { live })}>
               <Icon name="crew" size={13} />{live}
             </span>
           ) : (
-            <span className="shrink-0 text-[11px] text-fg-faint">{t.status === 'running' ? '运行中' : ago(t.updatedAt)}</span>
+            <span className="shrink-0 text-[11px] text-fg-faint">{t.status === 'running' ? tr('运行中') : ago(t.updatedAt)}</span>
           )}
         </button>
       )}
@@ -108,8 +109,8 @@ function Row({ t, onOpen }: { t: TaskRecord; onOpen: (id: string) => void }) {
         ref={trigger}
         type="button"
         onClick={() => setMenu((v) => !v)}
-        title="任务操作"
-        aria-label={`${t.title}的操作`}
+        title={tr('任务操作')}
+        aria-label={tr('{title}的操作', { title: t.title })}
         aria-expanded={menu}
         className={`mx-0.5 grid size-7 shrink-0 place-items-center rounded-md text-fg-faint hover:bg-hover hover:text-fg ${menu ? '' : 'pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}
       >
@@ -135,25 +136,25 @@ function Row({ t, onOpen }: { t: TaskRecord; onOpen: (id: string) => void }) {
               setRenaming(true);
             }}
           >
-            <Icon name="edit" size={14} />重命名
+            <Icon name="edit" size={14} />{tr('重命名')}
           </button>
           <button className={item} onClick={() => void actions.updateTask(t.id, { pinned: !t.pinned })}>
-            <Icon name="pin" size={14} />{t.pinned ? '取消置顶' : '置顶'}
+            <Icon name="pin" size={14} />{t.pinned ? tr('取消置顶') : tr('置顶')}
           </button>
           <button className={item} onClick={() => void actions.updateTask(t.id, { archived: !t.archived })}>
-            <Icon name="archive" size={14} />{t.archived ? '取消归档' : '归档'}
+            <Icon name="archive" size={14} />{t.archived ? tr('取消归档') : tr('归档')}
           </button>
           <button className={item} onClick={() => void actions.openInExplorer(t.projectPath)}>
-            <Icon name="folder" size={14} />在资源管理器中打开
+            <Icon name="folder" size={14} />{tr('在资源管理器中打开')}
           </button>
           <button
             className={`${item} border-t border-line text-err`}
             onClick={() => {
-              const wt = t.isolation === 'worktree' && confirm('同时删除这个任务的 worktree 目录吗？（分支会保留）');
-              if (confirm('确定删除这个任务的记录吗？')) void actions.removeTask(t.id, wt);
+              const wt = t.isolation === 'worktree' && confirm(tr('同时删除这个任务的 worktree 目录吗？（分支会保留）'));
+              if (confirm(tr('确定删除这个任务的记录吗？'))) void actions.removeTask(t.id, wt);
             }}
           >
-            <Icon name="trash" size={14} />删除
+            <Icon name="trash" size={14} />{tr('删除')}
           </button>
         </div>
       </Popover>}
@@ -178,7 +179,7 @@ function Group({ path, tasks, onOpen }: { path: string; tasks: TaskRecord[]; onO
       >
         <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={13} className="text-fg-faint" />
         <Icon name="folder" size={15} />
-        <span className="min-w-0 flex-1 truncate text-left font-medium">{projectName(path) || '无项目'}</span>
+        <span className="min-w-0 flex-1 truncate text-left font-medium">{projectName(path) || tr('无项目')}</span>
         <span className="text-[11px] tabular-nums text-fg-faint">{tasks.length}</span>
       </button>
       {!collapsed && (
@@ -189,7 +190,7 @@ function Group({ path, tasks, onOpen }: { path: string; tasks: TaskRecord[]; onO
               className="inline-flex min-h-7 items-center px-8 py-1 text-[11px] text-fg-faint hover:text-fg"
               onClick={() => setMore((v) => !v)}
             >
-              {more ? '收起' : `显示更多（${tasks.length - shown.length}）`}
+              {more ? tr('收起') : tr('显示更多（{p}）', { p: tasks.length - shown.length })}
             </button>
           )}
         </>
@@ -200,9 +201,9 @@ function Group({ path, tasks, onOpen }: { path: string; tasks: TaskRecord[]; onO
 
 const isActive = (t: TaskRecord) => t.status === 'running' || t.status === 'queued' || t.status === 'waiting';
 const FILTERS = [
-  { key: 'all', title: '全部', test: () => true },
-  { key: 'active', title: '进行中', test: isActive },
-  { key: 'waiting', title: '待确认', test: (t: TaskRecord) => t.status === 'waiting' },
+  { key: 'all', title: N('全部'), test: () => true },
+  { key: 'active', title: N('进行中'), test: isActive },
+  { key: 'waiting', title: N('待确认'), test: (t: TaskRecord) => t.status === 'waiting' },
 ] as const;
 
 export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
@@ -245,11 +246,11 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
     return { pinned, groups: groups.sort((a, b) => b.recent - a.recent) };
   }, [filter, matches]);
   const hasTasks = showArchived || state.tasks.length > archivedCount;
-  const empty = !hasTasks ? '还没有任务' : q ? '没有匹配的任务'
-    : filter === 'waiting' ? '没有待确认的任务' : filter === 'active' ? '没有进行中的任务' : '没有已归档任务';
+  const empty = !hasTasks ? tr('还没有任务') : q ? tr('没有匹配的任务')
+    : filter === 'waiting' ? tr('没有待确认的任务') : filter === 'active' ? tr('没有进行中的任务') : tr('没有已归档任务');
 
   return (
-    <aside aria-label="项目任务" className="flex h-full w-(--sidebar-width) max-w-[90vw] flex-col border-r border-line bg-sidebar">
+    <aside aria-label={tr('项目任务')} className="flex h-full w-(--sidebar-width) max-w-[90vw] flex-col border-r border-line bg-sidebar">
       <div className="px-3.5 pt-4">
         <button
           type="button"
@@ -257,7 +258,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           className="flex min-h-[38px] w-full items-center gap-2 rounded-lg border border-brand/20 bg-brand/10 px-3 text-[13px] font-medium text-brand transition-colors hover:bg-brand/15"
         >
           <Icon name="plus" size={17} />
-          新建任务
+          {tr('新建任务')}
           {desktop() && (
             <kbd className="ml-auto text-[11px] font-normal text-brand/80" aria-hidden>
               {desktop()?.platform === 'darwin' ? '⌘ N' : 'Ctrl N'}
@@ -270,13 +271,13 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索任务"
-            aria-label="搜索任务或项目"
+            placeholder={tr('搜索任务')}
+            aria-label={tr('搜索任务或项目')}
             className="min-w-0 flex-1 bg-transparent text-[12px] text-fg placeholder:text-fg-faint"
           />
         </label>
         {hasTasks && (
-          <div role="group" aria-label="筛选任务" className="mt-4 flex flex-wrap items-center justify-between gap-1">
+          <div role="group" aria-label={tr('筛选任务')} className="mt-4 flex flex-wrap items-center justify-between gap-1">
             {FILTERS.map((f) => {
               const count = matches.filter(f.test).length;
               return (
@@ -287,7 +288,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
                   aria-pressed={filter === f.key}
                   className={`inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[12px] hover:bg-hover ${filter === f.key ? 'bg-surface text-fg' : 'text-fg-faint'}`}
                 >
-                  {f.title}
+                  {tr(f.title)}
                   <span className={`text-[11px] tabular-nums ${f.key === 'waiting' && count ? 'text-warn' : ''}`}>{count}</span>
                 </button>
               );
@@ -300,12 +301,12 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-[12px] text-fg-faint">
             <Icon name="folder" size={25} className="mb-1 opacity-70" />
             <span className="text-fg-subtle">{empty}</span>
-            {!hasTasks && <span>新任务会按项目分组显示</span>}
+            {!hasTasks && <span>{tr('新任务会按项目分组显示')}</span>}
           </div>
         )}
         {pinned.length > 0 && (
           <div className="mb-3">
-            <div className="flex items-center gap-2 px-2 py-1 text-[12px] text-fg-faint"><Icon name="pin" size={14} />置顶</div>
+            <div className="flex items-center gap-2 px-2 py-1 text-[12px] text-fg-faint"><Icon name="pin" size={14} />{tr('置顶')}</div>
             {pinned.map((t) => <Row key={t.id} t={t} onOpen={open} />)}
           </div>
         )}
@@ -323,16 +324,16 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           className="mx-3 mb-2 flex min-h-8 items-center gap-2 rounded-md px-2 text-[12px] text-fg-subtle hover:bg-hover"
         >
           <Icon name="archive" size={15} />
-          {showArchived ? '返回活跃任务' : `查看已归档（${archivedCount}）`}
+          {showArchived ? tr('返回活跃任务') : tr('查看已归档（{archivedCount}）', { archivedCount })}
         </button>
       )}
       <div className="flex items-center justify-between border-t border-line px-3 py-3 text-[12px] text-fg-subtle">
-        <button onClick={() => actions.openSettings(true)} className="flex min-h-8 items-center gap-2 rounded-md px-2 text-[13px] hover:bg-hover" title="设置">
-          <Icon name="settings" />设置
+        <button onClick={() => actions.openSettings(true)} className="flex min-h-8 items-center gap-2 rounded-md px-2 text-[13px] hover:bg-hover" title={tr('设置')}>
+          <Icon name="settings" />{tr('设置')}
         </button>
-        <span className="mr-2 flex items-center gap-2" title={state.online ? '实时连接正常' : '实时连接断开，正在重连'}>
+        <span className="mr-2 flex items-center gap-2" title={state.online ? tr('实时连接正常') : tr('实时连接断开，正在重连')}>
           <span className={`h-[7px] w-[7px] rounded-full ${state.online ? 'bg-brand' : 'bg-err'}`} />
-          {state.online ? '已连接' : '重连中'}
+          {state.online ? tr('已连接') : tr('重连中')}
         </span>
       </div>
     </aside>
