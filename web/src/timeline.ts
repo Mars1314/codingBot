@@ -37,7 +37,7 @@ export type TimelineItem =
   | { kind: 'failover'; seq: number; from: string; to: string; reason: string; ok: boolean }
   | { kind: 'diagnosis'; seq: number; title: string; detail: string; actions: string[]; advice: string[] }
   | { kind: 'approval'; seq: number; approval: ApprovalInfo; decision: ApprovalDecision | null; feedback?: string }
-  | { kind: 'compaction'; seq: number; reason: string; done: boolean; ok?: boolean; error?: string }
+  | { kind: 'compaction'; seq: number; reason: string; done: boolean; ok?: boolean; error?: string; detail?: string }
   | { kind: 'memory'; seq: number; id: string; text: string; accepted: boolean | null }
   | { kind: 'merged'; seq: number; commit: string; into: string }
   /** 多任务改同一文件时的协调记录（排队 / 轮到 / 拦下 / 重读 / 重叠 / 对方在改 / 接手） */
@@ -308,6 +308,18 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
           items.push({ kind: 'compaction', seq, reason: e.reason, done: true, ok: e.ok, ...(e.error ? { error: e.error } : {}) });
         }
         break;
+      case 'context_trim': {
+        const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.max(0, Math.round(n))));
+        items.push({
+          kind: 'compaction',
+          seq,
+          reason: 'trim',
+          done: true,
+          ok: true,
+          detail: `清掉 ${e.count} 条能重新读取的旧内容（约 ${k(e.savedTokens)} token；清之前约 ${k(e.before)} / ${k(e.contextWindow)}）`,
+        });
+        break;
+      }
       case 'memory_proposal': {
         const it: Extract<TimelineItem, { kind: 'memory' }> = { kind: 'memory', seq, id: e.id, text: e.text, accepted: null };
         memories.set(e.id, it);

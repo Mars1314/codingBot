@@ -26,7 +26,7 @@ import type {
   UiEvent,
   WorkerRun,
 } from '../types.js';
-import { makeDispatchBatch, makeDispatchWorker, makeWaitWorkers, WorkerInbox } from './dispatchWorker.js';
+import { makeDispatchBatch, makeDispatchWorker, makeWaitWorkers, ServiceBreaker, WorkerInbox } from './dispatchWorker.js';
 import { MAX_BATCH_ORDERS } from './workGraph.js';
 import { WorkerPool } from './workerPool.js';
 import type { WorkOrderInput } from './dispatchWorker.js';
@@ -36,6 +36,8 @@ import { createBrowserTool } from './browserTool.js';
 import { closePlan } from './planClose.js';
 import { workerBudgetHint } from './promptsWorker.js';
 import { adaptiveThinking, isAdaptiveThinkingError, modelKeyOf, normalizeThinkingPayload } from './thinkingCompat.js';
+import { isToolImageUnsupportedError, sawToolImageRejection, stripToolResultImages, toolImages } from './toolImageCompat.js';
+import { ContextTrimmer } from './contextTrim.js';
 import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
 import { mergeTask, taskChanges, worktreeRoot } from './gitOps.js';
@@ -271,6 +273,8 @@ export class TaskRunner {
   private supervisorOverride: ModelRef | null = null;
   /** 本轮动过的文件路径和用过的界面类工具：决定收工时要不要强制交付审查 */
   private readonly roundPaths = new Set<string>();
+  /** 工人模型服务熔断：连续几张工单都因为模型服务出错没跑成，这一轮就不再派新工单 */
+  private readonly workerBreaker = new ServiceBreaker(3);
   private roundUsedVisualTool = false;
   private roundCheckMissingShown = false;
 
@@ -791,6 +795,8 @@ export class TaskRunner {
     this.roundPaths.clear();
     this.roundUsedVisualTool = false;
     this.roundCheckMissingShown = false;
+    // 新的一轮（用户发了消息或点了继续）：工人模型可能已经恢复或换掉了，熔断从头算
+    this.workerBreaker.reset();
     try {
       // displayText：续跑时「真正发给模型的是简报」，但时间线上只显示一行短提示
       await this.emit({ t: 'user', text: opts.displayText ?? text, ...(attachments.length > 0 ? { attachments } : {}) });
@@ -1137,6 +1143,7 @@ export class TaskRunner {
         return true;
       },
       workDir: () => t.workDir,
+      breaker: this.workerBreaker,
       probe: async () => {
         try {
           const m = this.deps.models.getUsableModel(this.task.models.worker, '工人') as { baseUrl?: string };
@@ -1221,6 +1228,7 @@ export class TaskRunner {
       onEvent: (e: UiEvent) => void this.emit(e),
       scope: () => ({ scope: 'supervisor' as const }),
       actorLabel: () => '班头',
+      imagesOk: () => this.toolImagesOk('supervisor'),
     });
     const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
     const noteProject = createNoteProjectTool({ projectPath: () => this.task.projectPath });
@@ -1262,8 +1270,8 @@ export class TaskRunner {
         this.piSettings,
         await this.systemPrompt(basePrompt, SUPERVISOR_MEMORY_HINT),
         solo
-          ? [this.secretGuard(), this.permissionGate('supervisor'), this.fileCoordGate(), this.thinkingCompat('supervisor')]
-          : [this.secretGuard(), this.deliveryGate(), this.fileCoordGate(), this.thinkingCompat('supervisor')],
+          ? [this.secretGuard(), this.permissionGate('supervisor'), this.fileCoordGate(), this.thinkingCompat('supervisor'), this.toolImageCompat('supervisor'), this.contextTrim()]
+          : [this.secretGuard(), this.deliveryGate(), this.fileCoordGate(), this.thinkingCompat('supervisor'), this.toolImageCompat('supervisor'), this.contextTrim()],
       ),
       settingsManager: this.piSettings,
       sessionManager,
@@ -1593,6 +1601,76 @@ export class TaskRunner {
     };
   }
 
+  /**
+   * 工具结果里的图片兼容：网关拒收过的模型，发请求前把工具结果里的图片换成文字（具体原因见 toolImageCompat.ts）。
+   * 两处学习：模型回复以这种错误结束时（message_end），以及重试前在会话记录里看到这种失败（context）。
+   */
+  private toolImageCompat(scope: 'supervisor' | 'worker'): InlineExtensions[number] {
+    const keyNow = () => modelKeyOf(scope === 'worker' ? this.task.models.worker : this.supervisorRef());
+    return {
+      name: 'codingbot-tool-image-compat',
+      hidden: true,
+      factory: (pi) => {
+        pi.on('message_end', (event) => {
+          const m = event.message as { role?: string; stopReason?: string; errorMessage?: string };
+          if (m.role === 'assistant' && m.stopReason === 'error' && isToolImageUnsupportedError(m.errorMessage)) toolImages().add(keyNow());
+          return undefined;
+        });
+        pi.on('context', (event) => {
+          const key = keyNow();
+          if (!toolImages().has(key) && sawToolImageRejection(event.messages)) toolImages().add(key);
+          if (!toolImages().has(key)) return undefined;
+          const messages = stripToolResultImages(event.messages);
+          return messages === event.messages ? undefined : { messages };
+        });
+      },
+    };
+  }
+
+  /**
+   * 班头上下文瘦身（规则见 contextTrim.ts）：发请求前，上下文超过当前班头模型窗口的 30% 时，
+   * 把旧的 read/grep/find/ls 结果和旧派工结果里程序附上的 diff、命令明细换成一句说明。
+   * 只改这次发出去的副本，会话文件不动；一个会话一个清理器，清过的之后每次都照样清，前缀稳定。
+   */
+  private contextTrim(): InlineExtensions[number] {
+    const trimmer = new ContextTrimmer();
+    // 仅用于测试：把「最近几轮原样保留」调小，小任务里也能触发瘦身（评测脚本的 --trim-keep）
+    const testKeep = Number(process.env.CODINGBOT_TEST_TRIM_KEEP_TURNS);
+    const keepTurns = Number.isInteger(testKeep) && testKeep > 0 ? testKeep : undefined;
+    const windowNow = (): number => {
+      try {
+        const m = this.deps.models.getUsableModel(this.supervisorRef(), '班头') as { contextWindow?: number };
+        return typeof m.contextWindow === 'number' && m.contextWindow > 0 ? m.contextWindow : 0;
+      } catch {
+        return 0;
+      }
+    };
+    return {
+      name: 'codingbot-context-trim',
+      hidden: true,
+      factory: (pi) => {
+        pi.on('context', (event) => {
+          const contextWindow = windowNow();
+          const r = trimmer.apply(event.messages, { contextWindow, ...(keepTurns ? { keepTurns } : {}) });
+          if (r.added > 0) {
+            void this.emit({ t: 'context_trim', count: r.added, savedTokens: Math.round(r.savedTokens), before: Math.round(r.before), contextWindow });
+          }
+          return r.messages === event.messages ? undefined : { messages: r.messages };
+        });
+      },
+    };
+  }
+
+  /** 当前这个模型能不能在工具结果里收图片：设置里勾了「支持看图」，并且网关没拒收过 */
+  private toolImagesOk(scope: 'supervisor' | 'worker'): boolean {
+    const ref = scope === 'worker' ? this.task.models.worker : this.supervisorRef();
+    try {
+      return this.deps.models.modelAcceptsImages(ref) && !toolImages().has(modelKeyOf(ref));
+    } catch {
+      return false;
+    }
+  }
+
   /** 模型配置里写了 compat.forceAdaptiveThinking 就算声明过（pi 原生也认这个字段） */
   private modelForcesAdaptiveThinking(ref: ModelRef): boolean {
     try {
@@ -1663,6 +1741,7 @@ export class TaskRunner {
           onEvent: (e: UiEvent) => void this.emit(e),
           scope: () => ({ scope: 'worker' as const, runId }),
           actorLabel,
+          imagesOk: () => this.toolImagesOk('worker'),
         }),
         // 打工自己也要能测：改完先自检，别把毛坯交上去
         createPageAuditTool({
@@ -1677,6 +1756,7 @@ export class TaskRunner {
         this.permissionGate(runId),
         this.fileCoordGate(runId),
         this.thinkingCompat('worker'),
+        this.toolImageCompat('worker'),
       ]),
       settingsManager: this.piSettings,
       sessionManager: SessionManager.create(t.workDir, paths.workerSessionsDir(t.id)),

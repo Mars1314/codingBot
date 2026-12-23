@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { AuditCard } from '../src/components/AuditCard';
 import { ThinkingBlock } from '../src/components/Thinking';
@@ -87,7 +87,7 @@ describe('质量审查卡片', () => {
         consoleErrors={1}
       />,
     );
-    expect(screen.getByText('质量审查 2 个问题')).toBeTruthy();
+    expect(screen.getByText('质量审查 2 个必修问题')).toBeTruthy();
     expect(screen.getByText(/横向溢出 12px/)).toBeTruthy();
     expect(screen.getByText(/点击区重叠/)).toBeTruthy();
     expect(screen.getByText('1 条控制台错误')).toBeTruthy();
@@ -99,6 +99,22 @@ describe('质量审查卡片', () => {
     expect(screen.queryByText(/没有横向溢出/)).toBeNull();
     fireEvent.click(screen.getByText('质量审查通过'));
     expect(screen.getByText(/没有横向溢出/)).toBeTruthy();
+  });
+
+  it('只有建议核对时算通过，建议单独列出，不和必修问题混在一起', () => {
+    const { container } = render(
+      <AuditCard
+        url="http://127.0.0.1:5173/"
+        ok={true}
+        issues={[{ kind: 'penetrates', detail: '两个物体疑似穿模', level: 'warn' }]}
+        counts={{ elements: 9, clickable: 2, textLen: 40, viewport: 1280 }}
+      />,
+    );
+    const card = within(container);
+    fireEvent.click(card.getByText('质量审查通过 · 1 条建议核对'));
+    expect(card.getByText(/没有横向溢出/)).toBeTruthy();
+    expect(card.getByText(/建议核对（推测规则/)).toBeTruthy();
+    expect(card.getByText('疑似穿模')).toBeTruthy();
   });
 });
 

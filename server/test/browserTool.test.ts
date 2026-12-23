@@ -64,7 +64,7 @@ function run(tool: unknown, params: Record<string, unknown>): Promise<ExecResult
   return exec.call(tool, 'c1', params, undefined, undefined, undefined);
 }
 
-function ctx(bridge: () => { baseUrl: string; token: string } | null) {
+function ctx(bridge: () => { baseUrl: string; token: string } | null, imagesOk = true) {
   const events: UiEvent[] = [];
   const saved: Array<{ name: string; bytes: number }> = [];
   return {
@@ -79,6 +79,7 @@ function ctx(bridge: () => { baseUrl: string; token: string } | null) {
       onEvent: (e) => events.push(e),
       scope: () => ({ scope: 'worker' as const, runId: 'r1' }),
       actorLabel: () => '工人·改登录页',
+      imagesOk: () => imagesOk,
       bridge,
       timeoutMs: 5000,
     }),
@@ -111,6 +112,17 @@ describe('内置浏览器工具 browser', () => {
 
     // 请求里带上了动作和操作者：桌面版据此给这个工人单独一个标签页
     expect(bridge.seen[0].body).toMatchObject({ taskId: 't_browser001', action: 'open', url: 'http://127.0.0.1:9/', scope: 'worker', runId: 'r1', actorLabel: '工人·改登录页' });
+  }, 20000);
+
+  it('当前模型收不了图片（没勾看图，或网关拒收过）：截图照样存成附件给用户看，模型只拿文字', async () => {
+    const bridge = await stubBridge();
+    const c = ctx(() => bridge, false);
+    const r = await run(c.tool, { url: 'http://127.0.0.1:9/' });
+    expect(r.isError).toBeFalsy();
+    expect(r.content.some((p) => p.type === 'image')).toBe(false);
+    expect(r.content[0].text).toContain('当前模型收不了图片');
+    expect(c.saved).toHaveLength(1);
+    expect(c.events.some((e) => e.t === 'browser_shot')).toBe(true);
   }, 20000);
 
   it('点击：按编号操作，原样转给桥；没有截图时只回文字，不发截图事件', async () => {

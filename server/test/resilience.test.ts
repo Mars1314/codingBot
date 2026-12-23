@@ -83,6 +83,17 @@ describe('resilience：错误分类（S1a）', () => {
     }
   });
 
+  it('分类：套餐用量上限（按月 / 按天重置）是永久性，不再按 429 退避半小时；每分钟限流仍是暂时性', () => {
+    // 本机真实报错（OpenCode Go），以前被当成「上游繁忙」一直重试到 30 分钟预算用完
+    const real =
+      '429 {"type":"error","error":{"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (monthly, resets in 16d 18h). To keep going now, turn on Use balance"}}';
+    expect(classifyError(real)).toBe('permanent');
+    expect(describeError(real)).toBe('额度用完或余额不足');
+    expect(classifyError('429 daily usage limit exceeded')).toBe('permanent');
+    expect(classifyError('429 Too Many Requests: usage limit reached for this minute')).toBe('transient');
+    expect(classifyError('429 rate limit reached, retry after 3s')).toBe('transient');
+  });
+
   it('分类：no displayable answer 是有限重试；不认识的错误按永久性', () => {
     expect(classifyError('Upstream returned no displayable answer')).toBe('limited');
     expect(classifyError('empty response from upstream')).toBe('limited');

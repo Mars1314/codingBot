@@ -236,6 +236,8 @@ export interface AuditIssue {
   detail: string;
   /** 出问题的元素选择器（尽力而为） */
   selector?: string;
+  /** error：必修，有一条就判不通过；warn：建议核对（推测规则，常有误报，不挡收工）。老记录没有这个字段 */
+  level?: 'error' | 'warn';
 }
 
 export interface AuditCounts {
@@ -331,6 +333,8 @@ export type UiEvent =
   | { t: 'approval_request'; approval: ApprovalInfo }
   | { t: 'approval_resolved'; id: string; decision: ApprovalDecision; feedback?: string }
   | { t: 'compaction'; phase: 'start' | 'end'; reason: string; ok?: boolean; error?: string }
+  /** 班头上下文瘦身：清掉了几条能重新取到的旧内容（旧的读文件结果、旧派工结果里的 diff），对话和汇报不动 */
+  | { t: 'context_trim'; count: number; savedTokens: number; before: number; contextWindow: number }
   | { t: 'context'; usage: ContextUsageInfo }
   | { t: 'memory_proposal'; id: string; text: string }
   | { t: 'memory_resolved'; id: string; accepted: boolean }

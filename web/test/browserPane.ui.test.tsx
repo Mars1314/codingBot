@@ -240,7 +240,8 @@ describe('标签页、操作记录、弹窗遮挡', () => {
     expect(tabs).toHaveLength(2);
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     expect(within(tabs[1]).getByText('工人')).toBeTruthy();
-    expect((within(pane).getByLabelText('地址') as HTMLInputElement).value).toBe('http://127.0.0.1:5173/signup');
+    // 地址栏在 effect 里跟着当前标签页更新，比标签页出现晚一拍
+    await waitFor(() => expect((within(pane).getByLabelText('地址') as HTMLInputElement).value).toBe('http://127.0.0.1:5173/signup'));
     fireEvent.click(tabs[1]);
     expect(api.browserTab).toHaveBeenCalledWith(TASK.id, 'select', 'tab_2');
 

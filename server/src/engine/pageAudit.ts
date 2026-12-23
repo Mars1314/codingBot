@@ -4,6 +4,7 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import type { AuditCounts, AuditIssue, Scope, UiEvent } from '../types.js';
+
 import { findBrowserBridge } from './browserTool.js';
 import type { BrowserBridge } from './browserTool.js';
 
@@ -30,6 +31,29 @@ export interface PageAuditCtx {
 
 const DEFAULT_TIMEOUT_MS = 90_000;
 const MAX_ISSUES_SHOWN = 20;
+const MAX_WARNINGS_SHOWN = 12;
+
+/**
+ * 必修问题：渲染事实明确、几乎不会误报的几类，有一条就判不通过。
+ * 其余（超出视口、点击区偏小、被父级裁剪、文字被切、疑似穿模 / 悬空 / 不对称 / 图形尺寸为 0）是「建议核对」：
+ * 本机真实记录里 inspect_page 110 次有 70% 判不通过，其中大量是这类推测规则和正常写法的误报（轮播、滑出菜单、图标按钮、SVG 图标），
+ * 模型为了「清零」去改并不存在的问题，既慢又可能改坏。它们照样列出来给模型对照截图判断，但不挡收工。
+ */
+export const MUST_FIX_KINDS = new Set([
+  'blank',
+  'load-failed',
+  'audit-failed',
+  'not-ready',
+  'bad-viewport',
+  'h-overflow',
+  'image-broken',
+  'overlap',
+  'occluded',
+]);
+
+export function issueLevel(kind: string): 'error' | 'warn' {
+  return MUST_FIX_KINDS.has(kind) ? 'error' : 'warn';
+}
 
 const NO_BRIDGE_HINT =
   '这台机器上没有可用的内置浏览器（内置浏览器由桌面版提供，需要应用正在运行）。有界面的工单不能只靠"编译通过"验收：让用户打开桌面版后重试，或先用 run_check 做静态检查，并在总结里如实说明界面质量没有实测。';
@@ -68,11 +92,12 @@ export async function auditPage(
     } catch {
       throw new Error(`内置浏览器返回了无法解析的内容：${raw.slice(0, 200)}`);
     }
-    const issues = Array.isArray(data.issues) ? data.issues : [];
+    const issues = (Array.isArray(data.issues) ? data.issues : []).map((i) => ({ ...i, level: issueLevel(String(i.kind)) }));
     return {
       url: String(data.url ?? body.url),
       title: String(data.title ?? ''),
-      ok: data.ok === true && issues.length === 0,
+      // 只看必修问题：建议核对项不挡收工。桥自己报的 ok 不作数，按问题清单重新判
+      ok: !issues.some((i) => i.level === 'error'),
       issues,
       ...(data.counts ? { counts: data.counts } : {}),
       consoleErrors: Number(data.consoleErrors ?? 0),
@@ -133,13 +158,29 @@ export function createPageAuditTool(ctx: PageAuditCtx) {
         const head = counts
           ? `视口 ${counts.viewport}px，检查了 ${counts.elements} 个元素（${counts.clickable} 个可点击），正文 ${counts.textLen} 字`
           : '';
+        const line = (i: AuditIssue, n: number) => `${n + 1}. [${i.kind}] ${i.detail}${i.selector ? `（${i.selector}）` : ''}`;
+        const mustFix = out.issues.filter((i) => i.level === 'error');
+        const warns = out.issues.filter((i) => i.level !== 'error');
+        const warnBlock = warns.length
+          ? [
+              '',
+              `建议核对 ${warns.length} 条（推测规则，常有误报，不挡收工）：对照截图看一眼，是真问题就修，不是就在汇报 / 总结里说一句为什么可以接受。`,
+              ...warns.slice(0, MAX_WARNINGS_SHOWN).map(line),
+              ...(warns.length > MAX_WARNINGS_SHOWN ? [`…另有 ${warns.length - MAX_WARNINGS_SHOWN} 条`] : []),
+            ]
+          : [];
         if (out.ok) {
           return {
             content: [
               {
                 type: 'text' as const,
-                text: [`质量审查通过：${out.url}`, head, out.consoleErrors ? `但有 ${out.consoleErrors} 条控制台错误，请确认是否影响使用。` : '']
-                  .filter(Boolean)
+                text: [
+                  `质量审查通过（没有必修问题）：${out.url}`,
+                  head,
+                  out.consoleErrors ? `但有 ${out.consoleErrors} 条控制台错误，请确认是否影响使用。` : '',
+                  ...warnBlock,
+                ]
+                  .filter((s) => s !== '')
                   .join('\n'),
               },
             ],
@@ -147,19 +188,19 @@ export function createPageAuditTool(ctx: PageAuditCtx) {
           };
         }
 
-        const lines = out.issues.slice(0, MAX_ISSUES_SHOWN).map((i, n) => `${n + 1}. [${i.kind}] ${i.detail}${i.selector ? `（${i.selector}）` : ''}`);
-        const more = out.issues.length > MAX_ISSUES_SHOWN ? `\n…另有 ${out.issues.length - MAX_ISSUES_SHOWN} 条同类问题` : '';
+        const more = mustFix.length > MAX_ISSUES_SHOWN ? `…另有 ${mustFix.length - MAX_ISSUES_SHOWN} 条同类问题` : '';
         return fail(
           [
-            `质量审查未通过：${out.url} 发现 ${out.issues.length} 个问题${out.consoleErrors ? `，另有 ${out.consoleErrors} 条控制台错误` : ''}`,
+            `质量审查未通过：${out.url} 有 ${mustFix.length} 个必修问题${out.consoleErrors ? `，另有 ${out.consoleErrors} 条控制台错误` : ''}`,
             head,
             '',
-            ...lines,
+            ...mustFix.slice(0, MAX_ISSUES_SHOWN).map(line),
             more,
+            ...warnBlock,
             '',
-            '处理方式：把这些逐条写进下一次 dispatch_worker 的 quality / acceptance，改完再跑一次 inspect_page，直到 issues 清零。不要带着这些问题向用户交付。',
+            '处理方式：把必修问题逐条写进下一次 dispatch_worker 的 quality / acceptance，改完再跑一次 inspect_page，直到必修问题清零。不要带着必修问题向用户交付。',
           ]
-            .filter((s) => s !== undefined)
+            .filter((s) => s !== '')
             .join('\n'),
         );
       } catch (e) {

@@ -355,6 +355,16 @@ export function ReviewCard({ it }: { it: Extract<TimelineItem, { kind: 'review' 
 function CompactionNote({ it }: { it: Extract<TimelineItem, { kind: 'compaction' }> }) {
   if (!it.done) return <div className="anim-fade my-2 text-[12px] text-brand">正在压缩上下文…</div>;
   if (it.ok === false) return <div className="my-2 text-[12px] text-err">压缩上下文失败：{it.error ?? '未知错误'}</div>;
+  if (it.reason === 'trim') {
+    return (
+      <div
+        className="anim-fade my-2 text-[12px] text-fg-faint"
+        title="上下文超过模型窗口的 30% 时，旧的读文件、搜索结果和旧派工结果里程序附上的 diff 换成一句说明，需要时班头会重新读取。对话、思考、计划和工人汇报都原样保留。"
+      >
+        上下文瘦身：{it.detail ?? '清掉了能重新读取的旧内容'}，对话、计划和工人汇报都保留
+      </div>
+    );
+  }
   const why = it.reason === 'manual' ? '手动' : it.reason === 'threshold' ? '接近上限自动' : '超出上限';
   return <div className="anim-fade my-2 text-[12px] text-fg-faint">上下文已压缩（{why}）</div>;
 }

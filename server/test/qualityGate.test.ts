@@ -57,6 +57,13 @@ describe('提示词里的质量闸门', () => {
     expect(WORKER_PROMPT).toContain('不要修改、删除或跳过测试');
   });
 
+  it('打工被要求用读文件工具、轮询等服务（本机记录里 bash 读文件 p50 393ms，read 工具 7ms；有人固定 sleep 75~95 秒）', () => {
+    expect(WORKER_PROMPT).toContain('read / grep / find / ls 工具');
+    expect(WORKER_PROMPT).toContain('不要固定 sleep');
+    expect(WORKER_PROMPT).toContain('最多等 60 秒');
+    expect(WORKER_PROMPT).toContain('/tmp/run.log');
+  });
+
   it('界面质量底线覆盖窄屏、点击区和默认焦点环这几个真实坑', () => {
     expect(UI_QUALITY_BAR).toContain('窄屏');
     expect(UI_QUALITY_BAR).toContain('24px');

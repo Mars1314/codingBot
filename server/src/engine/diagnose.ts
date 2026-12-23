@@ -5,6 +5,7 @@
  * 原则（用户明确要求）：**不要甩一句「报错了，执行不下去」**。
  * 就算问题出在中转站/Key 上，也要说清具体原因，并给出下一步动作。
  */
+import { isUsageCapReached } from './resilience.js';
 
 export interface Diagnosis {
   /** 一句话结论，直接当标题用 */
@@ -79,7 +80,7 @@ export function diagnoseError(
       '如果反复出现，把这个任务拆成两个小任务',
     ]);
   }
-  if (has(s, /insufficient|quota|余额|额度|exceeded your current quota/i)) {
+  if (isUsageCapReached(s) || has(s, /insufficient|quota|余额|额度|exceeded your current quota/i)) {
     return build('模型额度用完了', [
       '去供应商后台充值或换一个还有额度的供应商',
       '换模型可以继续：点「继续」会自动切到备用模型',

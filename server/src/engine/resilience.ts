@@ -2,6 +2,7 @@
  * 断线自愈的纯逻辑：错误分类、退避、可中止的等待、带恢复的 prompt 调用。
  * 这里不碰任何现有会话代码，S1b（打工模型）和 S1c（主模型）都用它。
  */
+import { isToolImageUnsupportedError } from './toolImageCompat.js';
 
 export type ErrorClass = 'permanent' | 'limited' | 'transient';
 
@@ -25,6 +26,19 @@ const PERMANENT_RULES: RegExp[] = [
   /上下文(超长|过长)/,
   /prompt is too long/i,
 ];
+
+/**
+ * 套餐的用量上限到了（按月 / 按天重置），等几秒、几分钟都没用。
+ * 实测 OpenCode Go 用 429 返回「GoUsageLimitError: usage limit reached (monthly, resets in 16d 18h)」，
+ * 以前按 429 当暂时繁忙，一直退避重试到 30 分钟预算用完，用户干等半小时。
+ * 「每分钟」这类短窗口的限流仍然按暂时性处理。
+ */
+export function isUsageCapReached(message: string): boolean {
+  const m = message ?? '';
+  if (!/usage[\s_-]*limit/i.test(m)) return false;
+  if (/\b(per|this|a)\s+(second|minute)\b|\b(rpm|tpm)\b/i.test(m)) return false;
+  return /reached|exceeded|UsageLimitError/i.test(m);
+}
 
 /** 有限重试：多半是输出上限被思考用光，重试几次没用就报错并给出建议。 */
 const LIMITED_RULES: RegExp[] = [/no displayable answer/i, /empty response/i, /returned an empty/i];
@@ -66,9 +80,14 @@ const TRANSIENT_RULES: RegExp[] = [
 /**
  * 判断错误类型：先 permanent，再 limited，最后 transient；不认识的当 permanent，
  * 不要对没见过的错误无限重试。
+ *
+ * 例外：网关不接受工具结果里的图片（400）。toolImageCompat 会记下这个模型、之后把图片换成文字，
+ * 所以重试一两次就能接着做，不该当成永久错误把整张工单掐掉。
  */
 export function classifyError(message: string): ErrorClass {
   const m = message ?? '';
+  if (isToolImageUnsupportedError(m)) return 'limited';
+  if (isUsageCapReached(m)) return 'permanent';
   if (PERMANENT_RULES.some((r) => r.test(m))) return 'permanent';
   if (LIMITED_RULES.some((r) => r.test(m))) return 'limited';
   if (TRANSIENT_RULES.some((r) => r.test(m))) return 'transient';
@@ -110,7 +129,8 @@ export function backoffMs(policy: RecoveryPolicy, attempt: number): number {
 /** 给人看的短句。 */
 export function describeError(message: string): string {
   const m = message ?? '';
-  if (/insufficient[_\s-]*quota|quota[\s_-]*(exceeded|exhausted)|余额不足|额度(不足|用完|已用尽)/i.test(m)) return '额度用完或余额不足';
+  if (isToolImageUnsupportedError(m)) return '接口不接受工具结果里的图片，已改为只发文字';
+  if (isUsageCapReached(m) || /insufficient[_\s-]*quota|quota[\s_-]*(exceeded|exhausted)|余额不足|额度(不足|用完|已用尽)/i.test(m)) return '额度用完或余额不足';
   if (/\b(401|403)\b|invalid[\s_-]*api[\s_-]*key|unauthorized/i.test(m)) return '密钥无效或没有权限';
   if (/\b429\b|rate[\s_-]*limit|too many requests/i.test(m)) return '上游服务繁忙（429）';
   if (/\b(500|502|503|504|520|524)\b|service unavailable|bad gateway|internal server error|overloaded/i.test(m)) return '上游服务出错（5xx）';

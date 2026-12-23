@@ -89,6 +89,10 @@ describe('diagnose：人话诊断', () => {
 
     const quota = diagnoseError('429 {"message":"exceeded your current quota"}');
     expect(quota.title).toMatch(/额度|限流/);
+
+    // 套餐按月的用量上限：不是「临时限流、等一会儿就好」
+    const cap = diagnoseError('429 {"type":"error","error":{"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (monthly, resets in 16d 18h)."}}');
+    expect(cap.title).toBe('模型额度用完了');
   });
 
   it('换过备用模型仍失败时，要说明「已经试过换模型」', () => {

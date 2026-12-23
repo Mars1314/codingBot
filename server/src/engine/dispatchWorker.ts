@@ -55,7 +55,74 @@ export interface DispatchCtx {
   workDir?: () => string;
   /** 工作区现状（上次中断留下的改动）：派工时带给工人，避免它把已做的重做一遍 */
   existingChanges?: () => Promise<string>;
+  /**
+   * 工人模型服务的熔断器：连续几张工单都因为模型服务出错没跑成，就不再派新工单，
+   * 免得班头一遍遍原样重派、白白消耗（本机记录里有 25 分钟连撞 16 次 503 的情况）。
+   */
+  breaker?: ServiceBreaker;
 }
+
+/**
+ * 工人模型服务的熔断器。只数「模型服务出错」导致的失败（503 无可用通道、401、403、连续重试失败），
+ * 工单写得不好、看门狗中断、用户中止都不算；有一张工单跑成功就清零。每一轮开始时由 TaskRunner 重置。
+ */
+export class ServiceBreaker {
+  private streak = 0;
+  private last = '';
+  private announced = false;
+
+  constructor(private readonly limit = 3) {}
+
+  ok(): void {
+    this.streak = 0;
+    this.announced = false;
+  }
+
+  fail(reason: string): void {
+    this.streak += 1;
+    this.last = reason.replace(/\s+/g, ' ').slice(0, 200);
+  }
+
+  reset(): void {
+    this.ok();
+  }
+
+  /** 熔断时返回原因（最近一次的报错），否则 null */
+  tripped(): string | null {
+    return this.streak >= this.limit ? this.last || '模型服务出错' : null;
+  }
+
+  /** 熔断后只提示用户一次 */
+  shouldAnnounce(): boolean {
+    if (!this.tripped() || this.announced) return false;
+    this.announced = true;
+    return true;
+  }
+
+  get count(): number {
+    return this.streak;
+  }
+}
+
+/** 熔断时给班头的话：别再派，告诉用户怎么处理 */
+export function breakerText(reason: string, count: number): string {
+  return `工人模型连续 ${count} 张工单都因为模型服务出错没跑成（最近一次：${reason}）。程序已经停止派新工单：不要再派工，也不要拆单重试，那只会继续失败。现在收尾：在总结里告诉用户工人模型暂时不可用，请检查中转站状态和余额，或者在设置里换一个工人模型，然后点「继续」。`;
+}
+
+/** 工人没按格式交汇报时补问一次 */
+export const REPORT_NUDGE =
+  '你还没有按工单要求的格式交汇报。现在不要再改文件，也不要再跑命令，直接按下面的格式写汇报（每一项都要写，没有就写「无」）：\n## 汇报\n- 状态：完成 / 未完成\n- 改动文件：…\n- 质量自检：…\n- 可审查地址：…\n- 做过的验证：（命令及结果）\n- 做出的假设：…\n- 未解决的问题：…';
+
+export function hasStructuredReport(text: string): boolean {
+  return /##\s*汇报/.test(text) && /状态\s*[*_]*\s*[：:]/.test(text.replace(/[*_`]/g, ''));
+}
+
+/**
+ * 程序附在派工结果里的两段的标题开头。班头上下文瘦身（contextTrim.ts）按这两个开头认出段落，
+ * 上下文太长时把旧的 diff 和命令明细清掉、汇报留下；改这里的字会连带影响那边。
+ */
+export const CHANGES_HEAD = '## 实际改动（程序从 git 取的';
+export const COMMANDS_HEAD = '## 程序记录的命令（工人实际执行的，不是它的自述）';
 
 const MAX_SUMMARY = 4000;
 /** 同一个任务里默认最多几张工单同时跑 */
@@ -82,7 +149,7 @@ const ORDER_FIELDS = {
   instructions: Type.String({ description: '具体要做什么' }),
   files: Type.Array(Type.String(), { description: '允许修改的文件或目录' }),
   acceptance: Type.String({
-    description: '验收标准：必须是可执行的命令或可观察的结果（例如"npm test 全绿"、"inspect_page issues=0"）。禁止写"功能正常"这类空话。',
+    description: '验收标准：必须是可执行的命令或可观察的结果（例如"npm test 全绿"、"inspect_page 无必修问题"）。禁止写"功能正常"这类空话。',
   }),
   plan: Type.Array(Type.String(), {
     description:
@@ -163,6 +230,11 @@ async function runOrder(
   // 工人实际跑过的命令和退出码，由程序记录：班头验收看这个，而不是听工人说「测试都过了」
   const commands: RecordedCommand[] = [];
   const fail = (text: string) => ({ ok: false, text, run, commands });
+  /** 模型服务出错导致的失败：记进熔断器 */
+  const failService = (text: string, reason: string) => {
+    ctx.breaker?.fail(reason);
+    return fail(text);
+  };
   const publish = () => ctx.onRunUpdate({ ...run });
   const skip = (reason: string) => {
     delete run.waitingFor;
@@ -172,6 +244,20 @@ async function runOrder(
     publish();
     return fail(reason);
   };
+  // 工人模型已经连续出错：不再开新工人，直接告诉班头停手
+  const broken = ctx.breaker?.tripped();
+  if (broken) {
+    if (ctx.breaker!.shouldAnnounce()) {
+      ctx.onEvent({
+        t: 'diagnosis',
+        title: '工人模型暂时不可用，已停止派工',
+        detail: broken,
+        actions: [`连续 ${ctx.breaker!.count} 张工单都因为模型服务出错没跑成，后面的工单不再启动，免得白白消耗班头`],
+        advice: ['检查中转站状态和余额', '或者在设置 → 模型 里换一个工人模型', '处理好后点「继续」'],
+      });
+    }
+    return skip(breakerText(broken, ctx.breaker!.count));
+  }
   try {
     if (opts?.parents?.length) {
       publish();
@@ -259,6 +345,8 @@ async function runOrder(
     let customWaitPending = false;
     // 还在跑的工具数：有人跑长命令时不算「模型静默」，也不算卡死
     let openTools = 0;
+    // 这张工单一共调过几次工具：真动过手却没按格式交汇报，才值得补问一次
+    let toolCalls = 0;
     // 是否真的有一个请求在飞：只有这时掐掉才算「卡住的请求」，等网络/退避期间不该再掐
     let promptInFlight = false;
     let lastActivity = Date.now();
@@ -268,7 +356,7 @@ async function runOrder(
       const text = consecutiveText();
       run.status = 'error';
       run.summary = text.slice(0, MAX_SUMMARY);
-      return fail(text);
+      return failService(text, `${lastFailure.reason}${lastFailure.diagnosis ? `（${lastFailure.diagnosis}）` : ''}`);
     };
     const probeOnce = async (): Promise<{ reachable: boolean; reason: string }> => {
       if (!ctx.probe) return { reachable: true, reason: '' };
@@ -369,7 +457,10 @@ async function runOrder(
       pushAbort();
       lastActivity = Date.now();
       if (e.type === 'tool_execution_start') openTools += 1;
-      else if (e.type === 'tool_execution_end') openTools = Math.max(0, openTools - 1);
+      else if (e.type === 'tool_execution_end') {
+        openTools = Math.max(0, openTools - 1);
+        toolCalls += 1;
+      }
       // 真实进展：文字/思考真正流出来，或一个工具跑完。只有这些才把连续失败清零
       const realProgress =
         e.type === 'tool_execution_end' ||
@@ -595,20 +686,40 @@ async function runOrder(
       run.status = 'error';
       run.summary = err.slice(0, MAX_SUMMARY);
       const advice = outcome.cls === 'limited' ? `\n\n${limitedAdvice()}` : '';
-      return fail(
+      return failService(
         `打工模型调用失败（这是模型调用的问题，不是工单本身的问题，可以原样再派一次工单）：${err.slice(0, 500)}${advice}`,
+        err,
       );
     }
-    const messages = worker.messages;
-    let reason: string | undefined;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (msg.role === 'assistant') {
-        reason = msg.stopReason;
-        break;
+    const lastStop = () => {
+      const messages = worker!.messages;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+        if (msg.role === 'assistant') return msg.stopReason;
+      }
+      return undefined;
+    };
+    let reason = lastStop();
+    let report = (worker.getLastAssistantText() ?? '').trim();
+    // 动过手却没按格式交汇报：在它自己的会话里补问一次（便宜模型，只写汇报不再动手），班头验收才有依据。
+    // 一个工具都没调过的工单（纯文字回答）补问也问不出东西，不白花这一次
+    if (toolCalls > 0 && reason !== 'aborted' && reason !== 'length' && !hasStructuredReport(report) && !abortRequested && !signal?.aborted && !guardState.verdict) {
+      promptInFlight = true;
+      lastActivity = Date.now();
+      const again = await runPromptSafely(() => worker!.prompt(REPORT_NUDGE)).catch(() => ({ error: 'nudge failed' }));
+      promptInFlight = false;
+      if (signal?.aborted || abortRequested) {
+        run.status = 'aborted';
+        run.summary = '已中止';
+        return fail('工单被用户中止');
+      }
+      const second = (worker.getLastAssistantText() ?? '').trim();
+      // 补问失败或者补出来的更差，就用原来那份
+      if (!again.error && second && hasStructuredReport(second)) {
+        report = second;
+        reason = lastStop();
       }
     }
-    const report = (worker.getLastAssistantText() ?? '').trim();
     // 先检查完整汇报再截断，兼容「- **状态**：未完成」和「**状态：** 部分完成」。
     const failed = /^\s*(?:[-+]\s*)?状态\s*[：:]\s*(?:未完成|部分完成|未通过|失败|受阻|阻塞|已?中止|已?取消|无法完成)/m
       .test(report.replace(/[*_`]/g, ''));
@@ -624,6 +735,7 @@ async function runOrder(
       return fail(run.summary);
     }
     run.status = 'done';
+    ctx.breaker?.ok();
     const head = report.slice(0, MAX_SUMMARY);
     run.summary = head;
     // 批次内跳过逐张 diff：同一个工作目录下多张工单同时改，逐张取会把别人的改动算进来
@@ -631,7 +743,7 @@ async function runOrder(
     // 先把事实取出来：班头验收要看它到底改了什么，而不是听它说自己做了什么
     const changes = await describeActualChanges(ctx.workDir?.() ?? '', 6000);
     const text = changes
-      ? `${head}\n\n## 实际改动（程序从 git 取的，以此为准，别只看汇报）\n${changes}`
+      ? `${head}\n\n${CHANGES_HEAD}，以此为准，别只看汇报）\n${changes}`
       : `${head}\n\n（工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准）`;
     const ran = describeCommands(commands);
     return { ok: true, text: `${text}\n\n${ran}`, run, commands };
@@ -650,7 +762,8 @@ async function runOrder(
     }
     run.status = 'error';
     run.summary = message.slice(0, MAX_SUMMARY);
-    return fail(`派工失败：${message.slice(0, 500)}`);
+    // 建不起工人会话（没配密钥、模型不存在）也是工人模型用不了，计入熔断
+    return failService(`派工失败：${message.slice(0, 500)}`, message);
   } finally {
     if (guardTimer) clearInterval(guardTimer);
     signal?.removeEventListener('abort', onAbort);
@@ -793,7 +906,7 @@ export class WorkerInbox {
     } else {
       // 多个批次共享工作区，最后一次收取才给出整个工作区的 diff。
       const changes = await describeActualChanges(ctx.workDir?.() ?? '', 8000);
-      output.push(`## 实际改动（程序从 git 取的，工作区合并，以此为准）\n${changes || '工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准。'}`);
+      output.push(`${CHANGES_HEAD}，工作区合并，以此为准）\n${changes || '工作目录不是 git 仓库，或者没有检测到文件改动；验收请以 run_check / inspect_page 的实际结果为准。'}`);
     }
     return output.filter(Boolean).join('\n\n');
   }
@@ -919,7 +1032,7 @@ export function validateWorkOrder(p: WorkOrderInput): string[] {
   if (acceptance.length < 8) {
     bad.push('acceptance：必须写可执行的命令或可观察的结果');
   } else if (EMPTY_ACCEPTANCE.test(acceptance)) {
-    bad.push('acceptance：这是空话，写可执行命令或可观察结果（「npm test 全绿」「inspect_page issues=0」）');
+    bad.push('acceptance：这是空话，写可执行命令或可观察结果（「npm test 全绿」「inspect_page 无必修问题」）');
   }
   return bad;
 }
@@ -1019,7 +1132,7 @@ function noteCommandEnd(list: RecordedCommand[], id: string, result: unknown, is
 
 /** 拼进派工结果的「程序记录的命令」。没跑过任何命令也要明说：工人说测试通过了，但一条命令都没跑过，就是没测 */
 export function describeCommands(list: RecordedCommand[], max = 10): string {
-  const head = '## 程序记录的命令（工人实际执行的，不是它的自述）';
+  const head = COMMANDS_HEAD;
   if (list.length === 0) return `${head}\n工人这次没有执行任何命令（没有跑过测试、构建或脚本）。`;
   const shown = list.slice(-max);
   const lines = shown.map((c) => {

@@ -21,6 +21,11 @@ export interface BrowserToolCtx {
   scope: () => { scope: Scope; runId?: string };
   /** 浏览器面板标签页上显示的操作者名字，例如「工人·改登录页」 */
   actorLabel?: () => string;
+  /**
+   * 截图能不能作为图片交给当前模型：设置里勾了「支持看图」并且网关没拒收过工具结果里的图片。
+   * 不传按不能处理：图片只存成附件给用户看，模型只拿文字。
+   */
+  imagesOk?: () => boolean;
   /** 测试可注入；不传则走发现逻辑 */
   bridge?: () => BrowserBridge | null;
   timeoutMs?: number;
@@ -222,9 +227,14 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
 
         const lines = [`${data.message ?? ACTION_TEXT[action]}（${data.tabOwner ? `${data.tabOwner}的标签页，` : ''}用户在浏览器面板里看得到）`];
         if (pageText) lines.push(pageText);
+        const withImage = !!(imageB64 && meta && ctx.imagesOk?.());
         if (meta) {
           const size = data.imageWidth && data.imageHeight ? `${data.imageWidth}×${data.imageHeight}，` : '';
-          lines.push(`截图（${size}已显示在对话里，附件 ${meta.id}）见下图。坐标和 click 的 x / y 一致。`);
+          lines.push(
+            withImage
+              ? `截图（${size}已显示在对话里，附件 ${meta.id}）见下图。坐标和 click 的 x / y 一致。`
+              : `截图（${size}附件 ${meta.id}）已显示在对话里给用户看；当前模型收不了图片，请以上面的页面摘要为准。`,
+          );
           if (data.shotNote) lines.push(data.shotNote);
         } else if (data.shotError) {
           lines.push(`这次没截到图：${data.shotError}`);
@@ -232,7 +242,7 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
         const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
           { type: 'text', text: lines.join('\n') },
         ];
-        if (imageB64 && meta) content.push({ type: 'image', data: imageB64, mimeType: mime });
+        if (withImage && imageB64) content.push({ type: 'image', data: imageB64, mimeType: mime });
         return { content, details: {} };
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);

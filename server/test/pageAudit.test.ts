@@ -67,16 +67,43 @@ describe('inspect_page', () => {
     expect(text).toContain('横向溢出');
     expect(text).toContain('点击区 18×18px');
     expect(text).toContain('2 条控制台错误');
-    expect(text).toContain('不要带着这些问题向用户交付');
+    expect(text).toContain('有 1 个必修问题');
+    expect(text).toContain('建议核对 1 条');
+    expect(text).toContain('不要带着必修问题向用户交付');
 
     const ev = events.find((e) => e.t === 'audit');
     expect(ev).toBeTruthy();
     if (ev && ev.t === 'audit') {
       expect(ev.ok).toBe(false);
       expect(ev.issues).toHaveLength(2);
+      expect(ev.issues.map((i) => i.level)).toEqual(['error', 'warn']);
       expect(ev.counts?.viewport).toBe(1280);
       expect(ev.consoleErrors).toBe(2);
     }
+  });
+
+  it('只有「建议核对」的推测项：判通过（不挡收工），但把这些项列给模型对照截图判断', async () => {
+    const bridge = await stubBridge({
+      url: 'http://127.0.0.1:5173/',
+      title: '我的页面',
+      ok: false,
+      issues: [
+        { kind: 'tiny-target', selector: 'a.inline', detail: '点击区 18×18px，小于 24px' },
+        { kind: 'penetrates', selector: 'svg line', detail: '这条线穿进了 circle 内部（疑似穿模，请对照截图核对）' },
+        { kind: 'out-of-view', selector: 'div.drawer', detail: '右边缘 1500px 超出视口 1280px' },
+      ],
+      counts: { elements: 80, clickable: 6, textLen: 200, viewport: 1280 },
+      consoleErrors: 0,
+    });
+    const events: UiEvent[] = [];
+    const out = await run(tool(bridge, events), { url: 'http://127.0.0.1:5173/' });
+    expect(out.isError).toBeFalsy();
+    const text = out.content[0]!.text;
+    expect(text).toContain('质量审查通过（没有必修问题）');
+    expect(text).toContain('建议核对 3 条');
+    expect(text).toContain('疑似穿模');
+    const ev = events.find((e) => e.t === 'audit');
+    expect(ev && ev.t === 'audit' ? ev.ok : null).toBe(true);
   });
 
   it('没问题时给通过，且事件里 ok=true', async () => {
