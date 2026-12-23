@@ -29,6 +29,12 @@ export const EN: Record<string, Entry> = {
   '显示主界面': 'Show Maban',
   '退出码班': 'Quit Maban',
 
+  // ---------- 自动更新 ----------
+  '还没有下载好的更新': 'No update has been downloaded yet',
+  '重启并更新': 'Restart and update',
+  '重启会中止正在运行的任务。对话记录会保留，重启后可以继续。': 'Restarting stops running tasks. Their history is kept, and you can continue after the restart.',
+  '重启并更新到 {version}': 'Restart and update to {version}',
+
   // ---------- 浏览器桥（服务端调用） ----------
   '请求体太大': 'Request body too large',
   '缺少会话 id（taskId）': 'Missing task id (taskId)',

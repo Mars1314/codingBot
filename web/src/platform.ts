@@ -10,6 +10,11 @@ export interface DesktopApi {
   openLogs(): Promise<void>;
   /** 告诉主进程界面语言：托盘菜单、对话框、通知跟着换（老版本主进程没有这个方法） */
   setLanguage?(lang: 'en' | 'zh'): Promise<void>;
+  /** 自动更新（老版本主进程没有这些方法） */
+  updateState?(): Promise<unknown>;
+  checkForUpdates?(): Promise<unknown>;
+  installUpdate?(confirmed: boolean): Promise<{ ok: boolean; busy?: number; error?: string }>;
+  onUpdateState?(cb: (s: unknown) => void): () => void;
   /** 关闭确认：最小化到托盘 / 退出 / 取消 */
   quitDecision(decision: 'tray' | 'quit' | 'cancel'): Promise<void>;
   /** 主进程请求弹关闭确认框；busy 为正在运行的任务数 */

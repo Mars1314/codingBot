@@ -1,0 +1,88 @@
+# 发布：推一个 v主.次.修订 的标签（例如 v0.7.0），这里就在 Windows 上打包，并建 GitHub Release，
+# 上传安装包、blockmap 和 latest.yml。已经装了 0.7.0 及以后版本的码班会从这个 Release 自动更新。
+#
+# 发布前要做的（release-tools.mjs check 会检查）：四个 package.json 的版本号改成标签里的版本，
+# CHANGELOG.md 里有「## v主.次.修订 — 日期」这一节（它就是 Release 的正文）。
+#
+# 手动运行（Actions 页面的 Run workflow）只打包、不发布，安装包作为构建产物下载，用来试打包流程。
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/pack/package-lock.json
+
+      - name: 检查版本号和 CHANGELOG
+        if: github.event_name == 'push'
+        run: node desktop/pack/release-tools.mjs check "${GITHUB_REF_NAME}"
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建
+        run: npm run build
+
+      - name: 测试
+        run: npm test
+
+      - name: 打包安装包
+        run: |
+          npm --prefix desktop/pack ci
+          npm --prefix desktop/pack run dist
+
+      - name: 列出要上传的文件
+        id: assets
+        run: |
+          node desktop/pack/release-tools.mjs assets > assets.txt
+          cat assets.txt
+
+      - name: 发布到 GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node desktop/pack/release-tools.mjs notes "${GITHUB_REF_NAME}" > notes.md
+          mapfile -t files < assets.txt
+          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
+            # 重跑：Release 已经在了，覆盖上传、更新正文
+            gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
+            gh release edit "${GITHUB_REF_NAME}" --notes-file notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" "${files[@]}" --title "码班 ${GITHUB_REF_NAME}" --notes-file notes.md
+          fi
+
+      - name: 上传构建产物（手动运行时）
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: maban-windows
+          path: |
+            desktop/pack/release/Maban-Setup-*.exe
+            desktop/pack/release/Maban-Setup-*.exe.blockmap
+            desktop/pack/release/latest.yml
+          retention-days: 7

@@ -3,11 +3,12 @@
 // `UNKNOWN: unknown error, open ...maban.exe`（asar integrity 写入），复现 4 次；
 // 同一个写入单独跑却能成功，说明是它自己留下的文件句柄。这里改成确定性流程：
 //   拷贝 electron → 改 exe 名 → 打 app.asar → 写图标/版本 → 交给 electron-builder 只出 NSIS。
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+import { appUpdateYml, readPublishConfig, updaterCacheDirName } from './release-tools.mjs';
 const require = createRequire(import.meta.url);
 const asar = require('@electron/asar');
 
@@ -44,6 +45,11 @@ rmSync(path.join(out, 'resources', 'default_app.asar'), { force: true });
 const asarPath = path.join(out, 'resources', 'app.asar');
 rmSync(asarPath, { force: true });
 await asar.createPackageWithOptions(stage, asarPath, { unpack: '**/*.{node,wasm}' });
+// 自动更新的配置：electron-updater 从 resources/app-update.yml 知道去哪个仓库查新版本。
+// 平时由 electron-builder 的 packing 阶段写，我们跳过了那一步，所以自己按 electron-builder.yml 的 publish 写一份。
+const publish = readPublishConfig(readFileSync(path.join(here, 'electron-builder.yml'), 'utf8'));
+const stagedName = JSON.parse(readFileSync(path.join(stage, 'package.json'), 'utf8')).name;
+writeFileSync(path.join(out, 'resources', 'app-update.yml'), appUpdateYml(publish, updaterCacheDirName(stagedName)), 'utf8');
 
 console.log('win-unpacked 组装完成:', out);
 console.log('exe:', to);

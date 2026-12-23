@@ -7,6 +7,7 @@ import { Icon } from './Icon';
 import { Popover } from './Popover';
 
 import { N, tr } from '../i18n';
+import { restartToUpdate, useUpdateState } from '../update';
 export const STATUS_TEXT: Record<TaskStatus, string> = { queued: N('排队中'), running: N('运行中'), waiting: N('等待确认'), idle: N('已完成'), done: N('已完成'), error: N('出错'), aborted: N('已中止') };
 const DOT: Record<TaskStatus, string> = { queued: 'bg-warn', running: 'bg-brand animate-pulse', waiting: 'bg-warn animate-pulse', idle: 'bg-ok', done: 'bg-ok', error: 'bg-err', aborted: 'bg-fg-faint' };
 
@@ -210,6 +211,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   const { state, actions } = useApp();
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all');
+  const update = useUpdateState();
   const [showArchived, setShowArchived] = useState(false);
   const open = (id: string) => {
     void actions.select(id);
@@ -325,6 +327,17 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
         >
           <Icon name="archive" size={15} />
           {showArchived ? tr('返回活跃任务') : tr('查看已归档（{archivedCount}）', { archivedCount })}
+        </button>
+      )}
+      {update?.status === 'ready' && (
+        <button
+          type="button"
+          onClick={() => void restartToUpdate(actions.toast)}
+          title={tr('新版本 {version} 已下载好：现在重启就能用上，不重启的话下次退出时自动安装', { version: update.latest ?? '' })}
+          className="mx-3 mb-2 flex min-h-9 items-center gap-2 rounded-md border border-brand/40 bg-brand/10 px-2.5 text-left text-[12px] text-brand hover:bg-brand/15"
+        >
+          <Icon name="refresh" size={14} />
+          <span className="min-w-0 flex-1 truncate">{tr('重启并更新到 {version}', { version: update.latest ?? '' })}</span>
         </button>
       )}
       <div className="flex items-center justify-between border-t border-line px-3 py-3 text-[12px] text-fg-subtle">

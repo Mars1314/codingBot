@@ -14,10 +14,11 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 const dpkg = JSON.parse(readFileSync(path.join(root, 'desktop/package.json'), 'utf8'));
 const spkg = JSON.parse(readFileSync(path.join(root, 'server/package.json'), 'utf8'));
-// 服务端依赖装在 app 根目录：server/index.js 向上查找 node_modules 即可，electron-builder 也会把它们打进包
+// 服务端依赖装在 app 根目录：server/index.js 向上查找 node_modules 即可，electron-builder 也会把它们打进包。
+// 桌面版主进程自己的运行时依赖（electron-updater）也装在这里。
 writeFileSync(
   path.join(out, 'package.json'),
-  JSON.stringify({ name: 'codingbot', productName: '码班', version: dpkg.version, description: dpkg.description, main: 'dist/main.js', author: '码班', dependencies: spkg.dependencies }, null, 2),
+  JSON.stringify({ name: 'codingbot', productName: '码班', version: dpkg.version, description: dpkg.description, main: 'dist/main.js', author: '码班', dependencies: { ...spkg.dependencies, ...(dpkg.dependencies ?? {}) } }, null, 2),
 );
 cpSync(path.join(root, 'desktop/dist'), path.join(out, 'dist'), { recursive: true });
 cpSync(path.join(root, 'desktop/static'), path.join(out, 'static'), { recursive: true });

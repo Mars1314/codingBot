@@ -8,13 +8,16 @@ import { Icon } from './Icon';
 
 import { LANGUAGES, N, getLang, setLang, tr, trx, useLang } from '../i18n';
 import type { Lang } from '../i18n';
-type Tab = 'models' | 'keys' | 'custom' | 'network' | 'memory';
+import { desktop, isDesktop } from '../platform';
+import { restartToUpdate, updateStatusText, useUpdateState } from '../update';
+type Tab = 'models' | 'keys' | 'custom' | 'network' | 'memory' | 'about';
 const TABS: Array<[Tab, string]> = [
   ['models', N('模型')],
   ['keys', N('密钥')],
   ['custom', N('自定义 provider')],
   ['network', N('网络')],
   ['memory', N('记忆')],
+  ['about', N('关于')],
 ];
 
 const inputCls = 'w-full rounded-lg border border-line bg-app px-2.5 py-1.5 text-[13px] placeholder:text-fg-faint focus:border-brand';
@@ -799,6 +802,53 @@ function MemoryTab() {
   );
 }
 
+/** 关于：版本和自动更新。新版本从 GitHub Release 后台下载，下载好后可以马上重启更新 */
+function AboutTab() {
+  const { actions } = useApp();
+  const update = useUpdateState();
+  const [checking, setChecking] = useState(false);
+  if (!isDesktop()) return <p className="text-[12px] text-fg-subtle">{tr('网页版没有自动更新：桌面版会自动检查 GitHub 上的新版本。')}</p>;
+  if (!update) return <p className="text-[12px] text-fg-subtle">{tr('这个版本的桌面端还不能自动更新，请到 GitHub 下载新版安装包。')}</p>;
+  const check = async () => {
+    setChecking(true);
+    try {
+      await desktop()?.checkForUpdates?.();
+    } catch (e) {
+      actions.toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+  const busy = checking || update.status === 'checking';
+  return (
+    <div className="space-y-3">
+      <div className="text-[14px] font-medium">{tr('码班 {version}', { version: update.current })}</div>
+      <p className={`text-[12px] ${update.status === 'error' ? 'text-warn' : 'text-fg-subtle'}`} aria-live="polite">
+        {updateStatusText(update)}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        {update.status === 'ready' ? (
+          <button className={saveCls} onClick={() => void restartToUpdate(actions.toast)}>
+            {tr('重启并更新')}
+          </button>
+        ) : (
+          <button className={btnCls} disabled={update.status === 'disabled' || update.status === 'downloading' || busy} onClick={() => void check()}>
+            {busy ? tr('正在检查…') : tr('检查更新')}
+          </button>
+        )}
+        {update.releaseUrl && (
+          <a className={btnCls} href={update.releaseUrl} target="_blank" rel="noreferrer">
+            {tr('查看发布说明')}
+          </a>
+        )}
+      </div>
+      <p className="text-[11px] text-fg-faint">
+        {tr('启动后和之后每隔几小时检查一次 GitHub 上的新版本，在后台下载。下载好后可以马上重启更新，也可以等下次退出时自动安装；有任务在跑时会先问你。')}
+      </p>
+    </div>
+  );
+}
+
 /** 界面语言：选了立即生效，同时存进设置（下次启动、桌面版菜单都按它来） */
 function LanguagePicker() {
   const { state, actions } = useApp();
@@ -860,7 +910,7 @@ export function SettingsDialog() {
         </div>
         <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-3 pt-2 whitespace-nowrap">
           {TABS.map(([k, label]) => (
-            <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)} className={`shrink-0 border-b-2 px-2 py-2 text-[13px] sm:px-3 ${tab === k ? 'border-brand text-brand' : 'border-transparent text-fg-subtle hover:text-fg'}`}>
+            <button key={k} data-tab={k} aria-pressed={tab === k} onClick={() => setTab(k)} className={`shrink-0 border-b-2 px-2 py-2 text-[13px] sm:px-3 ${tab === k ? 'border-brand text-brand' : 'border-transparent text-fg-subtle hover:text-fg'}`}>
               {tr(label)}
             </button>
           ))}
@@ -876,6 +926,8 @@ export function SettingsDialog() {
             <CustomTab />
           ) : tab === 'network' ? (
             <NetworkTab />
+          ) : tab === 'about' ? (
+            <AboutTab />
           ) : (
             <MemoryTab />
           )}

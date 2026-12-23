@@ -7,8 +7,9 @@ import { misc } from './en/misc';
 import { audit, browser, sidebar, workerCard } from './en/panels';
 import { settings } from './en/settings';
 import { task } from './en/task';
+import { update } from './en/update';
 
 /** 分区的表，测试按它检查重复的键 */
-export const EN_PARTS: Record<string, Record<string, Entry>> = { settings, task, compose, runPhase, sidebar, audit, browser, workerCard, misc };
+export const EN_PARTS: Record<string, Record<string, Entry>> = { settings, task, compose, runPhase, sidebar, audit, browser, workerCard, update, misc };
 
 export const EN: Record<string, Entry> = Object.assign({}, ...Object.values(EN_PARTS));

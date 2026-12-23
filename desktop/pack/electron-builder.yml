@@ -12,6 +12,12 @@ directories:
 asar: true
 asarUnpack:
   - node_modules/**/*.wasm
+# 自动更新：从这个仓库的 GitHub Release 取 latest.yml 和安装包（desktop/src/updater.ts 的 UPDATE_REPO 要和这里一致）。
+# 打包时不自动上传（dist 脚本带 --publish never），上传由 GitHub Actions 用 gh 做，见 .github/workflows/release.yml。
+publish:
+  provider: github
+  owner: Mars1314
+  repo: codingBot
 win:
   target:
     - target: nsis

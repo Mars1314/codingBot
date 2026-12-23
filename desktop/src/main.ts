@@ -13,6 +13,9 @@ import { SessionBrowserManager } from './sessionBrowser.js';
 import type { SessionBrowserEvent } from './sessionBrowser.js';
 
 import { getLang, isLang, onLangChange, readSavedLang, setLang, tr } from './i18n.js';
+import { autoUpdater } from 'electron-updater';
+import { UpdateManager, releaseUrlOf } from './updater.js';
+import type { UpdateState, UpdaterLike } from './updater.js';
 // ------------------------------------------------------------------ 布局：开发时在仓库里，打包后在 resources/app 里
 // 截图自检在部分显卡上会因 GPU 合成报 UnknownVizError；关掉硬件加速最稳定（不影响正常使用）
 if (process.argv.some((a) => a.startsWith('--shots='))) app.disableHardwareAcceleration();
@@ -30,6 +33,11 @@ const SELF_TEST = process.argv.find((a) => a.startsWith('--self-test='))?.slice(
 const SHOTS_DIR = !app.isPackaged ? process.argv.find((a) => a.startsWith('--shots='))?.slice('--shots='.length) : undefined;
 /** 验收用：用灌进去的会话把浏览器嵌进主界面截图（不会真去调用模型） */
 const EMBED_SHOT = !app.isPackaged ? process.argv.find((a) => a.startsWith('--embed-shot='))?.slice('--embed-shot='.length) : undefined;
+/**
+ * 验收自动更新用：检查一次更新、下载到「可以安装」为止，把状态写进 <目录>/result.json 后退出，绝不安装。
+ * 配合 CODINGBOT_TEST_UPDATE_URL（本地起一个放了 latest.yml 和安装包的 http 服务）测打包后的程序。
+ */
+const UPDATE_TEST_DIR = process.argv.find((a) => a.startsWith('--update-test='))?.slice('--update-test='.length);
 
 const BG = '#0c1118';
 let win: BrowserWindow | null = null;
@@ -37,6 +45,9 @@ let server: UtilityProcess | null = null;
 let port: number | null = null;
 let quitting = false;
 let cleanedUp = false;
+let updates: UpdateManager | null = null;
+const updateHistory: UpdateState[] = [];
+let rebuildTray: (() => void) | null = null;
 let logTail = '';
 let logStream: WriteStream | null = null;
 let logBytes = 0;
@@ -44,6 +55,8 @@ let startTimer: NodeJS.Timeout | null = null;
 let startInFlight: Promise<void> | null = null;
 let tray: Tray | null = null;
 
+// 更新自检用自己的 userData：单实例锁跟着它走，不会撞上正在用的码班（撞上的话自检直接退出，还会把那边的窗口叫出来）
+if (UPDATE_TEST_DIR) app.setPath('userData', path.join(path.resolve(UPDATE_TEST_DIR), 'user-data'));
 const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
   app.quit();
@@ -328,6 +341,22 @@ function registerIpc() {
       return getLang();
     }),
   );
+  ipcMain.handle('update:state', guard(() => updates?.getState() ?? null));
+  ipcMain.handle(
+    'update:check',
+    guard(async () => (updates ? await updates.check() : null)),
+  );
+  ipcMain.handle(
+    'update:install',
+    guard(async (_e, confirmed: unknown) => {
+      if (!updates?.canInstall()) return { ok: false, error: tr('还没有下载好的更新') };
+      // 有任务在跑：先让界面问用户，确认了再装（重启会中止这些任务）
+      const busy = await busyTaskCount();
+      if (busy > 0 && confirmed !== true) return { ok: false, busy };
+      void installUpdateNow();
+      return { ok: true };
+    }),
+  );
   ipcMain.handle(
     'app:openLogs',
     guard(async () => {
@@ -583,6 +612,99 @@ function cleanupSyncAndHandles(): void {
   logStream = null;
 }
 
+/**
+ * 自动更新（见 updater.ts）。只在 Windows 安装版里检查；开发版、截图自检这些模式不检查。
+ * 下载好的更新：用户点「重启并更新」时马上装，否则等下次正常退出时静默装。
+ */
+function setupUpdates(): void {
+  // 本地更新源只给 --update-test 自检用，正常运行一律从 GitHub Release 取
+  const testFeed = UPDATE_TEST_DIR ? process.env.CODINGBOT_TEST_UPDATE_URL : undefined;
+  const enabled = app.isPackaged && process.platform === 'win32' && !SELF_TEST && !SHOTS_DIR && !EMBED_SHOT;
+  let updater: UpdaterLike | null = null;
+  if (enabled) {
+    autoUpdater.logger = {
+      info: (m: unknown) => log(`[update] ${String(m)}\n`),
+      warn: (m: unknown) => log(`[update] ${String(m)}\n`),
+      error: (m: unknown) => log(`[update] ${String(m)}\n`),
+      debug: () => undefined,
+    };
+    // 只用完整安装包更新（不用 web 安装包），也免得每次检查都打一条警告
+    autoUpdater.disableWebInstaller = true;
+    // 本地更新源和 GitHub 一样一次只请求一段（GitHub 的下载不支持一次请求多段），差分下载走同一条路
+    if (testFeed) autoUpdater.setFeedURL({ provider: 'generic', url: testFeed, useMultipleRangeRequest: false });
+    updater = autoUpdater;
+  }
+  updates = new UpdateManager({
+    updater,
+    current: app.getVersion(),
+    disabled: process.platform !== 'win32' ? 'platform' : 'dev',
+    releaseUrl: releaseUrlOf,
+    log,
+    onState: (state) => {
+      updateHistory.push(state);
+      if (updateHistory.length > 50) updateHistory.shift();
+      if (win && !win.isDestroyed()) win.webContents.send('update:state', state);
+      rebuildTray?.();
+    },
+  });
+  if (UPDATE_TEST_DIR) {
+    // 自检只下载，不安装：退出时也别装
+    if (updater) updater.autoInstallOnAppQuit = false;
+    return;
+  }
+  updates.start();
+}
+
+/** 停服务、收尾，然后退出并静默安装，装完自动重新打开 */
+async function installUpdateNow() {
+  if (quitting || !updates?.canInstall()) return;
+  quitting = true;
+  await stopServer();
+  cleanupSyncAndHandles();
+  if (!updates.install()) app.quit();
+}
+
+async function trayInstallUpdate() {
+  if (!updates?.canInstall()) return;
+  const busy = await busyTaskCount();
+  if (busy > 0) {
+    const r = await dialog.showMessageBox({
+      type: 'warning',
+      buttons: [tr('重启并更新'), tr('取消')],
+      defaultId: 1,
+      cancelId: 1,
+      title: tr('重启并更新'),
+      message: tr('有 {busy} 个任务正在进行', { busy }),
+      detail: tr('重启会中止正在运行的任务。对话记录会保留，重启后可以继续。'),
+    });
+    if (r.response !== 0) return;
+  }
+  void installUpdateNow();
+}
+
+async function runUpdateTest(dir: string) {
+  mkdirSync(dir, { recursive: true });
+  const result: Record<string, unknown> = { ok: false, current: app.getVersion(), feed: process.env.CODINGBOT_TEST_UPDATE_URL ?? null };
+  const started = Date.now();
+  if (updates) {
+    await updates.check();
+    while (Date.now() - started < 5 * 60_000) {
+      const s = updates.getState();
+      if (s.status === 'ready' || s.status === 'error' || s.status === 'none' || s.status === 'disabled') break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    result.final = updates.getState();
+    result.ok = updates.getState().status === 'ready';
+  }
+  result.history = updateHistory;
+  result.ms = Date.now() - started;
+  writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2));
+  quitting = true;
+  await stopServer();
+  cleanupSyncAndHandles();
+  app.exit(result.ok ? 0 : 1);
+}
+
 async function doQuit() {
   if (quitting) return;
   quitting = true;
@@ -603,12 +725,16 @@ function createTray() {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: tr('显示主界面'), click: () => showMainWindow() },
+        ...(updates?.canInstall()
+          ? [{ label: tr('重启并更新到 {version}', { version: updates.getState().latest ?? '' }), click: () => void trayInstallUpdate() }]
+          : []),
         { type: 'separator' },
         { label: tr('退出码班'), click: () => void requestQuitConfirm() },
       ]),
     );
   };
   build();
+  rebuildTray = build;
   // 换语言：托盘菜单重建；窗口标题跟着网页的 <title> 走，不用管
   onLangChange(build);
   tray.on('click', () => showMainWindow());
@@ -690,6 +816,11 @@ async function runShots(dir: string) {
     // 设置：重新加载到 #/settings（store 启动时会读 hash 打开对话框）
     await goto('#/settings');
     await shoot('09-settings');
+    // 设置 → 关于：版本和自动更新状态（开发版里显示「开发版不检查更新」）
+    await win.webContents
+      .executeJavaScript("(() => { const b = document.querySelector('button[data-tab=about]'); b?.click(); return !!b; })()")
+      .catch(() => undefined);
+    await shoot('10-settings-about');
     result.ok = true;
   }
   result.logTail = logTail.slice(-1200);
@@ -965,6 +1096,7 @@ if (gotSingleLock) {
       : null);
     initLog();
     registerIpc();
+    setupUpdates();
     createWindow();
     createTray();
     if (EMBED_SHOT) seedEmbedTask();
@@ -972,6 +1104,7 @@ if (gotSingleLock) {
     if (SELF_TEST) void runSelfTest(SELF_TEST);
     else if (SHOTS_DIR) void runShots(SHOTS_DIR);
     else if (EMBED_SHOT) void runEmbedShot(EMBED_SHOT);
+    else if (UPDATE_TEST_DIR) void runUpdateTest(UPDATE_TEST_DIR);
   });
 
   // 退出时收掉内置浏览器桥，并删掉发现文件，避免留下能连的端口

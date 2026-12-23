@@ -11,6 +11,19 @@ contextBridge.exposeInMainWorld('codingbot', {
   openLogs: (): Promise<void> => ipcRenderer.invoke('app:openLogs'),
   /** 界面语言变了：托盘菜单、对话框、通知跟着换 */
   setLanguage: (lang: 'en' | 'zh'): Promise<void> => ipcRenderer.invoke('app:language', lang),
+  /** 自动更新：当前状态（版本、检查结果、下载进度） */
+  updateState: (): Promise<unknown> => ipcRenderer.invoke('update:state'),
+  /** 马上检查一次更新 */
+  checkForUpdates: (): Promise<unknown> => ipcRenderer.invoke('update:check'),
+  /** 重启并安装已经下载好的更新。有任务在跑且没确认时返回 busy，由界面问过用户再带 confirmed 重试 */
+  installUpdate: (confirmed: boolean): Promise<{ ok: boolean; busy?: number; error?: string }> => ipcRenderer.invoke('update:install', confirmed),
+  onUpdateState: (cb: (s: unknown) => void): (() => void) => {
+    const listener = (_e: unknown, s: unknown) => {
+      if (s && typeof s === 'object') cb(s);
+    };
+    ipcRenderer.on('update:state', listener);
+    return () => ipcRenderer.removeListener('update:state', listener);
+  },
   quitDecision: (decision: 'tray' | 'quit' | 'cancel'): Promise<void> => ipcRenderer.invoke('app:quitDecision', decision),
   onQuitPrompt: (cb: (info: { busy: number }) => void): (() => void) => {
     const listener = (_e: unknown, info: unknown) => {
