@@ -19,6 +19,32 @@ describe('keyEvents', () => {
     expect(evs[1].text).toBeUndefined();
   });
 
+  it('macOS 上全选带上编辑命令（只加在主键按下那一下），Windows、Linux 上不带', () => {
+    const mac = keyEvents('Control+A', 'darwin');
+    expect(mac.map((e) => `${e.type}:${e.key}`)).toEqual(['rawKeyDown:Control', 'rawKeyDown:a', 'keyUp:a', 'keyUp:Control']);
+    expect(mac[1].commands).toEqual(['selectAll']);
+    expect(mac.filter((e) => e.commands).length).toBe(1);
+    expect(keyEvents('Meta+A', 'darwin')[1].commands).toEqual(['selectAll']);
+    expect(keyEvents('Control+A', 'win32').some((e) => e.commands)).toBe(false);
+    expect(keyEvents('Meta+A', 'linux').some((e) => e.commands)).toBe(false);
+  });
+
+  it('macOS 上复制、剪切、粘贴、撤销、重做都对得上，其它按键不带命令', () => {
+    const cmd = (spec: string) => keyEvents(spec, 'darwin').find((e) => e.commands)?.commands ?? null;
+    expect(cmd('Meta+C')).toEqual(['copy']);
+    expect(cmd('Control+X')).toEqual(['cut']);
+    expect(cmd('cmd+v')).toEqual(['paste']);
+    expect(cmd('Control+Shift+V')).toEqual(['pasteAndMatchStyle']);
+    expect(cmd('Meta+Z')).toEqual(['undo']);
+    expect(cmd('Meta+Shift+Z')).toEqual(['redo']);
+    expect(cmd('Control+Y')).toEqual(['redo']);
+    expect(cmd('Control+B')).toBeNull();
+    expect(cmd('Alt+Meta+A')).toBeNull();
+    expect(cmd('Shift+A')).toBeNull();
+    expect(cmd('Enter')).toBeNull();
+    expect(cmd('Backspace')).toBeNull();
+  });
+
   it('Shift+Tab、方向键、F 键都认得', () => {
     expect(keyEvents('Shift+Tab')[1]).toMatchObject({ key: 'Tab', modifiers: 8 });
     expect(keyEvents('ArrowDown')[0]).toMatchObject({ key: 'ArrowDown', windowsVirtualKeyCode: 40 });

@@ -846,6 +846,8 @@ export interface KeyEventParams {
   modifiers: number;
   text?: string;
   unmodifiedText?: string;
+  /** 和按键一起交给页面执行的编辑命令（只在 macOS 上用，见 macEditCommand） */
+  commands?: string[];
 }
 
 interface KeyDef {
@@ -911,10 +913,32 @@ function charKey(ch: string, shift: boolean): KeyDef | null {
 }
 
 /**
- * 把「Enter」「Control+A」「Shift+Tab」这样的按键描述展开成 CDP 的按键事件序列。
- * 认不出来时抛错，错误文字直接给模型看。
+ * macOS 上全选、复制、粘贴、撤销这类快捷键不由网页自己处理：系统先把按键翻译成编辑命令，再交给网页执行。
+ * DevTools 协议发的按键不经过这一步，光发按键页面没反应（实测 Control+A、Meta+A 在输入框里都选不中文字）。
+ * 所以在 macOS 上给这几个组合键带上对应的编辑命令，效果和 Windows 上按 Ctrl 组合键一样；Control 和 Meta（⌘）都算。
  */
-export function keyEvents(spec: string): KeyEventParams[] {
+const MAC_EDIT_COMMANDS: Record<string, string> = {
+  KeyA: 'selectAll',
+  KeyC: 'copy',
+  KeyX: 'cut',
+  KeyV: 'paste',
+  'Shift+KeyV': 'pasteAndMatchStyle',
+  KeyZ: 'undo',
+  'Shift+KeyZ': 'redo',
+  KeyY: 'redo',
+};
+
+/** 组合键在 macOS 上对应的编辑命令：要按着 Control 或 Meta、不按 Alt，键是上表里的那几个，否则返回 null */
+export function macEditCommand(code: string, modifiers: number): string | null {
+  if ((modifiers & (2 | 4)) === 0 || (modifiers & 1) !== 0) return null;
+  return MAC_EDIT_COMMANDS[`${modifiers & 8 ? 'Shift+' : ''}${code}`] ?? null;
+}
+
+/**
+ * 把「Enter」「Control+A」「Shift+Tab」这样的按键描述展开成 CDP 的按键事件序列。
+ * macOS 上编辑类组合键另外带上编辑命令（见 macEditCommand）。认不出来时抛错，错误文字直接给模型看。
+ */
+export function keyEvents(spec: string, platform: NodeJS.Platform = process.platform): KeyEventParams[] {
   const raw = String(spec ?? '').trim();
   if (!raw) throw new Error(tr('key 不能为空，例如 Enter、Tab、Escape、Control+A'));
   const parts = raw === '+' ? ['+'] : raw.split('+').map((s) => s.trim()).filter(Boolean);
@@ -947,7 +971,9 @@ export function keyEvents(spec: string): KeyEventParams[] {
   }
   // 带 Ctrl / Alt / Meta 的组合键不产生字符输入，只发原始按键
   const printable = def.text !== undefined && (modifiers & (1 | 2 | 4)) === 0;
-  out.push(printable ? ev('keyDown', def, modifiers, def.text) : ev('rawKeyDown', def, modifiers));
+  const down = printable ? ev('keyDown', def, modifiers, def.text) : ev('rawKeyDown', def, modifiers);
+  const command = platform === 'darwin' ? macEditCommand(def.code, modifiers) : null;
+  out.push(command ? { ...down, commands: [command] } : down);
   out.push(ev('keyUp', def, modifiers));
   for (const m of [...mods].reverse()) {
     mask &= ~m.bit;
