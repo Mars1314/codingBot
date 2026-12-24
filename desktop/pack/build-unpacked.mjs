@@ -3,6 +3,7 @@
 // `UNKNOWN: unknown error, open ...maban.exe`（asar integrity 写入），复现 4 次；
 // 同一个写入单独跑却能成功，说明是它自己留下的文件句柄。这里改成确定性流程：
 //   拷贝 electron → 改 exe 名 → 打 app.asar → 写图标/版本 → 交给 electron-builder 只出 NSIS。
+import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -17,6 +18,9 @@ const root = path.resolve(here, '..', '..');
 const stage = path.join(here, 'stage');
 const out = path.join(here, 'release', 'win-unpacked');
 const electronDist = path.join(root, 'node_modules', 'electron', 'dist');
+// electron 的 npm 包（45 起）安装时不下载程序本体，第一次用到才下；刚 npm ci 完的机器（例如 GitHub Actions）还没有 dist。
+// 它自带的 install.js 在已经下好、版本对得上时直接退出，否则按 checksums.json 校验着下载、解压到 dist。
+execFileSync(process.execPath, [path.join(root, 'node_modules', 'electron', 'install.js')], { stdio: 'inherit' });
 
 for (const p of [stage, electronDist]) {
   if (!existsSync(p)) throw new Error(`缺少 ${p}`);
