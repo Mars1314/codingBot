@@ -22,7 +22,8 @@ inclusion: always
 - 四个 package.json（根目录、server、web、desktop）的版本号一起改，和标签 `vX.Y.Z` 一致。
 - CHANGELOG 的「## 未发布」改成「## vX.Y.Z — 日期」，上面留一个空的「## 未发布」。README.md、README_EN.md 下载链接里的版本号一起改。
 - 打标签前运行 `node desktop/pack/release-tools.mjs check vX.Y.Z`。
-- 先 push main，再 push 标签。安装包由 GitHub Actions 打包上传，不要手动上传，也不要上传本机打包出来的 latest.yml。
+- push 前先 `git fetch`，远端有别人的新提交就把自己没推的提交 rebase 上去再推，不改写已经推上去的提交。
+- 先 push main，再 push 标签。标签打在 GitHub Actions 手动试跑通过的那个提交上。安装包由 GitHub Actions 打包上传，不要手动上传，也不要上传本机打包出来的 latest.yml。
 - 跑完核对 Release 里有 `Maban-Setup-X.Y.Z.exe`、`.blockmap`、`latest.yml` 三个文件。
 - 已经发出去的版本有错：不改、不挪标签，发下一个版本。
 

@@ -18,7 +18,7 @@
    git tag v0.7.0
    git push origin v0.7.0
    ```
-8. 标签推上去后，GitHub Actions 的 Release 工作流（`.github/workflows/release.yml`）开始跑：检查版本号和 CHANGELOG → `npm ci` → 构建 → 测试 → 打包 → 建 Release「码班 v0.7.0」，上传 `Maban-Setup-0.7.0.exe`、`Maban-Setup-0.7.0.exe.blockmap`、`latest.yml`。【未验证：这个工作流还没在 GitHub 上跑过，第一次发版前先按下面「先试一次打包」手动跑一次】
+8. 标签推上去后，GitHub Actions 的 Release 工作流（`.github/workflows/release.yml`）开始跑：检查版本号和 CHANGELOG → `npm ci` → 构建 → 测试 → 打包 → 建 Release「码班 v0.7.0」，上传 `Maban-Setup-0.7.0.exe`、`Maban-Setup-0.7.0.exe.blockmap`、`latest.yml`。整个过程约 4 分钟。2026-12-24 用它发了 v0.7.0【已验证】。
 9. 跑完到 Releases 页面核对：三个文件都在，`latest.yml` 里是 `version: 0.7.0`，正文是 CHANGELOG 里那一节。
 10. 在装着上一版的电脑上验证：设置 → 关于 → 检查更新，应该开始下载，下完侧栏出现「重启并更新到 0.7.0」。
 
@@ -82,6 +82,8 @@
 
 2026-12-23 的实测：以 0.6.0 安装包为底，差分下载了 13.6 MB（整包 121 MB），校验通过【已验证】。对着真实的 GitHub 跑，报「v0.6.0 里没有 latest.yml」，这是对的，因为 0.6.0 的 Release 没有这个文件【已验证】。
 
+2026-12-24 发布 v0.7.0 之后，用本机打的 0.6.0 测试包（带更新功能）对着真实的 GitHub 跑：找到 v0.7.0，整包下载 121 MB 用了 38 秒，校验通过，到「可以安装」为止【已验证】。没走差分，因为 v0.6.0 的 Release 里没有 blockmap；从 0.7.0 往后升级时会走差分。
+
 安装和重启这一步不要在开发机上测：运行新安装包会覆盖这台机器上已经装好的码班。等真实发版后，在装着上一版的电脑或虚拟机上验证【未验证】。
 
 ## 四、提交和 push
@@ -92,6 +94,7 @@
 - 不提交构建产物（`dist`、`desktop/pack/release`、`desktop/pack/stage`）、截图和临时文件。
 - 两个 lockfile（`package-lock.json`、`desktop/pack/package-lock.json`）里的下载地址只能是 npm 官方源 `https://registry.npmjs.org/`。在配了私有源（例如阿里云、npmmirror）的机器上装依赖，私有地址会写进 lockfile；GitHub Actions 没有那个源的账号，`npm ci` 会报 E401（2026-12-24 第一次跑工作流就是这样失败的）。`npm test` 和 `release-tools.mjs check` 都会查，查出来就运行 `node desktop/pack/release-tools.mjs fix-lock`：只把地址换成官方源上的同一个包，integrity 不变【已验证】。
 - 主分支是 `main`，没有 `master`。不 force push main。
+- push 前先 `git fetch`：别的机器或别的人可能刚推过（2026-12-24 发版途中就有人推了一个改 README 的提交）。远端有新提交时，把自己还没推的提交 rebase 上去再推；已经推上去的提交不改写。
 - 改了 `.github/workflows/` 下的文件时，push 用的令牌要有 Workflows 读写权限（fine-grained 令牌）或 `workflow` 权限（classic 令牌），否则 GitHub 会拒收整个 push。
 - 令牌只在单条命令里临时用：不打印，不写进 remote URL、git config 或任何文件。
 - 已发布的标签不挪、不删。真要挪，先问用户，用 `--force-with-lease` 推，Release 会跟着标签走；挪完告诉用户，其他机器要 `git fetch --tags --force`。v0.6.0 在 2026-12-23 挪过一次（从 c4d4897 挪到合并提交 1c338d7）。
