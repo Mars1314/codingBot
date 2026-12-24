@@ -5,23 +5,191 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'" />
     <title>码班</title>
     <style>
-      html, body { height: 100%; margin: 0; background: #0a0a0a; color: #a3a3a3; font: 13px system-ui, 'Microsoft YaHei UI', sans-serif; }
+      /* 启动页：打工人在搬砖砌墙，服务起来就换成主界面。全用 SVG + CSS 动画：高分屏也清楚，不用另带图片，也不需要脚本。
+         一趟 2.8 秒：从砖堆拿一块砖、转身走到墙边码上去、空手走回来；墙每 4 趟（11.2 秒）码满一层再从头来。 */
+      html, body { height: 100%; margin: 0; background: #0c1118; color: #eef3f8; font: 13px system-ui, 'Microsoft YaHei UI', sans-serif; }
       .drag { position: fixed; inset: 0 0 auto 0; height: 36px; -webkit-app-region: drag; }
-      .wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; }
-      .logo { width: 44px; height: 44px; border-radius: 12px; background: #e5e5e5; color: #0a0a0a; display: grid; place-items: center; font-weight: 700; font-size: 20px; animation: breathe 1.6s ease-in-out infinite; }
-      .dots span { display: inline-block; width: 6px; height: 6px; margin: 0 3px; border-radius: 50%; background: #0ea5e9; animation: hop 1.2s infinite ease-in-out; }
-      .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
-      @keyframes breathe { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.94); opacity: .8; } }
-      @keyframes hop { 0%, 80%, 100% { transform: translateY(0); opacity: .35; } 40% { transform: translateY(-6px); opacity: 1; } }
+      .wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+      .scene { width: 440px; height: 200px; max-width: 86vw; display: block; }
+      .title { margin-top: 10px; font-size: 15px; font-weight: 600; letter-spacing: .5px; }
+      .sub { margin-top: 6px; font-size: 12px; color: #8798aa; }
+      .sub i { font-style: normal; animation: dot 1.4s infinite; }
+      .sub i:nth-child(2) { animation-delay: .2s; }
+      .sub i:nth-child(3) { animation-delay: .4s; }
+      @keyframes dot { 0%, 100% { opacity: .2; } 40% { opacity: 1; } }
+
+      /* 搬砖的人：transform-box: fill-box 让转身、抬腿都绕着自己的身体转 */
+      .walk { transform: translate(100px, 92px); animation: walk 2.8s linear infinite; }
+      .face { transform-box: fill-box; transform-origin: center; animation: face 2.8s linear infinite; }
+      .leg { transform-box: fill-box; transform-origin: 35% 0%; }
+      .leg-front { animation: leg-front 2.8s linear infinite; }
+      .leg-back { animation: leg-back 2.8s linear infinite; }
+      .bob { transform-box: fill-box; transform-origin: 50% 100%; animation: bob 2.8s linear infinite; }
+      .carry { animation: carry 2.8s step-end infinite; }
+      .empty { opacity: 0; transform-box: fill-box; transform-origin: 0% 0%; animation: empty 2.8s linear infinite; }
+      .sweat { opacity: 0; transform-box: fill-box; transform-origin: center; animation: sweat 2.8s ease-in infinite; }
+      .dust { opacity: 0; transform-box: fill-box; transform-origin: center; animation: dust 2.8s ease-out infinite; }
+      /* 墙上一块块码上去的砖：4 趟码满，最后一起淡出 */
+      .wb { opacity: 0; }
+      .wb.k0, .wb.k1 { opacity: 1; }
+      .wb.k0 { animation: w0 11.2s linear infinite; }
+      .wb.k1 { animation: w1 11.2s linear infinite; }
+      .wb.k2 { animation: w2 11.2s linear infinite; }
+      .wb.k3 { animation: w3 11.2s linear infinite; }
+
+      @keyframes walk {
+        0%, 6% { transform: translate(60px, 92px); }
+        42%, 54% { transform: translate(140px, 92px); }
+        90%, 100% { transform: translate(60px, 92px); }
+      }
+      /* 转身：先收窄到四分之一，一下翻过去再展开（不经过宽度 0，不会闪没）。到墙边码完砖转身，回到砖堆拿了砖再转身 */
+      @keyframes face {
+        0%, 52% { transform: scaleX(1); }
+        52.9% { transform: scaleX(.25); }
+        53% { transform: scaleX(-.25); }
+        54%, 94% { transform: scaleX(-1); }
+        94.9% { transform: scaleX(-.25); }
+        95% { transform: scaleX(.25); }
+        96%, 100% { transform: scaleX(1); }
+      }
+      @keyframes leg-front {
+        0%, 6% { transform: rotate(0deg); }
+        9% { transform: rotate(26deg); } 15% { transform: rotate(-26deg); } 21% { transform: rotate(26deg); }
+        27% { transform: rotate(-26deg); } 33% { transform: rotate(26deg); } 39% { transform: rotate(-26deg); }
+        42%, 54% { transform: rotate(0deg); }
+        57% { transform: rotate(26deg); } 63% { transform: rotate(-26deg); } 69% { transform: rotate(26deg); }
+        75% { transform: rotate(-26deg); } 81% { transform: rotate(26deg); } 87% { transform: rotate(-26deg); }
+        90%, 100% { transform: rotate(0deg); }
+      }
+      @keyframes leg-back {
+        0%, 6% { transform: rotate(0deg); }
+        9% { transform: rotate(-26deg); } 15% { transform: rotate(26deg); } 21% { transform: rotate(-26deg); }
+        27% { transform: rotate(26deg); } 33% { transform: rotate(-26deg); } 39% { transform: rotate(26deg); }
+        42%, 54% { transform: rotate(0deg); }
+        57% { transform: rotate(-26deg); } 63% { transform: rotate(26deg); } 69% { transform: rotate(-26deg); }
+        75% { transform: rotate(26deg); } 81% { transform: rotate(-26deg); } 87% { transform: rotate(26deg); }
+        90%, 100% { transform: rotate(0deg); }
+      }
+      /* 迈步时身子一高一低；码砖、拿砖时弯一下腰 */
+      @keyframes bob {
+        0%, 6% { transform: translate(0, 0); }
+        9%, 15%, 21%, 27%, 33%, 39% { transform: translate(0, 1px); }
+        12%, 18%, 24%, 30%, 36% { transform: translate(0, -.8px); }
+        42% { transform: translate(0, 0); }
+        45% { transform: translate(1.2px, 1.6px) rotate(7deg); }
+        49%, 54% { transform: translate(0, 0); }
+        57%, 63%, 69%, 75%, 81%, 87% { transform: translate(0, 1px); }
+        60%, 66%, 72%, 78%, 84% { transform: translate(0, -.8px); }
+        90% { transform: translate(0, 0); }
+        92% { transform: translate(1px, 1.8px) rotate(8deg); }
+        94%, 100% { transform: translate(0, 0); }
+      }
+      @keyframes carry { 0% { opacity: 1; } 46% { opacity: 0; } 92% { opacity: 1; } }
+      @keyframes empty {
+        0%, 45.9% { opacity: 0; transform: rotate(0deg); }
+        46%, 54% { opacity: 1; transform: rotate(0deg); }
+        57% { transform: rotate(-22deg); } 63% { transform: rotate(22deg); } 69% { transform: rotate(-22deg); }
+        75% { transform: rotate(22deg); } 81% { transform: rotate(-22deg); } 87% { transform: rotate(22deg); }
+        90%, 91.9% { opacity: 1; transform: rotate(0deg); }
+        92%, 100% { opacity: 0; }
+      }
+      @keyframes sweat {
+        0%, 14% { opacity: 0; transform: translate(0, 0); }
+        20% { opacity: 1; transform: translate(0, 0); }
+        34%, 100% { opacity: 0; transform: translate(-1px, 5px); }
+      }
+      @keyframes dust {
+        0%, 45% { opacity: 0; transform: scale(.4); }
+        48% { opacity: .9; transform: scale(.9); }
+        62%, 100% { opacity: 0; transform: scale(1.5); }
+      }
+      @keyframes w0 { 0%, 11.4% { opacity: 0; transform: translateY(-6px); } 12.4% { opacity: 1; transform: translateY(0); } 96% { opacity: 1; } 100% { opacity: 0; } }
+      @keyframes w1 { 0%, 36.4% { opacity: 0; transform: translateY(-6px); } 37.4% { opacity: 1; transform: translateY(0); } 96% { opacity: 1; } 100% { opacity: 0; } }
+      @keyframes w2 { 0%, 61.4% { opacity: 0; transform: translateY(-6px); } 62.4% { opacity: 1; transform: translateY(0); } 96% { opacity: 1; } 100% { opacity: 0; } }
+      @keyframes w3 { 0%, 86.4% { opacity: 0; transform: translateY(-6px); } 87.4% { opacity: 1; transform: translateY(0); } 96% { opacity: 1; } 100% { opacity: 0; } }
       @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
     </style>
   </head>
   <body>
     <div class="drag"></div>
     <div class="wrap">
-      <div class="logo">班</div>
-      <div class="dots"><span></span><span></span><span></span></div>
-      <div>正在启动服务…</div>
+      <svg class="scene" viewBox="0 0 220 100" role="img" aria-label="打工人正在搬砖">
+        <defs>
+          <symbol id="brick" viewBox="0 0 18 7.5">
+            <rect width="18" height="7.5" rx="1.5" fill="#d26b4c" />
+            <rect x="1.5" y="1" width="15" height="1.3" rx=".65" fill="#ec9273" opacity=".75" />
+            <rect y="6.2" width="18" height="1.3" rx=".65" fill="#a84f36" opacity=".55" />
+          </symbol>
+        </defs>
+
+        <!-- 地面 -->
+        <rect x="4" y="92" width="212" height="1.8" rx=".9" fill="#abc7e1" opacity=".16" />
+
+        <!-- 左边的砖堆 -->
+        <use href="#brick" x="10" y="84.5" width="18" height="7.5" />
+        <use href="#brick" x="29" y="84.5" width="18" height="7.5" />
+        <use href="#brick" x="19.5" y="76" width="18" height="7.5" />
+
+        <!-- 右边的墙：下面两层是现成的，上面四块一趟一块码上去 -->
+        <use href="#brick" x="160" y="84.5" width="18" height="7.5" />
+        <use href="#brick" x="179" y="84.5" width="18" height="7.5" />
+        <use href="#brick" x="198" y="84.5" width="18" height="7.5" />
+        <use href="#brick" x="169.5" y="76" width="18" height="7.5" />
+        <use href="#brick" x="188.5" y="76" width="18" height="7.5" />
+        <use class="wb k0" href="#brick" x="160" y="67.5" width="18" height="7.5" />
+        <use class="wb k1" href="#brick" x="179" y="67.5" width="18" height="7.5" />
+        <use class="wb k2" href="#brick" x="198" y="67.5" width="18" height="7.5" />
+        <use class="wb k3" href="#brick" x="169.5" y="59" width="18" height="7.5" />
+        <!-- 码砖时扬起的灰 -->
+        <g class="dust" fill="#abc7e1">
+          <circle cx="159" cy="72" r="2" opacity=".5" />
+          <circle cx="155" cy="75" r="1.4" opacity=".4" />
+          <circle cx="162" cy="66" r="1.2" opacity=".35" />
+        </g>
+
+        <!-- 打工人：以脚底中点为原点画，朝右走 -->
+        <g class="walk">
+          <ellipse cx="0" cy="1" rx="11" ry="2" fill="#000" opacity=".35" />
+          <g class="face">
+            <!-- 左右对称的透明框：让转身以身体中线为轴 -->
+            <rect x="-26" y="-48" width="52" height="49" fill="none" />
+            <g class="leg leg-back">
+              <rect x="-2.6" y="-15" width="5.2" height="14" rx="2.4" fill="#26364a" />
+              <rect x="-2.8" y="-3.2" width="8" height="3.2" rx="1.6" fill="#141c26" />
+            </g>
+            <g class="bob">
+              <!-- 身子：工装背心 + 反光条 -->
+              <rect x="-7" y="-31" width="14" height="18" rx="4.5" fill="#54dfc3" />
+              <rect x="-7" y="-23.4" width="14" height="2.2" fill="#e8fffa" opacity=".85" />
+              <!-- 空手往回走时甩的胳膊（画在身子前面） -->
+              <g class="empty">
+                <path d="M0.5 -28 L1.5 -19.5" stroke="#3fbea4" stroke-width="3.4" stroke-linecap="round" />
+                <circle cx="1.6" cy="-18.6" r="1.8" fill="#f3c9a5" />
+              </g>
+              <!-- 头和安全帽 -->
+              <circle cx="1.5" cy="-37" r="6" fill="#f3c9a5" />
+              <circle cx="5" cy="-35.8" r=".95" fill="#16202b" />
+              <circle cx="3.4" cy="-33.4" r="1.1" fill="#f19b8b" opacity=".6" />
+              <path d="M-5.6 -38.4 A7.1 7.1 0 0 1 8.6 -38.4 Z" fill="#f1efe6" />
+              <rect x="0.6" y="-45.2" width="1.7" height="5.6" rx=".85" fill="#cfccc0" />
+              <rect x="-6.6" y="-39.6" width="17.6" height="2.4" rx="1.2" fill="#f1efe6" />
+              <path class="sweat" d="M-8 -41.5 q-1.7 2.7 0 3.7 q1.7 -1 0 -3.7 Z" fill="#8fd3ff" />
+              <!-- 搬着砖：胳膊往前伸、砖、手 -->
+              <g class="carry">
+                <path d="M0.5 -28 L10.5 -26.8" stroke="#3fbea4" stroke-width="3.4" stroke-linecap="round" />
+                <use href="#brick" x="5.5" y="-33.6" width="17" height="7.1" />
+                <circle cx="11.2" cy="-26.6" r="1.9" fill="#f3c9a5" />
+              </g>
+            </g>
+            <g class="leg leg-front">
+              <rect x="-2.6" y="-15" width="5.2" height="14" rx="2.4" fill="#31465e" />
+              <rect x="-2.8" y="-3.2" width="8" height="3.2" rx="1.6" fill="#18212d" />
+            </g>
+          </g>
+        </g>
+      </svg>
+      <div class="title">打工人正在搬砖</div>
+      <div class="sub">正在启动服务<i>.</i><i>.</i><i>.</i></div>
     </div>
   </body>
 </html>
