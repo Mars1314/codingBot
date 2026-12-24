@@ -10,8 +10,9 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-2563eb.svg)](https://github.com/Mars1314/codingBot/releases/latest)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.19-339933.svg)](package.json)
 [![Community](https://img.shields.io/badge/Community-opengg.site%2Fgroup-4f46e5.svg)](https://opengg.site/group/)
+[![Discord](https://img.shields.io/badge/Discord-MarsTools-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/yjANWRfWHu)
 
-[Download Windows Installer (`v0.7.0`)](https://github.com/Mars1314/codingBot/releases/latest) · [Try Demo (No API Key)](#try-parallel-dispatch-locally-no-api-key) · [Docs](docs/README.md) · [MCP Guide](docs/mcp-guide.md) · [Community](https://opengg.site/group/)
+[Download Windows Installer (`v0.7.0`)](https://github.com/Mars1314/codingBot/releases/latest) · [Try Demo (No API Key)](#try-parallel-dispatch-locally-no-api-key) · [Docs](docs/README.md) · [MCP Guide](docs/mcp-guide.md) · [Community](https://opengg.site/group/) · [Discord](https://discord.gg/yjANWRfWHu)
 
 <p align="center">
   <img src="docs/screenshots/06-task-wide-1280.png" alt="Maban desktop workspace with task checklist and parallel workers" width="100%" />
