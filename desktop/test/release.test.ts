@@ -53,6 +53,10 @@ describe('发布工具', () => {
   it('程序里的 app-update.yml：仓库和 electron-builder.yml 的 publish 一致，缓存目录和 electron-builder 的算法一致', () => {
     const publish = readPublishConfig(read('desktop/pack/electron-builder.yml'));
     expect(publish).toEqual({ provider: 'github', owner: UPDATE_REPO.owner, repo: UPDATE_REPO.repo });
+    // GitHub Actions 的 Windows 机器检出的文件是 CRLF，打包脚本也要读得出来（2026-12-24 第一次在那里跑测试时就挂在这）
+    const crlf = read('desktop/pack/electron-builder.yml').replace(/\r?\n/g, '\r\n');
+    expect(crlf).toContain('\r\n');
+    expect(readPublishConfig(crlf)).toEqual(publish);
     // 打进安装包的 package.json 名字是 codingbot（见 stage.mjs）；electron-builder 的缓存目录是小写名字 + -updater
     expect(read('desktop/pack/stage.mjs')).toContain("name: 'codingbot'");
     expect(updaterCacheDirName('codingbot')).toBe('codingbot-updater');

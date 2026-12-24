@@ -46,7 +46,9 @@ export function releaseNotes(changelog, tag) {
 
 /** electron-builder.yml 里的 publish（只认 github，取 owner / repo） */
 export function readPublishConfig(yml) {
-  const block = String(yml).match(/^publish:\s*\n((?:[ \t]+.*\n?)+)/m)?.[1] ?? '';
+  // Windows 上 git 检出的文件可能是 CRLF（GitHub Actions 的 Windows 机器就是），先统一换行：正则里的 . 不匹配 \r
+  const text = String(yml).replace(/\r\n?/g, '\n');
+  const block = text.match(/^publish:\s*\n((?:[ \t]+.*\n?)+)/m)?.[1] ?? '';
   const get = (k) => block.match(new RegExp(`^\\s+${k}:\\s*['"]?([^'"\\s#]+)`, 'm'))?.[1] ?? null;
   const provider = get('provider');
   const owner = get('owner');
