@@ -4,11 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { UPDATE_REPO } from '../src/updater.js';
 // @ts-expect-error 打包脚本是纯 JS（.mjs），没有类型声明
-import { appUpdateYml, checkVersions, readPublishConfig, releaseAssets, releaseNotes, updaterCacheDirName, versionOfTag } from '../pack/release-tools.mjs';
+import { LOCKFILES, appUpdateYml, checkVersions, privateResolved, readPublishConfig, releaseAssets, releaseNotes, toPublicRegistry, updaterCacheDirName, versionOfTag } from '../pack/release-tools.mjs';
 
 /**
  * 发布流程的几道检查：标签和版本号对得上、Release 正文从 CHANGELOG 取、
- * 程序里的 app-update.yml 和 electron-builder.yml 的 publish 一致（不一致的话装好的程序去错的地方找更新）。
+ * 程序里的 app-update.yml 和 electron-builder.yml 的 publish 一致（不一致的话装好的程序去错的地方找更新）、
+ * lockfile 只用 npm 官方源（GitHub Actions 没有私有源的账号）。
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -73,6 +74,36 @@ describe('发布工具', () => {
   it('桌面版主进程的运行时依赖（electron-updater）会打进安装包', () => {
     expect(read('desktop/pack/stage.mjs')).toContain('...(dpkg.dependencies ?? {})');
     expect(JSON.parse(read('desktop/package.json')).dependencies['electron-updater']).toBeTruthy();
+  });
+
+  it('lockfile 里的包都从 npm 官方源下载：本机配了私有源时 npm install 会写进私有地址，GitHub Actions 的 npm ci 会报 E401', () => {
+    for (const f of LOCKFILES) {
+      const bad = privateResolved(JSON.parse(read(f)));
+      expect(bad, `${f} 里有私有源的地址，运行 node desktop/pack/release-tools.mjs fix-lock`).toEqual([]);
+    }
+  });
+
+  it('fix-lock：私有源地址换成官方源上的同一个包，校验和不动，认不出的原样留着', () => {
+    const lock = {
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'x' },
+        'node_modules/a': { version: '1.0.0', resolved: 'https://packages.aliyun.com/abc/npm/npm-registry/a/-/a-1.0.0.tgz', integrity: 'sha512-x' },
+        'node_modules/@s/b': { version: '2.0.0', resolved: 'https://registry.npmmirror.com/@s/b/-/b-2.0.0.tgz' },
+        'node_modules/c': { version: '3.0.0', resolved: 'https://registry.npmjs.org/c/-/c-3.0.0.tgz' },
+        'node_modules/d': { version: '4.0.0', resolved: 'https://example.com/d.zip' },
+        'node_modules/w': { resolved: 'desktop', link: true },
+      },
+    };
+    const r = toPublicRegistry(lock);
+    expect(r.changed).toBe(2);
+    expect(r.lock.packages['node_modules/a']).toEqual({ version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: 'sha512-x' });
+    expect(r.lock.packages['node_modules/@s/b'].resolved).toBe('https://registry.npmjs.org/@s/b/-/b-2.0.0.tgz');
+    expect(r.lock.packages['node_modules/w'].resolved).toBe('desktop');
+    expect(r.unknown).toEqual(['node_modules/d: https://example.com/d.zip']);
+    expect(privateResolved(r.lock)).toEqual([['node_modules/d', 'https://example.com/d.zip']]);
+    // 传进来的对象不动
+    expect(lock.packages['node_modules/a'].resolved).toContain('packages.aliyun.com');
   });
 
   it('GitHub Actions：推 v 开头的标签才发布，发布前先检查版本、跑测试', () => {

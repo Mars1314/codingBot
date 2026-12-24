@@ -41,6 +41,7 @@
   git tag v0.7.0
   git push origin v0.7.0
   ```
+- 「安装依赖」报 `npm error code E401`：lockfile 里有私有源的地址，见第四节的 lockfile 规则。
 - 最后上传那一步失败（例如网络问题）：在 Actions 里 Re-run。Release 已经存在时，会覆盖上传三个文件并更新正文。
 - Release 已经发出去了，内容有错：不要改这个版本，也不要挪它的标签（可能已经有人下载或自动更新过了），修好后发下一个版本。
 
@@ -89,6 +90,7 @@
 - 用户能感觉到的改动写进 CHANGELOG.md 的「## 未发布」，分「新增 / 改进 / 修复」，写清行为和数字。
 - 提交信息用中文：功能写 `feat: …`，修复写 `fix: …`，文档写 `docs: …`，发版写 `vX.Y.Z：版本号升级与 CHANGELOG 定版`。正文写改了什么、怎么验证的。
 - 不提交构建产物（`dist`、`desktop/pack/release`、`desktop/pack/stage`）、截图和临时文件。
+- 两个 lockfile（`package-lock.json`、`desktop/pack/package-lock.json`）里的下载地址只能是 npm 官方源 `https://registry.npmjs.org/`。在配了私有源（例如阿里云、npmmirror）的机器上装依赖，私有地址会写进 lockfile；GitHub Actions 没有那个源的账号，`npm ci` 会报 E401（2026-12-24 第一次跑工作流就是这样失败的）。`npm test` 和 `release-tools.mjs check` 都会查，查出来就运行 `node desktop/pack/release-tools.mjs fix-lock`：只把地址换成官方源上的同一个包，integrity 不变【已验证】。
 - 主分支是 `main`，没有 `master`。不 force push main。
 - 改了 `.github/workflows/` 下的文件时，push 用的令牌要有 Workflows 读写权限（fine-grained 令牌）或 `workflow` 权限（classic 令牌），否则 GitHub 会拒收整个 push。
 - 令牌只在单条命令里临时用：不打印，不写进 remote URL、git config 或任何文件。

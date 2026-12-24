@@ -2,8 +2,9 @@
 //   node release-tools.mjs check v0.7.0   检查标签和各 package.json 的版本一致、CHANGELOG 里有这一节
 //   node release-tools.mjs notes v0.7.0   从 CHANGELOG 取这一版的说明（GitHub Release 正文）
 //   node release-tools.mjs assets         列出要上传到 Release 的文件（安装包、blockmap、latest.yml）
+//   node release-tools.mjs fix-lock       把 lockfile 里私有源的下载地址换成 npm 官方源（GitHub Actions 只能用官方源）
 // 函数单独导出，desktop/test/release.test.ts 直接测。
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -67,6 +68,39 @@ export function appUpdateYml(publish, cacheDirName) {
   return `owner: ${publish.owner}\nrepo: ${publish.repo}\nprovider: ${publish.provider}\nupdaterCacheDirName: ${cacheDirName}\n`;
 }
 
+/** npm 官方源：lockfile 里的下载地址都要在这里。GitHub Actions 没有私有源的账号，用了私有源的地址 npm ci 会报 E401 */
+export const PUBLIC_REGISTRY = 'https://registry.npmjs.org/';
+/** GitHub Actions 里 npm ci 用到的 lockfile */
+export const LOCKFILES = ['package-lock.json', 'desktop/pack/package-lock.json'];
+
+/** lockfile 里不在 npm 官方源的下载地址：[包, 地址] */
+export function privateResolved(lock) {
+  return Object.entries(lock?.packages ?? {})
+    .filter(([, e]) => typeof e?.resolved === 'string' && /^https?:\/\//.test(e.resolved) && !e.resolved.startsWith(PUBLIC_REGISTRY))
+    .map(([k, e]) => [k, e.resolved]);
+}
+
+/**
+ * 把私有源（例如 packages.aliyun.com、npmmirror）的下载地址换成官方源上的同一个包：
+ * …/<包名>/-/<文件>.tgz → https://registry.npmjs.org/<包名>/-/<文件>.tgz。integrity 不动，npm ci 照样核对下载的包。
+ * 认不出格式的地址原样留着，放进 unknown。不改传进来的对象。
+ */
+export function toPublicRegistry(lock) {
+  const out = structuredClone(lock);
+  let changed = 0;
+  const unknown = [];
+  for (const [key, e] of privateResolved(out)) {
+    const m = e.match(/\/((?:@[^/]+\/)?[^/@][^/]*)\/-\/([^/?#]+\.tgz)$/);
+    if (!m) {
+      unknown.push(`${key}: ${e}`);
+      continue;
+    }
+    out.packages[key].resolved = `${PUBLIC_REGISTRY}${m[1]}/-/${m[2]}`;
+    changed++;
+  }
+  return { lock: out, changed, unknown };
+}
+
 /** 要上传到 Release 的文件（electron-builder 输出到 release/） */
 export function releaseAssets(version, dir = path.join(here, 'release')) {
   const exe = `Maban-Setup-${version}.exe`;
@@ -79,6 +113,10 @@ if (cmd && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const problems = checkVersions(arg);
     const notes = releaseNotes(readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8'), arg);
     if (!notes) problems.push(`CHANGELOG.md 里没有「## v${versionOfTag(arg)}」这一节`);
+    for (const f of LOCKFILES) {
+      const bad = privateResolved(JSON.parse(readFileSync(path.join(ROOT, f), 'utf8')));
+      if (bad.length) problems.push(`${f} 里有 ${bad.length} 个包不是从 npm 官方源下载的（例如 ${bad[0][1]}），GitHub Actions 装不了；先运行 node desktop/pack/release-tools.mjs fix-lock`);
+    }
     if (problems.length) {
       console.error(`不能发布 ${arg}：\n- ${problems.join('\n- ')}`);
       process.exit(1);
@@ -100,8 +138,23 @@ if (cmd && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
       process.exit(1);
     }
     process.stdout.write(files.join('\n') + '\n');
+  } else if (cmd === 'fix-lock') {
+    let unknown = 0;
+    for (const f of LOCKFILES) {
+      const file = path.join(ROOT, f);
+      const raw = readFileSync(file, 'utf8');
+      const r = toPublicRegistry(JSON.parse(raw));
+      unknown += r.unknown.length;
+      for (const u of r.unknown) console.error(`${f}：认不出的下载地址，没改：${u}`);
+      if (r.changed) {
+        const text = JSON.stringify(r.lock, null, 2) + '\n';
+        writeFileSync(file, raw.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text, 'utf8');
+      }
+      console.log(`${f}：换了 ${r.changed} 个下载地址`);
+    }
+    if (unknown) process.exit(1);
   } else {
-    console.error('用法：node release-tools.mjs check|notes <标签>，或 node release-tools.mjs assets');
+    console.error('用法：node release-tools.mjs check|notes <标签>，或 node release-tools.mjs assets|fix-lock');
     process.exit(2);
   }
 }

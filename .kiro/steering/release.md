@@ -15,6 +15,7 @@ inclusion: always
 - `npm run typecheck`、`npm test`、`npm run build` 都通过才提交。偶发失败要重跑确认，不能跳过。
 - 用户能感觉到的改动写进 `CHANGELOG.md` 的「## 未发布」（新增 / 改进 / 修复），用中文写清行为和数字。
 - 不提交构建产物（`dist`、`desktop/pack/release`、`desktop/pack/stage`）、截图和临时文件。
+- lockfile（`package-lock.json`、`desktop/pack/package-lock.json`）里的包只能从 npm 官方源（registry.npmjs.org）下载。本机 npm 配了私有源，装过依赖后私有地址会写进 lockfile，GitHub Actions 的 `npm ci` 会报 E401。`npm test` 会查出来，按提示运行 `node desktop/pack/release-tools.mjs fix-lock`。
 - 提交信息用中文：`feat: …`、`fix: …`、`docs: …`；发版写 `vX.Y.Z：版本号升级与 CHANGELOG 定版`。先写进 UTF-8（无 BOM）临时文件，再 `git commit -F`。
 
 ## 发版（步骤见 docs/RELEASING.md 第一节）
