@@ -70,8 +70,16 @@ export function findBrowserBridge(): BrowserBridge | null {
 const NO_BRIDGE_HINT =
   '这台机器上没有可用的内置浏览器（内置浏览器由桌面版提供）。可以改用 run_check 做静态检查，或让用户自己在界面里打开看。';
 
-const DESCRIPTION = `操作内置浏览器。页面显示在用户看得见的浏览器面板里（每个会话一个独立浏览器，Cookie 和登录态与其它会话互不共享；你有自己的标签页，不会和别的工人抢页面）。
+const DESCRIPTION = `操作内置浏览器。页面显示在用户看得见的浏览器面板里（外网网站的登录状态所有会话共用，用户登录过的网站你打开就是登录着的；本机和内网地址（localhost、127.0.0.1、192.168.x.x 等）每个会话各用各的 Cookie；你有自己的标签页，不会和别的工人抢页面）。
 用法：先 open 打开网址，返回里有「可操作元素」列表，每个元素前面的 [编号] 就是 ref；再用 click / type / select 按 ref 操作。每次操作后都会返回新的元素列表，页面变了就用新编号。
+做法（一步一步来，每步都核对）：
+1. 每次 click / type / select / press 都带上 intent：一句话说这一步要达到什么，例如「给文章加上『浏览器插件』标签」。它显示在页面上的指针旁边，用户看得懂你在干什么。
+2. 做完先看返回里的「这一步之后的变化」：该弹出的弹窗、下拉选项、提示有没有出现，有没有报错。写着「页面看不出变化」就是没点中或者还没加载完：先 screenshot 看一眼或 wait 一下，别对同一处连点。
+3. 结果不对就撤掉重来：填错了重新 type（默认先清空）；标签、选项加错了点它的 ×（列表里写成 "× · 标签名"）去掉；弹窗开错了 press Escape；跳错了页面 back。
+4. 列表开头有「弹窗 / 浮层」时先处理最上面的那个，它里面的元素排在最前；别去点被它盖住的东西。
+5. 自己画的下拉框、标签选择器：先 click 打开，再从「新出现的元素」里点选项；带联想的输入框 type 之后等候选项出来再点，不要直接按回车碰运气。
+6. 发布、提交、付款、删除这类撤不回的操作：先 screenshot 核对要提交的内容，没问题再点，点完看提示或地址确认成功了。
+7. 要登录、扫码、输验证码时停下来，请用户在浏览器面板里自己操作（面板上有「我来接手」），不要猜账号密码。用户接手期间浏览器会拒绝你的操作，这时别再调用，等用户交还。
 - open：url 必填。可以打开外网，也可以打开自己在本地启动的服务（如 http://127.0.0.1:5173/）。默认附一张截图。
 - snapshot：重新读一遍页面（元素编号、滚动位置、正文摘录）。
 - click：ref / label（看得见的文字）/ selector（CSS）三选一，或者 x、y 坐标（截图上的像素位置）。被弹窗挡住时会报出来，不会盲点；double=true 双击。
@@ -111,6 +119,8 @@ interface BridgeReply {
   title?: string;
   message?: string;
   page?: string;
+  /** 这一步之后页面变了什么（桌面版已经排好版的几行字） */
+  changes?: string;
   text?: string;
   tabOwner?: string;
   viewport?: { width?: number; height?: number };
@@ -157,6 +167,9 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
       height: Type.Optional(Type.Number({ description: 'open / screenshot 用：截图视口高度' })),
       waitMs: Type.Optional(Type.Number({ description: 'open 用：打开后再多等多久（毫秒），页面有动画时可加大' })),
       screenshot: Type.Optional(Type.Boolean({ description: '这一步做完要不要附截图；open / screenshot 默认要，其它默认不要' })),
+      intent: Type.Optional(
+        Type.String({ description: '这一步要达到什么，一句话（不超过 40 字），例如「搜索框里输入关键词找到浏览器插件标签」。显示在页面上的指针旁边给用户看' }),
+      ),
     }),
     executionMode: 'sequential',
     execute: async (_id, params, signal) => {
@@ -181,7 +194,7 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
       if (scope.runId) body.runId = scope.runId;
       const label = ctx.actorLabel?.();
       if (label) body.actorLabel = label;
-      for (const k of ['url', 'ref', 'label', 'selector', 'text', 'value', 'key', 'direction', 'amount', 'x', 'y', 'double', 'force', 'clear', 'submit', 'ms', 'timeoutMs', 'width', 'height', 'waitMs', 'screenshot']) {
+      for (const k of ['url', 'ref', 'label', 'selector', 'text', 'value', 'key', 'direction', 'amount', 'x', 'y', 'double', 'force', 'clear', 'submit', 'ms', 'timeoutMs', 'width', 'height', 'waitMs', 'screenshot', 'intent']) {
         if (p[k] !== undefined) body[k] = p[k];
       }
 
@@ -226,6 +239,8 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
         }
 
         const lines = [`${data.message ?? ACTION_TEXT[action]}（${data.tabOwner ? `${data.tabOwner}的标签页，` : ''}用户在浏览器面板里看得到）`];
+        // 先说变了什么，再给完整的页面摘要：模型先核对这一步有没有达到目的
+        if (typeof data.changes === 'string' && data.changes.trim()) lines.push(data.changes.trim());
         if (pageText) lines.push(pageText);
         const withImage = !!(imageB64 && meta && ctx.imagesOk?.());
         if (meta) {

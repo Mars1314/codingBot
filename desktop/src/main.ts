@@ -19,6 +19,10 @@ import type { UpdateState, UpdaterLike } from './updater.js';
 // ------------------------------------------------------------------ 布局：开发时在仓库里，打包后在 resources/app 里
 // 截图自检在部分显卡上会因 GPU 合成报 UnknownVizError；关掉硬件加速最稳定（不影响正常使用）
 if (process.argv.some((a) => a.startsWith('--shots='))) app.disableHardwareAcceleration();
+// Windows 上，窗口被别的窗口整个挡住时 Chromium 把它当成看不见，停掉画面：浏览器面板里的网页收不到真实鼠标事件、
+// 截不了图（实测每次点击卡 5 秒、点不上）。码班要在你用别的软件时替你操作网页，所以关掉这个遮挡计算。
+// 代价是窗口被挡住时界面上的动画照常画，空闲时没有额外开销
+if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 const packagedServer = path.join(__dirname, '..', 'server', 'index.js');
 const PACKAGED = existsSync(packagedServer);
 const SERVER_ENTRY = PACKAGED ? packagedServer : path.join(__dirname, '..', '..', 'server', 'dist', 'index.js');
@@ -135,6 +139,7 @@ async function reportBrowserAction(ev: SessionBrowserEvent): Promise<void> {
         ...(ev.actor ? { actor: ev.actor } : {}),
         ...(ev.tabId ? { tabId: ev.tabId } : {}),
         ...(typeof ev.ok === 'boolean' ? { ok: ev.ok } : {}),
+        ...(ev.intent ? { intent: ev.intent } : {}),
       }),
     });
   } catch {
@@ -479,6 +484,22 @@ function registerIpc() {
       if (op !== 'select' && op !== 'close' && op !== 'new') return { ok: false, error: tr('不认识的操作') };
       try {
         return browsers.tabOp(taskId, op, typeof o.tabId === 'string' ? o.tabId : undefined);
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    }),
+  );
+  /** 「我来接手」/「交还」：接手期间模型的浏览器操作一律被拒 */
+  ipcMain.handle(
+    'browser:takeover',
+    guard((_e, raw: unknown) => {
+      if (!browsers) return { ok: false, error: tr('内置浏览器没有启动') };
+      const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const taskId = String(o.taskId ?? '').trim();
+      if (!taskId) return { ok: false, error: tr('缺少会话 id') };
+      if (typeof o.on !== 'boolean') return { ok: false, error: tr('不认识的操作') };
+      try {
+        return browsers.setTakeover(taskId, o.on);
       } catch (e) {
         return { ok: false, error: (e as Error).message };
       }
@@ -978,11 +999,57 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
     const snap = await act('snapshot', { action: 'snapshot' });
     result.snapshotHead = snap?.page.split('\n').slice(0, 12).join('\n') ?? null;
     const emailRef = Number(/\[(\d+)\] textbox "邮箱"/.exec(snap?.page ?? '')?.[1] ?? NaN);
-    await act('type-email', { action: 'type', target: Number.isFinite(emailRef) ? { ref: emailRef } : { label: '邮箱' }, text: 'demo@maban.dev' });
-    await act('type-name', { action: 'type', target: { label: '昵称' }, text: '码班' });
-    const clicked = await act('click-submit', { action: 'click', target: { label: '提交注册' }, screenshot: true });
+    await act('type-email', { action: 'type', target: Number.isFinite(emailRef) ? { ref: emailRef } : { label: '邮箱' }, text: 'demo@maban.dev', intent: '填邮箱' });
+    await act('type-name', { action: 'type', target: { label: '昵称' }, text: '码班', intent: '填昵称' });
+    const clicked = await act('click-submit', { action: 'click', target: { label: '提交注册' }, screenshot: true, intent: '提交注册，看提示对不对' });
     result.afterSubmit = /注册成功：demo@maban\.dev/.test(clicked?.page ?? '');
+    result.changesAfterSubmit = clicked?.changes ?? null;
     await save('01-split-1360');
+
+    // 1b) 用户在面板上点「我来接手」：模型的操作被拒（423），面板写明模型已暂停；点「交还」恢复
+    const clickButton = (re: string) => js(`(() => { const b = [...document.querySelectorAll('[data-browser-pane] button')].find((x) => ${re}.test(x.textContent || '')); b?.click(); return !!b; })()`);
+    result.takeoverButton = await clickButton('/我来接手|Take over/');
+    await sleep(600);
+    const refused = await mgr
+      .act({ taskId, actor: { scope: 'supervisor' }, action: 'snapshot' })
+      .then(() => 0, (e: { status?: number }) => e.status ?? -1);
+    result.takeoverRefused = mgr.getState(taskId).takeover && refused === 423;
+    await save('01b-takeover');
+    result.handBackButton = await clickButton('/交还|Hand back/');
+    await sleep(600);
+    result.handedBack = !mgr.getState(taskId).takeover;
+
+    // 1c) 窗口被别的窗口整个挡住时（你在用别的软件），面板里的网页照样收得到真实鼠标点击
+    const wb = win.getBounds();
+    const cover = new BrowserWindow({
+      x: wb.x - 20,
+      y: wb.y - 20,
+      width: wb.width + 40,
+      height: wb.height + 40,
+      show: false,
+      frame: false,
+      alwaysOnTop: true,
+      focusable: false,
+      skipTaskbar: true,
+      backgroundColor: '#333333',
+    });
+    await cover.loadURL('about:blank').catch(() => undefined);
+    cover.showInactive();
+    await sleep(1500);
+    await act('covered-type', { action: 'type', target: { label: '邮箱' }, text: 'covered@maban.dev' });
+    const covered = await act('covered-click', { action: 'click', target: { label: '提交注册' } });
+    result.coveredClick = { ok: /注册成功：covered@maban\.dev/.test(covered?.page ?? ''), trusted: !!covered && !/页面脚本模拟|page script/.test(covered.message) };
+    cover.destroy();
+    await sleep(500);
+    // 1d) 窗口最小化时也一样
+    win.minimize();
+    await sleep(1200);
+    await act('minimized-type', { action: 'type', target: { label: '邮箱' }, text: 'mini@maban.dev' });
+    const mini = await act('minimized-click', { action: 'click', target: { label: '提交注册' } });
+    result.minimizedClick = /注册成功：mini@maban\.dev/.test(mini?.page ?? '');
+    win.restore();
+    win.showInactive();
+    await sleep(900);
 
     // 2) 几种窗口宽度
     for (const [w, h] of [[1280, 800], [1600, 900], [1920, 1080]] as const) {
@@ -1014,6 +1081,10 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
     await act('hidden-type', { action: 'type', target: { label: '邮箱' }, text: 'hidden@maban.dev', submit: true });
     const hiddenShot = await act('hidden-screenshot', { action: 'screenshot' });
     result.hiddenWorks = /注册成功：hidden@maban\.dev/.test(hiddenShot?.page ?? '') && !!hiddenShot?.shot;
+    // 面板收着时点击：页面不出画面，真实鼠标事件送不进去，改用页面脚本模拟
+    await act('hidden-type-2', { action: 'type', target: { label: '邮箱' }, text: 'click@maban.dev' });
+    const hiddenClick = await act('hidden-click', { action: 'click', target: { label: '提交注册' } });
+    result.hiddenClickWorks = /注册成功：click@maban\.dev/.test(hiddenClick?.page ?? '') && /页面脚本模拟|page script/.test(hiddenClick?.message ?? '');
     await save('04-pane-closed');
 
     // 6) 窗口隐藏（相当于缩到托盘）时也能操作
@@ -1021,6 +1092,9 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
     await sleep(700);
     const trayShot = await act('tray-screenshot', { action: 'screenshot', width: 1280, height: 800 });
     result.trayWorks = !!trayShot?.shot;
+    await act('tray-type', { action: 'type', target: { label: '邮箱' }, text: 'tray@maban.dev' });
+    const trayClick = await act('tray-click', { action: 'click', target: { label: '提交注册' } });
+    result.trayClickWorks = /注册成功：tray@maban\.dev/.test(trayClick?.page ?? '');
     win.showInactive();
     await sleep(800);
     await js('document.querySelector("[data-browser-toggle]")?.click()');
@@ -1069,8 +1143,15 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
       !!opened &&
       result.paneAfterOpen === true &&
       result.afterSubmit === true &&
+      result.takeoverRefused === true &&
+      result.handedBack === true &&
+      (result.coveredClick as { ok?: boolean; trusted?: boolean } | undefined)?.ok === true &&
+      (result.coveredClick as { ok?: boolean; trusted?: boolean } | undefined)?.trusted === true &&
+      result.minimizedClick === true &&
       result.hiddenWorks === true &&
+      result.hiddenClickWorks === true &&
       result.trayWorks === true &&
+      result.trayClickWorks === true &&
       result.shownShotDirect === true &&
       (result.sceneWithDialog as { visible?: boolean } | undefined)?.visible === false &&
       (result.sceneAfterDialog as { visible?: boolean } | undefined)?.visible === true &&

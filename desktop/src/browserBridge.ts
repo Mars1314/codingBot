@@ -169,6 +169,9 @@ export function parseActRequest(body: ShotBody, fallbackAction?: 'open'): ActReq
   if (typeof body.clear === 'boolean') req.clear = body.clear;
   if (typeof body.submit === 'boolean') req.submit = body.submit;
   if (typeof body.screenshot === 'boolean') req.screenshot = body.screenshot;
+  // 这一步要达到什么：只用来显示（页面上的指针旁边、操作记录），截短、压成一行
+  const intent = typeof body.intent === 'string' ? body.intent.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  if (intent) req.intent = intent;
   return req;
 }
 
@@ -678,6 +681,7 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
           url: result.url,
           title: result.title,
           message: result.message,
+          ...(result.changes ? { changes: result.changes } : {}),
           page: result.page,
           text: result.page,
           viewport: result.viewport,

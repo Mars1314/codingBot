@@ -190,6 +190,8 @@ export const BROWSER_ACTION_KINDS = [
   'back',
   'forward',
   'reload',
+  /** 用户点了「我来接手」或「交还」 */
+  'takeover',
 ] as const;
 export type BrowserActionKind = (typeof BROWSER_ACTION_KINDS)[number];
 
@@ -301,6 +303,8 @@ export type UiEvent =
       actor?: string;
       tabId?: string;
       ok?: boolean;
+      /** 模型说的这一步要达到什么（browser 工具的 intent 参数），操作记录优先显示它 */
+      intent?: string;
     }
   /** 页面质量审计：结构化问题清单，主模型据此判定能不能收工 */
   | {

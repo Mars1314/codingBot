@@ -52,7 +52,18 @@ const EVENTS: StoredEvent[] = [
   ev(1, { t: 'user', text: '打开注册页填一个邮箱提交' }),
   ev(2, { t: 'plan', items: [{ text: '打开注册页', status: 'in_progress' }] }),
   ev(3, { t: 'browser_action', scope: 'supervisor', kind: 'loaded', detail: '打开了 127.0.0.1:5173/signup', url: 'http://127.0.0.1:5173/signup', actor: '班头', sender: 'agent', ok: true }),
-  ev(4, { t: 'browser_action', scope: 'worker', runId: 'r1', kind: 'click', detail: '点击了 [3] button 「提交注册」', url: 'http://127.0.0.1:5173/signup', actor: '工人·改注册页', sender: 'agent', ok: false }),
+  ev(4, {
+    t: 'browser_action',
+    scope: 'worker',
+    runId: 'r1',
+    kind: 'click',
+    detail: '点击了 [3] button 「提交注册」',
+    intent: '提交注册表单',
+    url: 'http://127.0.0.1:5173/signup',
+    actor: '工人·改注册页',
+    sender: 'agent',
+    ok: false,
+  }),
 ];
 
 class FakeWS {
@@ -102,6 +113,7 @@ function installDesktop() {
     browserNavigate: vi.fn(async () => ({ ok: true })),
     browserControl: vi.fn(async () => ({ ok: true })),
     browserTab: vi.fn(async () => ({ ok: true })),
+    browserTakeover: vi.fn(async (_taskId: string, on: boolean) => ({ ok: true, takeover: on })),
     browserActive: vi.fn(async () => ({ taskId: null })),
     onBrowserAgentOpened: (cb: (taskId: string) => void) => {
       agentOpened = cb;
@@ -137,6 +149,7 @@ beforeEach(() => {
       'GET /api/tasks': [TASK],
       [`GET /api/tasks/${TASK.id}`]: { task: TASK, events: EVENTS, pendingApprovals: [], context: null },
       [`GET /api/tasks/${TASK.id}/changes`]: { files: [], diff: '', base: null, truncated: false },
+      [`POST /api/tasks/${TASK.id}/abort`]: { ...TASK, status: 'aborted' },
     };
     const key = `${method} ${u}`;
     if (key in routes) return new Response(JSON.stringify(routes[key]), { status: 200 });
@@ -248,9 +261,12 @@ describe('标签页、操作记录、弹窗遮挡', () => {
     // 收起时显示最近一步，展开后逐条列出
     const bar = within(pane).getByRole('button', { name: /操作记录/ });
     expect(bar.textContent).toContain('工人·改注册页');
+    // 写了目的的一步先说目的，具体动作跟在后面
+    expect(bar.textContent).toContain('提交注册表单点击了 [3] button 「提交注册」');
     fireEvent.click(bar);
     const list = within(pane).getByRole('list', { name: '浏览器操作记录' });
     expect(within(list).getByText('打开了 127.0.0.1:5173/signup')).toBeTruthy();
+    expect(within(list).getByText('提交注册表单')).toBeTruthy();
     expect(within(list).getByText('✗')).toBeTruthy();
   }, 20000);
 
@@ -268,6 +284,44 @@ describe('标签页、操作记录、弹窗遮挡', () => {
     expect(api.browserControl).toHaveBeenCalledWith(TASK.id, 'reload');
     // 出错时网页本身是空白，原生视图收起来，显示这张出错页
     await waitFor(() => expect(api.browserScene).toHaveBeenLastCalledWith(expect.objectContaining({ visible: false })));
+  }, 20000);
+
+  it('模型写了这一步要达到什么：正在做的事和操作记录都先说目的，再带上具体动作', async () => {
+    const { push } = installDesktop();
+    renderTask();
+    fireEvent.click(await screen.findByRole('button', { name: /浏览器/ }, { timeout: 5000 }));
+    const pane = await screen.findByRole('region', { name: '内置浏览器' });
+    await push({ ...BROWSER_STATE, agent: { tabId: 'tab_1', actor: '班头', action: 'click', detail: '点击 [3]', intent: '打开发布弹窗', startedAt: 1 } });
+    expect(within(pane).getByRole('status').textContent).toContain('班头：打开发布弹窗');
+  }, 20000);
+
+  it('我来接手：通知主进程，接手期间面板写明模型已暂停，按钮变成「交还」', async () => {
+    const { api, push } = installDesktop();
+    renderTask();
+    fireEvent.click(await screen.findByRole('button', { name: /浏览器/ }, { timeout: 5000 }));
+    const pane = await screen.findByRole('region', { name: '内置浏览器' });
+    fireEvent.click(await within(pane).findByRole('button', { name: '我来接手' }));
+    expect(api.browserTakeover).toHaveBeenCalledWith(TASK.id, true);
+
+    // 接手期间即使状态里还挂着模型上一步，也不再显示「班头正在…」
+    await push({ ...BROWSER_STATE, takeover: true, agent: { tabId: 'tab_1', actor: '班头', action: 'click', detail: '点击 [3]', startedAt: 1 } });
+    expect(within(pane).getByRole('status').textContent).toContain('你在操作，班头和工人已暂停');
+    expect(within(pane).queryByRole('button', { name: '我来接手' })).toBeNull();
+    fireEvent.click(within(pane).getByRole('button', { name: '交还' }));
+    expect(api.browserTakeover).toHaveBeenLastCalledWith(TASK.id, false);
+  }, 20000);
+
+  it('任务在跑时面板上也能中止，和对话框里的「中止」是同一个动作', async () => {
+    installDesktop();
+    renderTask();
+    fireEvent.click(await screen.findByRole('button', { name: /浏览器/ }, { timeout: 5000 }));
+    const pane = await screen.findByRole('region', { name: '内置浏览器' });
+    fireEvent.click(await within(pane).findByRole('button', { name: /中止/ }));
+    await waitFor(() =>
+      expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringContaining(`/api/tasks/${TASK.id}/abort`), expect.objectContaining({ method: 'POST' })),
+    );
+    // 任务停了，面板上的「中止」随之消失
+    await waitFor(() => expect(within(pane).queryByRole('button', { name: /中止/ })).toBeNull());
   }, 20000);
 
   it('弹窗打开时先取一张画面垫底，再把原生网页设成不可见；关掉后恢复', async () => {
@@ -321,5 +375,10 @@ describe('浏览器工具在对话里的一句话说明', () => {
     expect(browserToolText({ action: 'type', label: '邮箱', text: 'a@b.c' })).toBe('浏览器输入 「邮箱」 「a@b.c」');
     expect(browserToolText({ action: 'press', key: 'Enter' })).toBe('浏览器按键 Enter');
     expect(browserToolText({ action: 'screenshot', width: 375, height: 812 })).toBe('浏览器截图 375×812');
+  });
+
+  it('模型写了这一步要达到什么（intent）就放在前面', () => {
+    expect(browserToolText({ action: 'click', ref: 3, intent: ' 打开发布弹窗 ' })).toBe('打开发布弹窗 · 浏览器点击 [3]');
+    expect(browserToolText({ action: 'click', ref: 3, intent: '' })).toBe('浏览器点击 [3]');
   });
 });

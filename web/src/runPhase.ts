@@ -63,9 +63,19 @@ const BROWSER_VERB: Record<string, string> = {
   reload: N('刷新'),
 };
 
-/** browser 工具的一句话说明：「打开 127.0.0.1:5173」「点击 [3]」「输入 「邮箱」」 */
+/**
+ * browser 工具的一句话说明：「打开 127.0.0.1:5173」「点击 [3]」「输入 「邮箱」」。
+ * 模型写了这一步要达到什么（intent）就把它放在前面：「打开发布弹窗 · 浏览器点击 [3]」。
+ */
 export function browserToolText(args: unknown): string {
   const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+  const base = browserActionText(a);
+  const intent = typeof a.intent === 'string' ? a.intent.replace(/\s+/g, ' ').trim() : '';
+  if (!intent) return base;
+  return tr('{intent} · {base}', { intent: intent.length > 60 ? `${intent.slice(0, 60)}…` : intent, base });
+}
+
+function browserActionText(a: Record<string, unknown>): string {
   const url = typeof a.url === 'string' ? a.url : '';
   const action = typeof a.action === 'string' ? a.action : url ? 'open' : 'snapshot';
   const verb = tr(BROWSER_VERB[action] ?? action);

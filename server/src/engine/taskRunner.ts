@@ -1953,6 +1953,7 @@ export class TaskRunner {
     actor?: string;
     tabId?: string;
     ok?: boolean;
+    intent?: string;
   }): Promise<void> {
     await this.emit({
       t: 'browser_action',
@@ -1966,6 +1967,7 @@ export class TaskRunner {
       ...(a.actor ? { actor: a.actor } : {}),
       ...(a.tabId ? { tabId: a.tabId } : {}),
       ...(typeof a.ok === 'boolean' ? { ok: a.ok } : {}),
+      ...(a.intent ? { intent: String(a.intent).slice(0, 120) } : {}),
     });
   }
 

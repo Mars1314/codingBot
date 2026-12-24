@@ -133,6 +133,14 @@ export const EN: Record<string, Entry> = {
   '页面进程退出了（{reason}），点刷新重新加载': 'The page process exited ({reason}); click Refresh to reload',
   '新建了标签页': 'Opened a new tab',
   '给{label}开了一个标签页': 'Opened a tab for {label}',
+  '（这个标签页没显示在浏览器面板上，这次是用页面脚本模拟的；页面没反应的话，请用户打开浏览器面板再试）':
+    " (this tab isn't shown in the browser panel, so this was simulated with a page script; if the page didn't react, ask the user to open the browser panel and try again)",
+  '鼠标事件没送到页面（页面这会儿没在出画面），可能没点上。先 snapshot 看看页面，再决定要不要重做。':
+    "The mouse event didn't reach the page (it isn't rendering right now), so the click may not have happened. Take a snapshot first, then decide whether to redo it.",
+  '接手了浏览器，班头和工人先停下': 'Took over the browser; the lead and workers are paused',
+  '把浏览器交还给了班头和工人': 'Handed the browser back to the lead and workers',
+  '用户点了「我来接手」，正在自己操作这个浏览器。先别再调用 browser：告诉用户你做到哪一步了、接下来打算怎么做，等用户在浏览器面板上点「交还」并让你继续后再操作。':
+    'The user clicked "Take over" and is using this browser themselves. Stop calling browser for now: tell the user how far you got and what you plan to do next, and wait until they click "Hand back" in the browser panel and ask you to continue.',
   '标签页已经关掉了': 'The tab has been closed',
   '页面 {Math} 秒还没打开': "The page didn't open within {Math}s",
   '打不开：{description}（{code}）': "Can't open: {description} ({code})",

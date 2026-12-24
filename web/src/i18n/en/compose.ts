@@ -105,6 +105,7 @@ export const runPhase: Record<string, Entry> = {
   '浏览器{verb} {p}': 'Browser: {verb} {p}',
   '浏览器{verb}{p}{p1}': 'Browser: {verb}{p}{p1}',
   '浏览器{verb}{p}': 'Browser: {verb}{p}',
+  '{intent} · {base}': '{intent} · {base}',
   ' 「{p}」': ' "{p}"',
   ' 到 {target}': ' to {target}',
   '、': ', ',

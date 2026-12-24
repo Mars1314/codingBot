@@ -94,6 +94,13 @@ export const browser: Record<string, Entry> = {
   '内置浏览器': 'Built-in browser',
   '标签页': 'Tabs',
   '{actor}正在{detail}': '{actor}: {detail}',
+  '{actor}：{intent}': '{actor}: {intent}',
+  '你在操作，班头和工人已暂停': "You're in control; AI paused",
+  '把浏览器交还给班头和工人，再在对话里让它继续': 'Give the browser back to the lead and workers, then tell it to continue in the chat',
+  '交还': 'Hand back',
+  '你来操作这个浏览器（登录、输验证码、改掉填错的地方），班头和工人先停下':
+    'Use this browser yourself (sign in, enter a captcha, fix a wrong entry) while the lead and workers pause',
+  '我来接手': 'Take over',
   '用系统浏览器打开当前页面': 'Open this page in your system browser',
   '用系统浏览器打开': 'Open in system browser',
   '回到对话（Ctrl+1）': 'Back to chat (Ctrl+1)',
@@ -104,7 +111,10 @@ export const browser: Record<string, Entry> = {
   '前进': 'Forward',
   '停止加载': 'Stop loading',
   '刷新': 'Refresh',
-  '每个会话一个独立浏览器，Cookie 和登录态与其它会话互不共享': 'Each task has its own browser; cookies and logins are not shared with other tasks',
+  '本机和内网地址：Cookie 和登录状态只在这个任务里，不和别的任务串':
+    'Local and intranet address: cookies and sign-ins stay in this task and are not shared with other tasks',
+  '外网网站的登录状态所有任务共用：在这里登录一次，别的任务里也是登录着的':
+    'Sign-ins on public websites are shared by all tasks: sign in once here and other tasks are signed in too',
   '地址': 'Address',
   '输入网址，回车打开': 'Enter a URL and press Enter',
   '网页版没有内置浏览器': 'The web version has no built-in browser',

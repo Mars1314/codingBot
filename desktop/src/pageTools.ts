@@ -69,17 +69,81 @@ if (!S.observing && document.documentElement) {
 }
 const clean = (s, n) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n);
 const INTERACTIVE = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=radio], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=option], [role=switch], [role=combobox], [role=textbox], [role=searchbox], [role=slider], [role=treeitem], [contenteditable=""], [contenteditable=true], [onclick], [tabindex]:not([tabindex="-1"])';
+const styleOf = (el) => ((el.ownerDocument && el.ownerDocument.defaultView) || window).getComputedStyle(el);
 const visible = (el) => {
   const r = el.getBoundingClientRect();
   if (r.width < 1 || r.height < 1) return false;
-  const s = getComputedStyle(el);
+  const s = styleOf(el);
   return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0;
+};
+const isMark = (el) => !!(el && el.closest && el.closest('[data-maban-mark]'));
+const frameOf = (doc) => { try { return doc && doc.defaultView ? doc.defaultView.frameElement : null; } catch (e) { return null; } };
+const frameDoc = (el) => { try { return el.contentDocument || null; } catch (e) { return null; } };
+/** iframe 内容区的左上角在主视口里的位置（套了几层就一层层加上去） */
+const frameOffset = (frame) => {
+  let x = 0, y = 0, f = frame;
+  for (let i = 0; f && i < 10; i++) {
+    const r = f.getBoundingClientRect();
+    const cs = styleOf(f);
+    x += r.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
+    y += r.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
+    f = frameOf(f.ownerDocument);
+  }
+  return { x, y };
+};
+const offsetOf = (el) => { const f = frameOf(el.ownerDocument); return f ? frameOffset(f) : { x: 0, y: 0 }; };
+/** b 是不是在 a 里面：穿过 shadow root 和同源 iframe */
+const within = (a, b) => {
+  for (let n = b, i = 0; n && i < 80; i++) {
+    if (n === a) return true;
+    n = n.parentNode || n.host || (n.nodeType === 9 ? frameOf(n) : null);
+  }
+  return false;
+};
+/** 主页面、同源 iframe 的文档、打开的 shadow root（最多套 6 层） */
+const allRoots = () => {
+  const out = [document];
+  const walk = (root, depth) => {
+    if (depth > 6) return;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot && !isMark(el)) { out.push(el.shadowRoot); walk(el.shadowRoot, depth + 1); }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') { const d = frameDoc(el); if (d && d.documentElement) { out.push(d); walk(d, depth + 1); } }
+    }
+  };
+  walk(document, 0);
+  return out;
+};
+/** 真正有焦点的元素：钻进 shadow root 和同源 iframe */
+const deepActive = () => {
+  let a = document.activeElement;
+  for (let i = 0; i < 10 && a; i++) {
+    if (a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; continue; }
+    if (a.tagName === 'IFRAME' || a.tagName === 'FRAME') {
+      const d = frameDoc(a);
+      if (d && d.activeElement && d.activeElement !== d.body) { a = d.activeElement; continue; }
+    }
+    break;
+  }
+  return a;
+};
+/** 主视口坐标上最上面的元素：钻进 shadow root 和同源 iframe */
+const deepElementFromPoint = (x, y) => {
+  let el = document.elementFromPoint(x, y), ox = 0, oy = 0;
+  for (let i = 0; i < 10 && el; i++) {
+    if (el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x - ox, y - oy); if (inner && inner !== el) { el = inner; continue; } }
+    if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+      const d = frameDoc(el);
+      if (d) { const o = frameOffset(el); const inner = d.elementFromPoint(x - o.x, y - o.y); if (inner) { ox = o.x; oy = o.y; el = inner; continue; } }
+    }
+    break;
+  }
+  return el;
 };
 const roleOf = (el) => {
   const explicit = el.getAttribute('role');
   if (explicit) return explicit;
   const tag = el.tagName.toLowerCase();
-  if (tag === 'a') return 'link';
+  if (tag === 'a' && el.hasAttribute('href')) return 'link';
   if (tag === 'button' || tag === 'summary') return 'button';
   if (tag === 'select') return 'combobox';
   if (tag === 'textarea') return 'textbox';
@@ -98,7 +162,8 @@ const nameOf = (el) => {
   if (aria && aria.trim()) return clean(aria, 80);
   const by = el.getAttribute('aria-labelledby');
   if (by) {
-    const t = by.split(/\s+/).map((id) => { const n = document.getElementById(id); return n ? n.innerText || n.textContent : ''; }).join(' ');
+    const doc = el.ownerDocument || document;
+    const t = by.split(/\s+/).map((id) => { const n = doc.getElementById(id); return n ? n.innerText || n.textContent : ''; }).join(' ');
     if (t.trim()) return clean(t, 80);
   }
   if (el.labels && el.labels.length) {
@@ -115,10 +180,21 @@ const nameOf = (el) => {
   if (alt && alt.trim()) return clean(alt, 80);
   return clean(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '', 80);
 };
+/** 「×」「+」这种看不出是谁的按钮：带上旁边的文字，例如 "× · excel"。「原创」「OK」「12」本身就有意思，不加 */
+const withContext = (el, n) => {
+  if (n.length > 2 || /[\p{L}\p{N}]{2,}/u.test(n) || /^\d+$/.test(n)) return n;
+  let p = el.parentElement;
+  for (let i = 0; i < 3 && p; i++, p = p.parentElement) {
+    const t = clean(clean(p.innerText || p.textContent || '', 60).split(n).join(' '), 30);
+    if (t) return (n || '图标') + ' · ' + t;
+  }
+  return n;
+};
 const refOf = (el) => {
   let id = S.ids.get(el);
   if (!id) { id = S.next++; S.ids.set(el, id); }
-  S.els.set(id, new WeakRef(el));
+  // 已经登记过就不再新建 WeakRef：大页面上每次读页面都给几千个元素新建一遍，垃圾回收会卡好几秒
+  if (!S.els.has(id)) S.els.set(id, new WeakRef(el));
   return id;
 };
 const describe = (el) => {
@@ -126,12 +202,18 @@ const describe = (el) => {
   const n = nameOf(el);
   return roleOf(el) + (n ? ' "' + n.slice(0, 40) + '"' : '') + (el.id ? ' #' + el.id : '');
 };
+/** 手形光标的最外层：网站用 div / span 加脚本做的按钮、标签、× 都是这样 */
+const pointerRoot = (el) => {
+  if (styleOf(el).cursor !== 'pointer') return false;
+  const p = el.parentElement;
+  return !p || styleOf(p).cursor !== 'pointer';
+};
 const findByLabel = (label) => {
   const want = label.toLowerCase();
   let best = null;
   let bestScore = 0;
   const consider = (el, base) => {
-    if (!visible(el)) return;
+    if (isMark(el) || !visible(el)) return;
     const n = nameOf(el).toLowerCase();
     if (!n) return;
     let score = 0;
@@ -141,16 +223,23 @@ const findByLabel = (label) => {
     if (!score) return;
     score += base;
     const r = el.getBoundingClientRect();
-    if (r.bottom > 0 && r.top < innerHeight) score += 0.5;
+    const o = offsetOf(el);
+    if (r.bottom + o.y > 0 && r.top + o.y < innerHeight) score += 0.5;
     if (score > bestScore) { best = el; bestScore = score; }
   };
-  for (const el of document.querySelectorAll(INTERACTIVE)) consider(el, 1);
+  const roots = allRoots();
+  for (const root of roots) for (const el of root.querySelectorAll(INTERACTIVE)) consider(el, 1);
   if (best) return best;
-  // 退一步：页面上文字完全等于 label 的最内层元素（用 addEventListener 绑点击的 div 也能找到）
-  for (const el of document.querySelectorAll('body *')) {
-    if (el.children.length > 0) continue;
-    const t = clean(el.innerText || el.textContent || '', 120).toLowerCase();
-    if (t === want && visible(el)) return el;
+  // 手形光标的元素（用 addEventListener 绑点击的 div / span）
+  for (const root of roots) for (const el of root.querySelectorAll('*')) if (!el.matches(INTERACTIVE) && pointerRoot(el)) consider(el, 0.5);
+  if (best) return best;
+  // 退一步：文字完全等于 label 的最内层元素
+  for (const root of roots) {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.children.length > 0 || isMark(el)) continue;
+      const t = clean(el.innerText || el.textContent || '', 120).toLowerCase();
+      if (t === want && visible(el)) return el;
+    }
   }
   return null;
 };
@@ -162,9 +251,12 @@ const resolve = (t) => {
     return { el };
   }
   if (t.selector) {
-    let el = null;
-    try { el = document.querySelector(t.selector); } catch (e) { return { error: 'bad-selector', detail: String(e && e.message || e) }; }
-    return el ? { el } : { error: 'not-found' };
+    for (const root of allRoots()) {
+      let el = null;
+      try { el = root.querySelector(t.selector); } catch (e) { return { error: 'bad-selector', detail: String(e && e.message || e) }; }
+      if (el) return { el };
+    }
+    return { error: 'not-found' };
   }
   if (t.label) {
     const el = findByLabel(t.label);
@@ -174,34 +266,84 @@ const resolve = (t) => {
 };
 `;
 
-/** 读页面：可操作的元素（带编号）、滚动位置、正文摘录 */
+/** 读页面：可操作的元素（带编号，含手形光标的自制控件、同源 iframe 和 shadow DOM 里的）、弹窗、提示、视口里的文字 */
 export function snapshotScript(opts: { maxItems?: number; maxText?: number } = {}): string {
   const maxItems = Math.max(10, Math.min(400, opts.maxItems ?? 120));
   const maxText = Math.max(200, Math.min(20000, opts.maxText ?? 2500));
   return `(() => {${PRELUDE}
   for (const [id, w] of S.els) { const el = w.deref(); if (!el || !el.isConnected) S.els.delete(id); }
   const vw = innerWidth, vh = innerHeight;
-  const inView = [];
-  const offView = [];
+  const area = (r) => Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+  const found = [];
   const seen = new Set();
-  for (const el of document.querySelectorAll(INTERACTIVE)) {
-    if (seen.has(el) || el.closest('[aria-hidden="true"]') || !visible(el)) continue;
-    // 可点元素套着可点元素（a 里的 span[role=button]）只报外层，除非里层有自己的名字
-    const parent = el.parentElement && el.parentElement.closest(INTERACTIVE);
-    if (parent && seen.has(parent) && nameOf(el) === nameOf(parent)) continue;
-    seen.add(el);
-    const r = el.getBoundingClientRect();
-    const role = roleOf(el);
-    const item = { ref: refOf(el), role, name: nameOf(el) };
-    const tag = el.tagName.toLowerCase();
-    if (tag === 'input' || tag === 'textarea') {
+  const fixed = [];
+  const frames = [];
+  const textRoots = [];
+  let scanned = 0;
+  const scan = (root, off, frameName, depth) => {
+    if (depth > 6) return;
+    textRoots.push({ root, off });
+    for (const el of root.querySelectorAll('*')) {
+      if (++scanned > 60000) return;
+      if (el.ownerSVGElement || el.hasAttribute('data-maban-mark')) continue;
+      const tag = el.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'HEAD' || tag === 'META' || tag === 'LINK') continue;
+      if (el.shadowRoot) scan(el.shadowRoot, off, frameName, depth + 1);
+      if (tag === 'IFRAME' || tag === 'FRAME') {
+        if (!visible(el)) continue;
+        const d = frameDoc(el);
+        if (d && d.documentElement) scan(d, frameOffset(el), clean(el.getAttribute('title') || el.getAttribute('name') || el.getAttribute('src') || 'iframe', 40), depth + 1);
+        else frames.push(clean(el.getAttribute('src') || el.getAttribute('title') || 'iframe', 80));
+        continue;
+      }
+      const interactive = el.matches(INTERACTIVE);
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      const top = r.top + off.y, left = r.left + off.x;
+      // 视口附近（上下各多看半屏）才算样式：整页每个元素都算太慢。远处的可操作元素只看有没有尺寸；
+      // 手形光标的自制控件、fixed 浮层只在视口附近找
+      const near = top < vh * 1.5 && top + r.height > -vh * 0.5 && left < vw * 1.5 && left + r.width > -vw * 0.5;
+      if (!interactive && !near) continue;
+      let pointer = false;
+      if (near) {
+        const cs = styleOf(el);
+        if (root === document && cs.position === 'fixed') fixed.push(el);
+        if (cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+        if (!interactive) {
+          if (cs.cursor !== 'pointer') continue;
+          const p = el.parentElement;
+          if (p && styleOf(p).cursor === 'pointer') continue;
+          pointer = true;
+        }
+      }
+      if (seen.has(el) || el.closest('[aria-hidden="true"]')) continue;
+      if (pointer) {
+        // 手形的大块容器、里面已经有正经按钮 / 链接的，不单列
+        if (el.querySelector(INTERACTIVE)) continue;
+        if (r.width * r.height > vw * vh * 0.6) continue;
+        if (!clean(nameOf(el), 2) && !el.querySelector('svg,img,i')) continue;
+      }
+      // 可点元素套着可点元素（a 里的 span[role=button]）只报外层，除非里层有自己的名字
+      const parent = el.parentElement && el.parentElement.closest(INTERACTIVE);
+      if (parent && seen.has(parent) && nameOf(el) === nameOf(parent)) continue;
+      seen.add(el);
+      // 先只记下元素和位置；名字、状态、编号等排完序、截断以后只给列出来的那些算（大页面上能省掉几千次）
+      const onScreen = top + r.height > 0 && left + r.width > 0 && top < vh && left < vw;
+      found.push({ el, off: !onScreen, frameName });
+    }
+  };
+  const buildItem = (f) => {
+    const el = f.el;
+    const item = { ref: refOf(el), role: roleOf(el), name: withContext(el, nameOf(el)) };
+    const ltag = el.tagName.toLowerCase();
+    if (ltag === 'input' || ltag === 'textarea') {
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (type === 'checkbox' || type === 'radio') item.checked = !!el.checked;
       else if (type === 'password') item.value = el.value ? '••••' : '';
       else item.value = clean(el.value, 60);
       const ph = el.getAttribute('placeholder');
       if (ph && ph !== item.name) item.placeholder = clean(ph, 40);
-    } else if (tag === 'select') {
+    } else if (ltag === 'select') {
       const opt = el.options[el.selectedIndex];
       item.value = opt ? clean(opt.text, 40) : '';
       item.options = Array.from(el.options).slice(0, 12).map((o) => clean(o.text, 30));
@@ -209,51 +351,183 @@ export function snapshotScript(opts: { maxItems?: number; maxText?: number } = {
       item.checked = el.getAttribute('aria-checked') === 'true';
     }
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') item.disabled = true;
-    if (tag === 'a') item.href = clean(el.getAttribute('href'), 80);
-    const onScreen = r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
-    (onScreen ? inView : offView).push(item);
+    if (ltag === 'a' && el.hasAttribute('href')) item.href = clean(el.getAttribute('href'), 80);
+    if (f.frameName) item.frame = f.frameName;
+    if (f.off) item.off = true;
+    if (f.layer !== undefined) item.layer = f.layer;
+    return item;
+  };
+  scan(document, { x: 0, y: 0 }, '', 0);
+
+  const zOf = (el) => { let z = 0; for (let n = el; n && n !== document.documentElement; n = n.parentElement) { const v = parseInt(styleOf(n).zIndex, 10); if (Number.isFinite(v) && v > z) z = v; } return z; };
+  // 遮罩：铺满视口、半透明的 fixed 元素（弹窗可能就套在它里面）。有遮罩说明后面的页面被挡住了
+  const alphaOf = (c) => { const m = /rgba?\\(([^)]+)\\)/.exec(c || ''); if (!m) return 0; const p = m[1].split(',').map((x) => parseFloat(x)); return p.length >= 4 ? p[3] : 1; };
+  let maskZ = -1;
+  for (const el of fixed) {
+    const r = el.getBoundingClientRect();
+    if (area(r) < vw * vh * 0.9 || isMark(el) || !visible(el)) continue;
+    const cs = styleOf(el);
+    const a = alphaOf(cs.backgroundColor) * Number(cs.opacity || 1);
+    if (a > 0.05 && a < 0.95) maskZ = Math.max(maskZ, zOf(el));
   }
-  const total = inView.length + offView.length;
-  const items = inView.concat(offView.map((i) => Object.assign(i, { off: true }))).slice(0, ${maxItems});
-  const body = document.body ? document.body.innerText || '' : '';
+
+  // 弹窗 / 浮层：标了 dialog 的，加上 position:fixed 的大块元素；铺满整屏的遮罩往里找真正的弹窗。
+  // 贴着视口边的大块 fixed 元素（侧边栏、顶栏、整页外壳）是页面布局，不算浮层；有遮罩时只有盖在遮罩上面的才算
+  const docked = (r) => {
+    const top = r.top <= 1, bottom = r.bottom >= vh - 1, left = r.left <= 1, right = r.right >= vw - 1;
+    return (top && bottom && (left || right)) || ((top || bottom) && left && right);
+  };
+  const cands = new Set();
+  for (const el of document.querySelectorAll('[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]')) cands.add(el);
+  for (const el of fixed) {
+    const r = el.getBoundingClientRect();
+    if (area(r) < vw * vh * 0.1 || r.height < 100) continue;
+    if (docked(r) && (maskZ < 0 || zOf(el) < maskZ)) continue;
+    cands.add(el);
+  }
+  const refine = (el) => {
+    for (let i = 0; i < 6; i++) {
+      if (area(el.getBoundingClientRect()) < vw * vh * 0.9) break;
+      let next = null;
+      for (const c of el.children) {
+        const a = area(c.getBoundingClientRect());
+        if (a >= vw * vh * 0.05 && clean(c.innerText, 2)) { next = c; if (a < vw * vh * 0.9) break; }
+      }
+      if (!next) break;
+      el = next;
+    }
+    return el;
+  };
+  let overlays = [];
+  for (const raw of cands) {
+    const el = refine(raw);
+    if (isMark(el) || !visible(el) || !clean(el.innerText, 2)) continue;
+    if (overlays.some((o) => o.el === el)) continue;
+    overlays.push({ el, z: zOf(el) });
+  }
+  // 套在一起的只留里面那个（遮罩里的弹窗）；按层级从上到下，最多 3 个
+  overlays = overlays.filter((o) => !overlays.some((p) => p !== o && o.el.contains(p.el)));
+  overlays.sort((a, b) => b.z - a.z);
+  overlays = overlays.slice(0, 3);
+  const overlayName = (el) => {
+    const n = el.getAttribute('aria-label');
+    if (n && n.trim()) return clean(n, 40);
+    const by = el.getAttribute('aria-labelledby');
+    if (by) { const t = by.split(/\\s+/).map((id) => { const x = document.getElementById(id); return x ? x.innerText || '' : ''; }).join(' '); if (t.trim()) return clean(t, 40); }
+    const h = el.querySelector('h1,h2,h3,h4,[class*=title],[class*=Title],strong,b');
+    const ht = h ? clean(h.innerText || h.textContent, 40) : '';
+    if (ht) return ht;
+    return clean((el.innerText || '').split('\\n').find((l) => l.trim()) || '', 30) || '弹窗';
+  };
+  const dialogs = overlays.map((o) => ({ name: overlayName(o.el), text: clean(o.el.innerText, 300) }));
+  for (const f of found) {
+    const k = overlays.findIndex((o) => within(o.el, f.el));
+    if (k >= 0) f.layer = k;
+  }
+
+  // 提示：role=alert / status、aria-live 区域，以及浮在页面上的 toast / message
+  const notices = [];
+  for (const root of [document]) {
+    for (const el of root.querySelectorAll('[role=alert],[role=status],[aria-live=assertive],[aria-live=polite],[class*=toast],[class*=Toast],[class*=message],[class*=Message],[class*=notice],[class*=Notice],[class*=snackbar],[class*=alert]')) {
+      if (isMark(el) || !visible(el)) continue;
+      if (!el.getAttribute('role') && !el.getAttribute('aria-live')) {
+        const p = styleOf(el).position;
+        if (p !== 'fixed' && p !== 'absolute') continue;
+      }
+      const t = clean(el.innerText, 160);
+      if (!t || t.length < 2 || notices.some((n) => n.includes(t) || t.includes(n))) continue;
+      notices.push(t);
+      if (notices.length >= 4) break;
+    }
+  }
+
+  // 视口里看得到的文字（同源 iframe、shadow DOM 也算），按块分行。有遮罩时只取弹窗里的：后面的页面被挡着，读了也点不到
+  const masked = maskZ >= 0 && overlays.length > 0;
+  const parts = [];
+  let len = 0;
+  for (const { root, off } of textRoots) {
+    if (len >= ${maxText}) break;
+    const doc = root.nodeType === 9 ? root : root.ownerDocument;
+    const start = root.nodeType === 9 ? (root.body || root.documentElement) : root;
+    if (!start) continue;
+    const tw = doc.createTreeWalker(start, NodeFilter.SHOW_TEXT, null);
+    // 一个文档只建一个 Range 反复用：Range 是「活的」，建几千个会让之后的每次 DOM 改动和垃圾回收都变慢
+    const range = doc.createRange();
+    let n, last = null, count = 0;
+    while ((n = tw.nextNode()) && len < ${maxText} && count < 30000) {
+      count++;
+      const v = n.nodeValue;
+      if (!v || !v.trim()) continue;
+      const p = n.parentElement;
+      if (!p || p.closest('script,style,noscript,template,[data-maban-mark]')) continue;
+      if (masked && !overlays.some((o) => within(o.el, p))) continue;
+      range.selectNodeContents(n);
+      const r = range.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      const top = r.top + off.y, left = r.left + off.x;
+      if (top + r.height < 0 || top > vh || left + r.width < 0 || left > vw) continue;
+      const block = p.closest('p,li,div,section,article,td,th,h1,h2,h3,h4,h5,h6,label,dd,dt,pre,blockquote,header,footer,nav,aside,form') || p;
+      const s = clean(v, 400);
+      if (last && block !== last) parts.push('\\n');
+      parts.push(s + ' ');
+      len += s.length + 1;
+      last = block;
+    }
+  }
+
+  const order = (f) => (f.layer === 0 ? 0 : f.off ? 2 : 1);
+  const sorted = found.slice().sort((a, b) => order(a) - order(b));
+  const items = sorted.slice(0, ${maxItems}).map(buildItem);
   const se = document.scrollingElement || document.documentElement;
-  const active = document.activeElement;
+  const active = deepActive();
   return {
     url: location.href,
     title: document.title || '',
     viewport: { width: vw, height: vh },
     scroll: { y: Math.round(se ? se.scrollTop : 0), height: Math.round(se ? se.scrollHeight : 0) },
     items,
-    total,
-    text: body.replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, ${maxText}),
+    total: found.length,
+    text: parts.join('').replace(/ *\\n */g, '\\n').replace(/\\n{2,}/g, '\\n').trim().slice(0, ${maxText}),
     focused: active && active !== document.body ? describe(active) : '',
+    dialogs,
+    notices,
+    frames: frames.slice(0, 5),
+    masked,
+    loadedAt: Math.round(performance.timeOrigin),
   };
 })()`;
 }
 
-/** 找到要操作的元素、滚到视口中间，返回中心点坐标和挡在上面的元素 */
+/** 找到要操作的元素、滚到视口中间，返回中心点（主视口坐标）、大小和挡在上面的元素 */
 export function locateScript(t: Target): string {
   return `((t) => {${PRELUDE}
   const got = resolve(t);
   if (!got.el) return { ok: false, error: got.error, detail: got.detail || '' };
   const el = got.el;
+  const f = frameOf(el.ownerDocument);
+  if (f) f.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   const r = el.getBoundingClientRect();
   if (r.width < 1 || r.height < 1 || !visible(el)) return { ok: false, error: 'invisible', desc: describe(el), ref: refOf(el) };
-  const x = Math.round(Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 2));
-  const y = Math.round(Math.min(Math.max(r.top + r.height / 2, 1), innerHeight - 2));
-  const top = document.elementFromPoint(x, y);
+  const off = offsetOf(el);
+  const x = Math.round(Math.min(Math.max(off.x + r.left + r.width / 2, 1), innerWidth - 2));
+  const y = Math.round(Math.min(Math.max(off.y + r.top + r.height / 2, 1), innerHeight - 2));
+  const top = deepElementFromPoint(x, y);
   let occludedBy = '';
-  if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+  if (top && !within(el, top) && !within(top, el)) {
     // 点 label 等于点它关联的输入框，不算被挡
     const lab = top.closest && top.closest('label');
     if (!(lab && el.labels && Array.from(el.labels).includes(lab))) occludedBy = describe(top) || top.tagName.toLowerCase();
   }
-  return { ok: true, x, y, desc: describe(el), ref: refOf(el), disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'), occludedBy };
+  return {
+    ok: true, x, y,
+    rx: Math.round(off.x + r.left), ry: Math.round(off.y + r.top), rw: Math.round(r.width), rh: Math.round(r.height),
+    desc: describe(el), ref: refOf(el), disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'), occludedBy,
+  };
 })(${JSON.stringify(t)})`;
 }
 
-/** 聚焦输入目标；clear 时先选中已有内容（随后插入的文字会替换掉它） */
+/** 聚焦输入目标（同源 iframe、shadow DOM 里的也行）；clear 时先选中已有内容（随后插入的文字会替换掉它） */
 export function focusScript(t: Target | null, clear: boolean): string {
   return `((t, clear) => {${PRELUDE}
   let el = null;
@@ -261,34 +535,45 @@ export function focusScript(t: Target | null, clear: boolean): string {
     const got = resolve(t);
     if (!got.el) return { ok: false, error: got.error, detail: got.detail || '' };
     el = got.el;
-    if (document.activeElement !== el && !el.contains(document.activeElement)) el.focus({ preventScroll: false });
+    const doc = el.ownerDocument;
+    if (doc !== document) { try { doc.defaultView.focus(); } catch (e) { /* cross-origin parent: ignore */ } }
+    const active = deepActive();
+    if (active !== el && !within(el, active)) el.focus({ preventScroll: false });
   } else {
-    el = document.activeElement;
+    el = deepActive();
   }
   if (!el || el === document.body) return { ok: false, error: 'no-focus' };
   const tag = el.tagName.toLowerCase();
   const editable = tag === 'input' || tag === 'textarea' || el.isContentEditable;
   if (!editable) return { ok: false, error: 'not-editable', desc: describe(el) };
   if (el.readOnly || el.disabled) return { ok: false, error: 'readonly', desc: describe(el) };
+  const doc = el.ownerDocument || document;
   if (clear) {
     if (tag === 'input' || tag === 'textarea') {
       try { el.select(); } catch (e) { el.setSelectionRange && el.setSelectionRange(0, String(el.value || '').length); }
     } else {
-      const range = document.createRange();
+      const range = doc.createRange();
       range.selectNodeContents(el);
-      const sel = getSelection();
+      const sel = (doc.defaultView || window).getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
     }
   }
-  return { ok: true, desc: describe(el), ref: refOf(el), hadText: tag === 'input' || tag === 'textarea' ? String(el.value || '').length > 0 : (el.innerText || '').trim().length > 0 };
+  const r = el.getBoundingClientRect();
+  const off = offsetOf(el);
+  return {
+    ok: true, desc: describe(el), ref: refOf(el),
+    hadText: tag === 'input' || tag === 'textarea' ? String(el.value || '').length > 0 : (el.innerText || '').trim().length > 0,
+    x: Math.round(off.x + r.left + Math.min(r.width / 2, 48)), y: Math.round(off.y + r.top + r.height / 2),
+    rx: Math.round(off.x + r.left), ry: Math.round(off.y + r.top), rw: Math.round(r.width), rh: Math.round(r.height),
+  };
 })(${JSON.stringify(t)}, ${clear ? 'true' : 'false'})`;
 }
 
 /** 输入框里现在是什么（输入后回读，确认真的填进去了） */
 export function valueScript(): string {
-  return `(() => {
-  const el = document.activeElement;
+  return `(() => {${PRELUDE}
+  const el = deepActive();
   if (!el || el === document.body) return '';
   if (el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password') return el.value ? '••••' : '';
   const v = 'value' in el ? el.value : el.innerText;
@@ -315,23 +600,215 @@ export function selectScript(t: Target, value: string): string {
 })(${JSON.stringify(t)}, ${JSON.stringify(value)})`;
 }
 
-/** 页面上闪一下点击位置，让用户看见模型点了哪里（不拦截鼠标，0.6 秒后自己消失） */
-export function clickMarkScript(x: number, y: number): string {
-  const cx = Math.round(x);
-  const cy = Math.round(y);
-  return `(() => {
+// ------------------------------------------------------------------ 页面不出画面时的点击和滚动
+// 面板上没显示这个标签页（面板收起、在看别的任务、窗口缩到托盘）时，Chromium 不给它出画面，
+// 协议发的真实鼠标事件送不进去（实测每次卡 5 秒、点不上）。键盘和文字输入不受影响。
+// 这时改用页面脚本按真实操作的顺序派发事件。网页分得出这是脚本派发的（isTrusted=false），个别只认真实鼠标的网站会没反应。
+
+/** 页面在不在出画面：等两帧。等不到就是没在画（标签页没显示），真实鼠标事件送不进去 */
+export const FRAME_PROBE_SCRIPT = `new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`;
+
+/**
+ * 脚本模拟点击：按 pointerover → mouseover → pointermove → mousemove → pointerdown → mousedown → 聚焦 → pointerup → mouseup → click
+ * 的顺序派发（双击再来一遍，最后 dblclick）。有 t 时点那个元素的中心，否则点主视口坐标 (x, y) 下面最上层的元素。
+ * 事件坐标换成元素所在文档的坐标（同源 iframe 里减掉 iframe 的位置）。真实按下鼠标时浏览器会把焦点移过去
+ * （点在不能聚焦的地方就让原来的焦点失去焦点），脚本派发的事件没有这一步，按下时补上。
+ */
+export function syntheticClickScript(t: Target | null, x: number, y: number, count: number): string {
+  return `((t, x, y, count) => {${PRELUDE}
+  let el = null;
+  if (t) {
+    const got = resolve(t);
+    if (!got.el) return { ok: false, error: got.error, detail: got.detail || '' };
+    el = got.el;
+  } else {
+    el = deepElementFromPoint(x, y);
+  }
+  if (!el || isMark(el)) return { ok: false, error: 'not-found' };
+  const doc = el.ownerDocument || document;
+  const win = doc.defaultView || window;
+  const r = el.getBoundingClientRect();
+  const o = offsetOf(el);
+  const px = t ? r.left + r.width / 2 : x - o.x, py = t ? r.top + r.height / 2 : y - o.y;
+  const base = { bubbles: true, cancelable: true, composed: true, view: win, clientX: px, clientY: py, screenX: px + o.x, screenY: py + o.y, button: 0 };
+  const ME = win.MouseEvent || MouseEvent, PE = win.PointerEvent || ME;
+  const ptr = (type, extra) => el.dispatchEvent(new PE(type, { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, ...extra }));
+  const mouse = (type, extra) => el.dispatchEvent(new ME(type, { ...base, ...extra }));
+  ptr('pointerover', { buttons: 0 });
+  ptr('pointerenter', { buttons: 0, bubbles: false });
+  mouse('mouseover', { buttons: 0 });
+  mouse('mouseenter', { buttons: 0, bubbles: false });
+  ptr('pointermove', { buttons: 0 });
+  mouse('mousemove', { buttons: 0 });
+  for (let i = 1; i <= count; i++) {
+    ptr('pointerdown', { buttons: 1, detail: i });
+    const down = mouse('mousedown', { buttons: 1, detail: i });
+    if (down && i === 1) {
+      const f = el.closest('a[href],button,input,select,textarea,summary,[tabindex],[contenteditable=""],[contenteditable=true]');
+      if (f && typeof f.focus === 'function') f.focus({ preventScroll: true });
+      else { const a = deepActive(); if (a && a !== doc.body && a !== el && typeof a.blur === 'function') a.blur(); }
+    }
+    ptr('pointerup', { buttons: 0, detail: i });
+    mouse('mouseup', { buttons: 0, detail: i });
+    mouse('click', { buttons: 0, detail: i });
+  }
+  if (count >= 2) mouse('dblclick', { buttons: 0, detail: 2 });
+  return { ok: true, desc: describe(el), ref: refOf(el) };
+})(${JSON.stringify(t)}, ${Math.round(x)}, ${Math.round(y)}, ${count >= 2 ? 2 : 1})`;
+}
+
+/** 脚本模拟滚轮：先派发 wheel（轮播、整屏滚动这类页面自己处理滚轮），页面没拦下就滚 (x, y) 下面能滚的那一层，都不能滚就滚整页 */
+export function syntheticScrollScript(x: number, y: number, dx: number, dy: number): string {
+  return `((x, y, dx, dy) => {${PRELUDE}
+  const el = deepElementFromPoint(x, y) || document.scrollingElement || document.documentElement;
+  const doc = el.ownerDocument || document;
+  const win = doc.defaultView || window;
+  const WE = win.WheelEvent || WheelEvent;
+  const passed = el.dispatchEvent(new WE('wheel', { bubbles: true, cancelable: true, composed: true, view: win, clientX: x, clientY: y, deltaX: dx, deltaY: dy, deltaMode: 0 }));
+  if (!passed) return 'page';
+  for (let n = el, i = 0; n && i < 60; i++) {
+    if (n.nodeType === 1 && n !== doc.documentElement && n !== doc.body) {
+      const cs = styleOf(n);
+      const canY = dy !== 0 && /(auto|scroll|overlay)/.test(cs.overflowY) && n.scrollHeight > n.clientHeight + 1;
+      const canX = dx !== 0 && /(auto|scroll|overlay)/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 1;
+      if (canY || canX) { n.scrollBy({ left: dx, top: dy, behavior: 'instant' }); return 'element'; }
+    }
+    n = n.parentElement || (n.parentNode && n.parentNode.host) || null;
+  }
+  win.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+  return 'window';
+})(${Math.round(x)}, ${Math.round(y)}, ${Math.round(dx)}, ${Math.round(dy)})`;
+}
+
+// ------------------------------------------------------------------ 页面上的指针
+// 一个会移动的鼠标指针加一句说明（这一步要干什么），点击时泛一圈波纹，输入时框一下输入框。
+// 全画在一个 closed shadow root 里，不受网页样式影响，网页的脚本也碰不到；
+// 动画只改 shadow root 里的东西，页面上的 MutationObserver 看不到，不会拖慢「等页面安静」。
+// 样式全用 style 属性（CSSOM）写，不插 <style>：严格 CSP 的网站也显示得出来。
+
+const POINTER_PRELUDE = String.raw`
+const ensurePointer = () => {
+  let P = S.pointer;
+  if (P && P.host.isConnected) return P;
+  const host = document.createElement('div');
+  host.setAttribute('data-maban-mark', '');
+  host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;overflow:visible;z-index:2147483647;pointer-events:none;';
+  const root = host.attachShadow({ mode: 'closed' });
+  const p = document.createElement('div');
+  p.style.cssText = 'position:fixed;left:0;top:0;pointer-events:none;will-change:transform;transition:opacity .3s ease;';
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('width', '22');
+  svg.setAttribute('height', '26');
+  svg.setAttribute('viewBox', '0 0 22 26');
+  svg.style.cssText = 'display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.4));';
+  const path = document.createElementNS(svgNs, 'path');
+  path.setAttribute('d', 'M2 2 L2 21 L7 16.5 L10.5 24 L13.5 22.6 L10 15.4 L17 15.4 Z');
+  path.setAttribute('fill', '#ffffff');
+  path.setAttribute('stroke', '#0f172a');
+  path.setAttribute('stroke-width', '1.6');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(path);
+  const cap = document.createElement('div');
+  cap.style.cssText = 'position:absolute;left:20px;top:20px;max-width:320px;width:max-content;padding:5px 9px;border-radius:8px;background:rgba(15,23,42,.92);color:#fff;font:12px/1.45 system-ui,-apple-system,"Microsoft YaHei",sans-serif;white-space:normal;word-break:break-word;box-shadow:0 4px 14px rgba(0,0,0,.25);display:none;';
+  p.appendChild(svg);
+  p.appendChild(cap);
+  root.appendChild(p);
+  (document.documentElement || document.body).appendChild(host);
+  P = S.pointer = { host, root, p, cap, timer: 0 };
+  return P;
+};
+const placeCaption = (P, x, y) => {
+  // 靠右、靠下时把说明翻到另一边，别跑出视口
+  P.cap.style.left = x > innerWidth - 360 ? 'auto' : '20px';
+  P.cap.style.right = x > innerWidth - 360 ? '6px' : 'auto';
+  P.cap.style.top = y > innerHeight - 70 ? 'auto' : '20px';
+  P.cap.style.bottom = y > innerHeight - 70 ? '6px' : 'auto';
+};
+`;
+
+/** 把指针移到 (x, y)（主视口坐标），说明换成 caption；x、y 传 -1 表示停在原地只换说明 */
+export function pointerScript(x: number, y: number, caption: string, moveMs: number): string {
+  return `((x, y, caption, ms) => {${PRELUDE}${POINTER_PRELUDE}
+  const P = ensurePointer();
+  const fresh = typeof S.px !== 'number';
+  if (x < 0 || y < 0) { x = fresh ? Math.round(innerWidth / 2) : S.px; y = fresh ? Math.round(innerHeight / 2) : S.py; }
+  const fromX = fresh ? x : S.px, fromY = fresh ? y : S.py;
+  P.p.style.transition = 'none';
+  P.p.style.transform = 'translate(' + fromX + 'px,' + fromY + 'px)';
+  P.p.style.opacity = '1';
+  void P.p.offsetWidth;
+  P.p.style.transition = 'transform ' + ms + 'ms cubic-bezier(.2,.7,.2,1), opacity .3s ease';
+  P.p.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+  S.px = x;
+  S.py = y;
+  S.caption = caption;
+  S.fadeAt = Date.now() + 6000;
+  P.cap.textContent = caption;
+  P.cap.style.display = caption ? 'block' : 'none';
+  placeCaption(P, x, y);
+  clearTimeout(P.timer);
+  P.timer = setTimeout(() => { P.p.style.opacity = '0'; }, 6000);
+  return true;
+})(${Math.round(x)}, ${Math.round(y)}, ${JSON.stringify(caption.slice(0, 160))}, ${Math.max(0, Math.round(moveMs))})`;
+}
+
+/** 截完图把指针和说明原样画回去（还没到该淡出的时候才画），用户看着不会一闪就没了 */
+export const RESTORE_POINTER_SCRIPT = `(() => {${PRELUDE}${POINTER_PRELUDE}
+  if (typeof S.px !== 'number' || !S.fadeAt || Date.now() >= S.fadeAt) return false;
+  const P = ensurePointer();
+  P.p.style.transition = 'none';
+  P.p.style.transform = 'translate(' + S.px + 'px,' + S.py + 'px)';
+  P.p.style.opacity = '1';
+  P.cap.textContent = S.caption || '';
+  P.cap.style.display = S.caption ? 'block' : 'none';
+  placeCaption(P, S.px, S.py);
+  clearTimeout(P.timer);
+  P.timer = setTimeout(() => { P.p.style.opacity = '0'; }, Math.max(0, S.fadeAt - Date.now()));
+  return true;
+})()`;
+
+/** 点击时在 (x, y) 泛一圈波纹，让用户看见点在哪（0.6 秒后自己消失） */
+export function rippleScript(x: number, y: number): string {
+  return `((x, y) => {${PRELUDE}${POINTER_PRELUDE}
+  const P = ensurePointer();
   const d = document.createElement('div');
-  d.setAttribute('data-maban-mark', '');
-  d.style.cssText = 'position:fixed;left:${cx - 14}px;top:${cy - 14}px;width:28px;height:28px;border-radius:50%;border:2px solid #54dfc3;background:rgba(84,223,195,.28);box-shadow:0 0 0 4px rgba(84,223,195,.18);pointer-events:none;z-index:2147483647;transition:transform .5s ease-out,opacity .5s ease-out;';
-  (document.body || document.documentElement).appendChild(d);
+  d.style.cssText = 'position:fixed;left:' + (x - 14) + 'px;top:' + (y - 14) + 'px;width:28px;height:28px;border-radius:50%;border:2px solid #54dfc3;background:rgba(84,223,195,.28);box-shadow:0 0 0 4px rgba(84,223,195,.18);pointer-events:none;transition:transform .5s ease-out,opacity .5s ease-out;';
+  P.root.appendChild(d);
   requestAnimationFrame(() => requestAnimationFrame(() => { d.style.transform = 'scale(1.9)'; d.style.opacity = '0'; }));
   setTimeout(() => d.remove(), 650);
   return true;
-})()`;
+})(${Math.round(x)}, ${Math.round(y)})`;
 }
 
-/** 截图前去掉点击标记，免得把它拍进去 */
-export const CLEAR_MARKS_SCRIPT = `(() => { document.querySelectorAll('[data-maban-mark]').forEach((n) => n.remove()); return true; })()`;
+/** 输入时把输入框框一下（0.9 秒后淡掉） */
+export function ringScript(rect: { x: number; y: number; w: number; h: number }): string {
+  return `((r) => {${PRELUDE}${POINTER_PRELUDE}
+  const P = ensurePointer();
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;left:' + (r.x - 3) + 'px;top:' + (r.y - 3) + 'px;width:' + (r.w + 6) + 'px;height:' + (r.h + 6) + 'px;border:2px solid #54dfc3;border-radius:6px;box-shadow:0 0 0 4px rgba(84,223,195,.2);pointer-events:none;transition:opacity .6s ease-out;';
+  P.root.appendChild(d);
+  setTimeout(() => { d.style.opacity = '0'; }, 600);
+  setTimeout(() => d.remove(), 1300);
+  return true;
+})(${JSON.stringify({ x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.w), h: Math.round(rect.h) })})`;
+}
+
+/**
+ * 截图前去掉指针、波纹这些标记，免得把它们拍进去（下一步会在原位置重新画出来）。
+ * 去掉以后要等页面画出新的一帧再截，否则截到的还是带指针的上一帧；页面不出帧时最多等 150 毫秒。
+ */
+export const CLEAR_MARKS_SCRIPT = `(() => {
+  const marks = document.querySelectorAll('[data-maban-mark]');
+  if (!marks.length) return true;
+  marks.forEach((n) => n.remove());
+  return new Promise((done) => {
+    let left = true;
+    const end = () => { if (left) { left = false; done(true); } };
+    requestAnimationFrame(() => requestAnimationFrame(end));
+    setTimeout(end, 150);
+  });
+})()`;
 
 /** DOM 变动计数：用来判断页面是不是安静下来了 */
 export const MUTATION_COUNT_SCRIPT = `(() => {${PRELUDE}
@@ -341,11 +818,15 @@ export const MUTATION_COUNT_SCRIPT = `(() => {${PRELUDE}
 /** 等某段文字或某个元素出现 */
 export function probeScript(cond: { text?: string; selector?: string }): string {
   return `((c) => {${PRELUDE}
-  if (c.text) return !!document.body && (document.body.innerText || '').includes(c.text);
+  const roots = allRoots();
+  if (c.text) return roots.some((r) => r.nodeType === 9 && !!r.body && (r.body.innerText || '').includes(c.text));
   if (c.selector) {
-    let el = null;
-    try { el = document.querySelector(c.selector); } catch (e) { return 'bad-selector'; }
-    return !!el && visible(el);
+    for (const r of roots) {
+      let el = null;
+      try { el = r.querySelector(c.selector); } catch (e) { return 'bad-selector'; }
+      if (el && visible(el)) return true;
+    }
+    return false;
   }
   return false;
 })(${JSON.stringify(cond)})`;
@@ -488,6 +969,10 @@ export interface SnapshotItem {
   href?: string;
   options?: string[];
   off?: boolean;
+  /** 在第几个弹窗 / 浮层里（0 是最上面那个） */
+  layer?: number;
+  /** 在哪个同源 iframe 里 */
+  frame?: string;
 }
 
 export interface PageSnapshot {
@@ -499,6 +984,16 @@ export interface PageSnapshot {
   total: number;
   text: string;
   focused: string;
+  /** 弹窗 / 浮层，最上面的在前 */
+  dialogs?: Array<{ name: string; text: string }>;
+  /** 提示条（toast、alert、aria-live） */
+  notices?: string[];
+  /** 读不到里面的跨域 iframe */
+  frames?: string[];
+  /** 这份文档是什么时候建的：换了页面（哪怕地址一样）就变，元素编号也从头算 */
+  loadedAt?: number;
+  /** 弹窗下面有半透明遮罩：弹窗外面的元素点不到 */
+  masked?: boolean;
 }
 
 export function isPageSnapshot(v: unknown): v is PageSnapshot {
@@ -518,10 +1013,13 @@ function itemLine(i: SnapshotItem): string {
   if (i.options && i.options.length) bits.push(`options=${i.options.map((o) => q(o)).join('/')}`);
   if (i.href && i.role === 'link') bits.push(`→ ${i.href}`);
   if (i.disabled) bits.push('disabled');
-  return bits.join(' ');
+  return bits.join(' ') + (i.frame ? `（在内嵌页面「${i.frame}」里）` : '');
 }
 
-/** 页面摘要：模型据此决定下一步点哪个编号。元素按「视口内 → 视口外」排，太多时截断并说明。 */
+/**
+ * 页面摘要：模型据此决定下一步点哪个编号。弹窗 / 浮层和提示单列在前面；
+ * 元素按「最上面的弹窗里 → 视口内 → 视口外」排，太多时截断并说明；正文摘录取的是视口里看得到的文字。
+ */
 export function formatSnapshot(s: PageSnapshot, opts: { maxText?: number } = {}): string {
   const lines: string[] = [];
   lines.push(`页面：${s.title || '（无标题）'}`);
@@ -532,12 +1030,25 @@ export function formatSnapshot(s: PageSnapshot, opts: { maxText?: number } = {})
       (scrollable ? `，已滚到 ${s.scroll.y}/${Math.max(0, s.scroll.height - s.viewport.height)}（页面总高 ${s.scroll.height}）` : '，页面不需要滚动'),
   );
   if (s.focused) lines.push(`焦点在：${s.focused}`);
-  const inView = s.items.filter((i) => !i.off);
-  const offView = s.items.filter((i) => i.off);
+  const dialogs = s.dialogs ?? [];
+  if (dialogs.length) {
+    lines.push('弹窗 / 浮层（最上面的先列，它里面的元素排在元素列表最前面）：');
+    for (const d of dialogs) lines.push(`- 「${d.name}」：${d.text}`);
+  }
+  if (s.notices?.length) lines.push(`提示：${s.notices.map((n) => `「${n}」`).join(' ')}`);
+  if (s.frames?.length) lines.push(`跨域内嵌页面（读不到里面的元素，要操作就截图后按坐标点）：${s.frames.join('、')}`);
+  const top = s.items.filter((i) => i.layer === 0);
+  const inView = s.items.filter((i) => !i.off && i.layer !== 0);
+  const offView = s.items.filter((i) => i.off && i.layer !== 0);
   if (s.items.length === 0) {
     lines.push('可操作元素：没有找到（页面可能还在加载，或者是纯文字页面）');
   } else {
     lines.push('可操作元素（用 ref 编号点击 / 输入）：');
+    if (top.length) {
+      lines.push(`弹窗「${dialogs[0]?.name ?? ''}」里：`);
+      for (const i of top) lines.push(itemLine(i));
+      if (inView.length) lines.push(s.masked ? '页面其它地方（被弹窗的遮罩挡着，先关掉弹窗才点得到）：' : '页面其它地方：');
+    }
     for (const i of inView) lines.push(itemLine(i));
     if (offView.length) {
       lines.push('视口外（要先滚动或直接用编号操作，会自动滚过去）：');
@@ -550,6 +1061,96 @@ export function formatSnapshot(s: PageSnapshot, opts: { maxText?: number } = {})
   const text = s.text.length > maxText ? `${s.text.slice(0, maxText)}…` : s.text;
   if (text) lines.push('正文摘录：', text);
   return lines.join('\n');
+}
+
+/** 看不出变化也要提醒的动作：点了、按了、选了，页面却没动，多半是没点中 */
+const EXPECT_CHANGE = new Set<BrowserAction>(['click', 'press', 'select']);
+
+/**
+ * 这一步之后页面变了什么：给模型核对用（该出现的出现了没有、有没有报错、是不是没点中）。
+ * 同一个元素编号不变，所以按编号比；框架重绘换了节点、但角色和名字都一样的，一增一减互相抵掉。
+ */
+export function diffSnapshots(
+  before: PageSnapshot | null,
+  after: PageSnapshot,
+  action: BrowserAction,
+  opts: { typed?: string; message?: string } = {},
+): string[] {
+  if (!before) return [];
+  const out: string[] = [];
+  const navigated = before.url !== after.url;
+  // 地址没变但换了一份文档（表单提交回同一页、刷新）：编号从头算，按编号比会张冠李戴
+  const reloaded = !navigated && before.loadedAt !== undefined && after.loadedAt !== undefined && before.loadedAt !== after.loadedAt;
+  if (navigated) out.push(`地址变了：${before.url} → ${after.url}`);
+  if (reloaded) out.push('页面重新加载了（元素编号从头算，用下面的新编号）');
+  if (after.title && after.title !== before.title) out.push(`标题变成「${after.title}」`);
+  const bd = (before.dialogs ?? []).map((d) => d.name);
+  const ad = (after.dialogs ?? []).map((d) => d.name);
+  for (const n of ad) if (!bd.includes(n)) out.push(`弹出了「${n}」`);
+  for (const n of bd) if (!ad.includes(n)) out.push(`「${n}」关掉了`);
+  for (const n of after.notices ?? []) if (!(before.notices ?? []).includes(n)) out.push(`出现提示「${n}」`);
+  if (!navigated && !reloaded && action !== 'scroll') {
+    const key = (i: SnapshotItem) => `${i.role}|${i.name}`;
+    const beforeRefs = new Map(before.items.map((i) => [i.ref, i]));
+    const afterRefs = new Map(after.items.map((i) => [i.ref, i]));
+    const addedRaw = after.items.filter((i) => !beforeRefs.has(i.ref) && !i.off);
+    // 列表被截断时，「不见了」可能只是没排进列表，不报
+    const removedRaw = after.items.length >= after.total ? before.items.filter((i) => !afterRefs.has(i.ref) && !i.off) : [];
+    const cancel = (list: SnapshotItem[], other: SnapshotItem[]) => {
+      const pool = new Map<string, number>();
+      for (const i of other) pool.set(key(i), (pool.get(key(i)) ?? 0) + 1);
+      return list.filter((i) => {
+        const n = pool.get(key(i)) ?? 0;
+        if (n > 0) {
+          pool.set(key(i), n - 1);
+          return false;
+        }
+        return true;
+      });
+    };
+    const added = cancel(addedRaw, removedRaw);
+    const removed = cancel(removedRaw, addedRaw);
+    const brief = (i: SnapshotItem) => `[${i.ref}] ${i.role}${i.name ? ` "${i.name.slice(0, 40)}"` : ''}`;
+    if (added.length) out.push(`新出现 ${added.length} 个元素：${added.slice(0, 6).map(brief).join('、')}${added.length > 6 ? ' …' : ''}`);
+    if (removed.length) out.push(`不见了 ${removed.length} 个元素：${removed.slice(0, 4).map(brief).join('、')}${removed.length > 4 ? ' …' : ''}`);
+    // 输入时输入框的值和焦点本来就会变（返回里已经回读了内容），不重复报；别的元素被勾上、变得能点照样报
+    const typing = action === 'type';
+    for (const i of after.items) {
+      const b = beforeRefs.get(i.ref);
+      if (!b) continue;
+      if (!typing && i.value !== undefined && b.value !== i.value) out.push(i.value === '' ? `${brief(i)} 被清空了` : `${brief(i)} 现在是「${i.value}」`);
+      if (i.checked !== undefined && b.checked !== i.checked) out.push(`${brief(i)} ${i.checked ? '勾上了' : '取消了勾选'}`);
+      if (!!b.disabled !== !!i.disabled) out.push(`${brief(i)} ${i.disabled ? '变成禁用' : '现在能点了'}`);
+    }
+    // 焦点落在刚点的那个元素上是理所当然的，不报；跳到别处（按 Tab、弹窗自动聚焦输入框）才报
+    const focus = after.focused;
+    const onSelf = !!focus && !!opts.message && opts.message.includes(focus);
+    if (!typing && focus && focus !== before.focused && !onSelf) out.push(`焦点到了 ${focus}`);
+    // 视口里新出现的文字（报错、结果）：按行比，去掉已经在新元素名字里、新提示和新弹窗里（上面报过了）、或者就是刚输入的内容
+    const known = new Set(added.map((i) => i.name));
+    const newNotices = (after.notices ?? []).filter((n) => !(before.notices ?? []).includes(n));
+    const newDialogs = (after.dialogs ?? []).filter((d) => !bd.includes(d.name)).map((d) => d.text);
+    const reported = (l: string) => newNotices.some((n) => n.includes(l)) || newDialogs.some((t) => t.includes(l));
+    const typed = (opts.typed ?? '').trim();
+    // 遮罩出现或消失时，摘录换成了弹窗里 / 整页的文字，逐行比只会把整段正文当成「新出现」
+    const maskFlipped = !!before.masked !== !!after.masked;
+    const fresh = maskFlipped
+      ? []
+      : after.text
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => l.length >= 2 && !before.text.includes(l) && !known.has(l) && !reported(l) && !(typed && typed.includes(l)));
+    if (fresh.length) out.push(`新出现的文字：${fresh.slice(0, 4).map((l) => `「${l.slice(0, 80)}」`).join(' ')}`);
+  }
+  if (out.length === 0 && EXPECT_CHANGE.has(action)) {
+    out.push('页面看不出变化：可能没点中、被挡住了，或者要等加载。别对同一处连点，先 screenshot 看一眼，或者 wait 一下再 snapshot。');
+  }
+  return out.slice(0, 12);
+}
+
+/** 拼进返回给模型的文字 */
+export function formatChanges(lines: string[]): string {
+  return lines.length ? `这一步之后的变化：\n${lines.map((l) => `- ${l}`).join('\n')}` : '';
 }
 
 /** 定位失败时给模型看的话 */

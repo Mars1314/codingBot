@@ -43,6 +43,8 @@ export interface DesktopApi {
   browserControl(taskId: string, action: 'back' | 'forward' | 'reload' | 'stop'): Promise<{ ok: boolean; error?: string }>;
   /** 标签栏：切换 / 关闭 / 新建 */
   browserTab?(taskId: string, op: 'select' | 'close' | 'new', tabId?: string): Promise<{ ok: boolean; tabId?: string; error?: string }>;
+  /** 「我来接手」/「交还」：接手期间班头和工人的浏览器操作一律被拒（老版本主进程没有这个方法） */
+  browserTakeover?(taskId: string, on: boolean): Promise<{ ok: boolean; takeover?: boolean; error?: string }>;
   /** 当前显示在面板里的是哪个会话的浏览器 */
   browserActive(): Promise<{ taskId: string | null }>;
   /** 模型在某个会话里打开了网页（界面据此展开浏览器面板，不切换会话） */
@@ -59,6 +61,8 @@ export interface BrowserTabInfo {
   owner: 'user' | 'supervisor' | 'worker';
   ownerLabel: string;
   busy: boolean;
+  /** true：外网网站，登录状态所有任务共用；false：本机和内网地址，只在这个任务里 */
+  shared: boolean;
 }
 
 /** 一个会话的浏览器状态（主进程推送，结构见 desktop/src/sessionBrowser.ts 的 BrowserTaskState） */
@@ -74,7 +78,10 @@ export interface BrowserTaskState {
   canGoBack: boolean;
   canGoForward: boolean;
   error: { code: number; description: string; url: string } | null;
-  agent: { tabId: string; actor: string; action: string; detail: string; startedAt: number } | null;
+  /** intent：模型说的这一步要达到什么，有就优先显示 */
+  agent: { tabId: string; actor: string; action: string; detail: string; intent?: string; startedAt: number } | null;
+  /** 用户接手了浏览器：班头和工人的浏览器操作暂停 */
+  takeover: boolean;
 }
 
 export const EMPTY_BROWSER_STATE = (taskId: string): BrowserTaskState => ({
@@ -90,6 +97,7 @@ export const EMPTY_BROWSER_STATE = (taskId: string): BrowserTaskState => ({
   canGoForward: false,
   error: null,
   agent: null,
+  takeover: false,
 });
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -105,7 +113,9 @@ export function readBrowserState(raw: unknown): BrowserTaskState | null {
         const x = t as Record<string, unknown>;
         if (typeof x.id !== 'string') return [];
         const owner = x.owner === 'user' || x.owner === 'worker' ? x.owner : 'supervisor';
-        return [{ id: x.id, title: str(x.title), url: str(x.url), loading: x.loading === true, owner, ownerLabel: str(x.ownerLabel), busy: x.busy === true }];
+        return [
+          { id: x.id, title: str(x.title), url: str(x.url), loading: x.loading === true, owner, ownerLabel: str(x.ownerLabel), busy: x.busy === true, shared: x.shared !== false },
+        ];
       })
     : [];
   const err = o.error && typeof o.error === 'object' ? (o.error as Record<string, unknown>) : null;
@@ -123,8 +133,16 @@ export function readBrowserState(raw: unknown): BrowserTaskState | null {
     canGoForward: o.canGoForward === true,
     error: err ? { code: Number(err.code ?? 0), description: str(err.description) || tr('加载失败'), url: str(err.url) } : null,
     agent: agent
-      ? { tabId: str(agent.tabId), actor: str(agent.actor), action: str(agent.action), detail: str(agent.detail), startedAt: Number(agent.startedAt ?? 0) }
+      ? {
+          tabId: str(agent.tabId),
+          actor: str(agent.actor),
+          action: str(agent.action),
+          detail: str(agent.detail),
+          ...(str(agent.intent) ? { intent: str(agent.intent) } : {}),
+          startedAt: Number(agent.startedAt ?? 0),
+        }
       : null,
+    takeover: o.takeover === true,
   };
 }
 

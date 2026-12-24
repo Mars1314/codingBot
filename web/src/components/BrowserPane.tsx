@@ -110,7 +110,7 @@ export function BrowserPane({
   width?: number;
   onClose: () => void;
 }) {
-  const { state } = useApp();
+  const { state, actions } = useApp();
   const bs = useBrowserState(taskId);
   const covered = useBrowserCovered();
   const stage = useRef<HTMLDivElement>(null);
@@ -139,6 +139,7 @@ export function BrowserPane({
         ...(e.actor ? { actor: e.actor } : {}),
         ...(e.sender ? { sender: e.sender } : {}),
         ...(typeof e.ok === 'boolean' ? { ok: e.ok } : {}),
+        ...(e.intent ? { intent: e.intent } : {}),
       });
     }
     return out.slice(-80);
@@ -248,7 +249,48 @@ export function BrowserPane({
       })
       .catch(() => undefined);
   const https = bs.url.startsWith('https://');
-  const agent = bs.agent;
+  const agent = bs.takeover ? null : bs.agent;
+  // 中止和对话框里的「中止」是同一个动作：停掉整个任务（班头和工人）
+  const task = state.tasks.find((t) => t.id === taskId);
+  const canStop = state.currentId === taskId && (task?.status === 'running' || task?.status === 'waiting');
+  const setTakeover = (on: boolean) => void d?.browserTakeover?.(taskId, on).catch(() => undefined);
+  const controls =
+    desktopEnv && (bs.open || canStop) ? (
+      <>
+        {bs.open && d?.browserTakeover && (
+          bs.takeover ? (
+            <button
+              type="button"
+              onClick={() => setTakeover(false)}
+              title={tr('把浏览器交还给班头和工人，再在对话里让它继续')}
+              className="flex h-6 items-center gap-1 rounded-md bg-warn px-2 text-[11.5px] font-medium text-sidebar hover:bg-warn/90"
+            >
+              {tr('交还')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setTakeover(true)}
+              title={tr('你来操作这个浏览器（登录、输验证码、改掉填错的地方），班头和工人先停下')}
+              className="flex h-6 items-center gap-1 rounded-md border border-line-strong px-2 text-[11.5px] text-fg-subtle hover:bg-hover hover:text-fg"
+            >
+              {tr('我来接手')}
+            </button>
+          )
+        )}
+        {canStop && (
+          <button
+            type="button"
+            onClick={() => void actions.abort()}
+            title={tr('停止任务')}
+            className="flex h-6 items-center gap-1 rounded-md border border-err/40 px-2 text-[11.5px] text-err hover:bg-err/10"
+          >
+            <Icon name="stop" size={12} className="fill-current" />
+            {tr('中止')}
+          </button>
+        )}
+      </>
+    ) : null;
 
   return (
     <section
@@ -272,13 +314,25 @@ export function BrowserPane({
           )}
         </div>
         <div className="mb-[3px] flex shrink-0 items-center gap-0.5">
-          {agent && (
-            <span className="mr-1 flex max-w-[260px] items-center gap-1.5 rounded-full bg-brand/10 px-2 py-0.5 text-[11.5px] text-brand" role="status" aria-live="polite">
-              <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-brand" />
-              <span className="truncate">
-                {tr('{actor}正在{detail}', { actor: agent.actor, detail: agent.detail })}
-              </span>
+          {bs.takeover ? (
+            <span className="mr-1 flex max-w-[260px] items-center gap-1.5 rounded-full bg-warn/15 px-2 py-0.5 text-[11.5px] text-warn" role="status" aria-live="polite">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
+              <span className="truncate">{tr('你在操作，班头和工人已暂停')}</span>
             </span>
+          ) : (
+            agent && (
+              <span
+                className="mr-1 flex max-w-[260px] items-center gap-1.5 rounded-full bg-brand/10 px-2 py-0.5 text-[11.5px] text-brand"
+                role="status"
+                aria-live="polite"
+                title={agent.intent ? `${agent.intent} · ${agent.detail}` : agent.detail}
+              >
+                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-brand" />
+                <span className="truncate">
+                  {agent.intent ? tr('{actor}：{intent}', { actor: agent.actor, intent: agent.intent }) : tr('{actor}正在{detail}', { actor: agent.actor, detail: agent.detail })}
+                </span>
+              </span>
+            )
           )}
           <button
             type="button"
@@ -317,7 +371,12 @@ export function BrowserPane({
         <form className="flex min-w-0 flex-1" onSubmit={(e) => void submit(e)}>
           <label
             className={`flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-full border bg-app px-3 focus-within:border-brand/60 ${hint ? 'border-err/60' : 'border-line'}`}
-            title={hint ?? tr('每个会话一个独立浏览器，Cookie 和登录态与其它会话互不共享')}
+            title={
+              hint ??
+              (bs.tabs.find((t) => t.id === bs.activeTabId)?.shared === false
+                ? tr('本机和内网地址：Cookie 和登录状态只在这个任务里，不和别的任务串')
+                : tr('外网网站的登录状态所有任务共用：在这里登录一次，别的任务里也是登录着的'))
+            }
           >
             {bs.loading ? (
               <span className="spinner shrink-0 text-brand" aria-hidden />
@@ -357,7 +416,7 @@ export function BrowserPane({
       {hint && <div className="shrink-0 bg-err/10 px-3 py-1 text-[12px] text-err">{hint}</div>}
 
       {/* 网页内容区：原生视图贴在 stage 上；外面留 2px，模型操作时亮一圈边框 */}
-      <div className={`relative min-h-0 flex-1 p-[2px] transition-colors ${agent ? 'bg-brand/60' : 'bg-card'}`}>
+      <div className={`relative min-h-0 flex-1 p-[2px] transition-colors ${bs.takeover ? 'bg-warn/70' : agent ? 'bg-brand/60' : 'bg-card'}`}>
         <div ref={stage} className="relative h-full w-full overflow-hidden rounded-[5px] bg-app">
           {frozen && nativeHidden && <img src={frozen} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover object-left-top" />}
           {!desktopEnv ? (
@@ -384,7 +443,13 @@ export function BrowserPane({
         </div>
       </div>
 
-      <BrowserSteps steps={steps} open={stepsOpen} onToggle={() => setStepsOpen((v) => !v)} />
+      <BrowserSteps
+        steps={steps}
+        open={stepsOpen}
+        onToggle={() => setStepsOpen((v) => !v)}
+        controls={controls}
+        {...(bs.takeover ? { tone: 'warn' as const } : {})}
+      />
     </section>
   );
 }

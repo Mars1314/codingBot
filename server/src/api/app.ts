@@ -540,6 +540,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
     const runId = str(body.runId, 80);
     const actor = str(body.actor, 60);
     const tabId = str(body.tabId, 40);
+    const intent = str(body.intent, 120);
     await r.recordBrowserAction({
       kind: kind as BrowserActionKind,
       detail: str(body.detail, 500) ?? '',
@@ -551,6 +552,7 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
       ...(actor ? { actor } : {}),
       ...(tabId ? { tabId } : {}),
       ...(typeof body.ok === 'boolean' ? { ok: body.ok } : {}),
+      ...(intent ? { intent } : {}),
     });
     return { ok: true };
   });

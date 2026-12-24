@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/api/app.js';
 import { Services } from '../src/services.js';
-import type { StoredEvent } from '../src/types.js';
+import type { StoredEvent, UiEvent } from '../src/types.js';
 import { waitFor } from './engineEnv.js';
 import { useTempHome } from './helpers.js';
 
@@ -265,6 +265,26 @@ describe('HTTP / WebSocket 接口（3.1、3.2）', () => {
     expect((await app.inject({ method: 'DELETE', url: `/api/tasks/${t.id}` })).statusCode).toBe(204);
     expect((await app.inject({ method: 'GET', url: `/api/tasks/${t.id}` })).statusCode).toBe(404);
     expect(json(await app.inject({ method: 'GET', url: '/api/tasks' }))).toEqual([]);
+  });
+
+  it('浏览器操作记录：记下模型说的这一步要干什么（截到 120 字），接手 / 交还也记；不认识的种类拒收', async () => {
+    await fauxModel('faux-sup', 's1');
+    await fauxModel('faux-wrk', 'w1');
+    const t = json(
+      await app.inject({ method: 'POST', url: '/api/tasks', payload: { prompt: '你好', projectPath: newProject(), supervisor: ref('faux-sup', 's1'), worker: ref('faux-wrk', 'w1') } }),
+    );
+    await svc.manager.get(t.id)!.whenIdle();
+    const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: `/api/tasks/${t.id}/browser-actions`, payload });
+    expect((await post({ kind: 'click', detail: '点击了 [3] button 「发布文章」', url: 'https://mp.example.com/', intent: `打开发布弹窗${'。'.repeat(200)}`, sender: 'agent' })).statusCode).toBe(200);
+    expect((await post({ kind: 'takeover', detail: '接手了浏览器，班头和工人先停下', url: '', sender: 'user', actor: '你' })).statusCode).toBe(200);
+    expect((await post({ kind: 'teleport', detail: 'x', url: '' })).statusCode).toBe(400);
+    const evs = json(await app.inject({ method: 'GET', url: `/api/tasks/${t.id}` })).events as StoredEvent[];
+    const steps = evs.map((e) => e.event).filter((e): e is Extract<UiEvent, { t: 'browser_action' }> => e.t === 'browser_action');
+    expect(steps.map((e) => e.kind)).toEqual(['click', 'takeover']);
+    const click = steps[0];
+    expect(click.intent?.startsWith('打开发布弹窗')).toBe(true);
+    expect(click.intent).toHaveLength(120);
+    expect(steps[1].intent).toBeUndefined();
   });
 
   it('安全：非本机的 Host 或 Origin 被拒绝，本应用自己的来源放行', async () => {

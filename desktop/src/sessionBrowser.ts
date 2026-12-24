@@ -1,24 +1,27 @@
 // 会话浏览器：每个会话（任务）一组标签页，嵌在主窗口任务页右侧的浏览器面板里。
 //
 // 几点设计决定：
-//   * 每个会话一个独立分区 `persist:codingbot-browser-<taskId>`：Cookie、localStorage、登录态和别的会话互不共享，
-//     同一会话的标签页之间共享（和 Chrome 一样）。分区名持久化，重启应用后仍然分开。
-//   * 标签页按「谁在用」分：班头一个、每个工人一个、用户自己的若干个。并行的工人各点各的页面，不会互相把页面切走。
+//   * 两种分区：外网网站都用共用分区 `persist:codingbot-browser-shared`，在一个会话里登录过，别的会话直接能用；
+//     本机和内网地址（localhost、127.0.0.1、192.168.x.x 等，开发中的项目跑在这里）每个会话一个独立分区
+//     `persist:codingbot-browser-<taskId>`，测试账号、Cookie 不和别的会话互相串。分区在建标签页时按网址定，
+//     所以一个操作者最多两个标签页（外网一个、本机一个）。分区持久化，重启应用后登录态还在。
+//   * 标签页按「谁在用」分：班头、每个工人、用户自己的各用各的。并行的工人各点各的页面，不会互相把页面切走。
 //   * 视图一直挂在主窗口上，不显示时只设成不可见：实测摘下来（removeChildView）之后截图和点击都会失效。
 //     从没显示过的视图尺寸是 0，不显示期间用视口模拟给它一个尺寸（默认 1280×900，显示过就沿用最后的面板尺寸），
-//     页面照常排版、能读能点。但不显示的视图拍不到画面，这时截图改在同分区的隐藏窗口里按当前地址重新打开再拍。
+//     页面照常排版，能读、能输入；但不显示的视图不出画面，协议发的鼠标事件送不进去，点击和滚动改用页面脚本模拟。
+//     不显示的视图也拍不到画面，截图改在同分区的隐藏窗口里按当前地址重新打开再拍。
 //   * 面板跟着模型走：模型操作哪个标签页，面板就显示哪个，用户看得到每一步，截图也能直接拍到。
 //   * 模型打开网页不再把界面拽走：只通知界面「这个会话打开了网页」，由界面决定要不要展开浏览器面板。
 //   * 只会打开 http/https：file:、javascript: 等一律拒绝。页面要开新窗口时在当前标签页打开，不另起窗口。
 //   * 网页申请摄像头、麦克风、定位、通知等权限一律拒绝：模型会在这些页面上点击，不能让它顺手把权限点开。
 import { BrowserWindow, WebContentsView } from 'electron';
 import type { Rectangle, Session } from 'electron';
-import { formatSnapshot, ownerKey } from './pageTools.js';
-import type { BrowserAction, Target } from './pageTools.js';
+import { diffSnapshots, formatChanges, formatSnapshot, ownerKey } from './pageTools.js';
+import type { BrowserAction, PageSnapshot, Target } from './pageTools.js';
 import { BrowserActionError, TabDriver, encode } from './tabDriver.js';
-import type { Shot } from './tabDriver.js';
+import type { ShowOptions, Shot } from './tabDriver.js';
 
-export type SessionBrowserEventKind = 'open' | 'loaded' | 'error' | 'navigate' | 'closed' | 'tab' | Exclude<BrowserAction, 'open'>;
+export type SessionBrowserEventKind = 'open' | 'loaded' | 'error' | 'navigate' | 'closed' | 'tab' | 'takeover' | Exclude<BrowserAction, 'open'>;
 
 export interface SessionBrowserEvent {
   seq: number;
@@ -37,6 +40,8 @@ export interface SessionBrowserEvent {
   actor?: string;
   tabId?: string;
   ok?: boolean;
+  /** 模型说的这一步要达到什么，例如「给文章加上『浏览器插件』标签」 */
+  intent?: string;
 }
 
 export type { Actor } from './pageTools.js';
@@ -70,6 +75,8 @@ export interface ActRequest {
   waitMs?: number;
   /** 要不要附截图；open / screenshot 默认要，其它动作默认不要 */
   screenshot?: boolean;
+  /** 这一步要达到什么（模型写的一句话）：显示在页面上的指针旁边和操作记录里 */
+  intent?: string;
 }
 
 export interface ActOutcome {
@@ -83,6 +90,8 @@ export interface ActOutcome {
   message: string;
   /** 给模型看的页面摘要（元素编号、滚动位置、正文摘录） */
   page: string;
+  /** 这一步之后页面变了什么（弹窗、提示、新出现的元素和文字）；没有可比的就是空字符串 */
+  changes: string;
   viewport: { width: number; height: number };
   shot?: Shot;
   /** 截图不是当场拍的（例如后台重新打开后截的），要告诉模型 */
@@ -116,6 +125,8 @@ export interface BrowserTabInfo {
   owner: 'user' | 'supervisor' | 'worker';
   ownerLabel: string;
   busy: boolean;
+  /** true：外网网站，登录状态所有会话共用；false：本机和内网地址，只在这个会话里 */
+  shared: boolean;
 }
 
 export interface BrowserActivity {
@@ -123,6 +134,8 @@ export interface BrowserActivity {
   actor: string;
   action: BrowserAction;
   detail: string;
+  /** 模型说的这一步要达到什么；界面优先显示它 */
+  intent?: string;
   startedAt: number;
 }
 
@@ -144,6 +157,8 @@ export interface BrowserTaskState {
   error: { code: number; description: string; url: string } | null;
   /** 当前标签页上模型正在做的事 */
   agent: BrowserActivity | null;
+  /** 用户点了「我来接手」：这期间班头和工人的浏览器操作一律被拒，等用户交还 */
+  takeover: boolean;
 }
 
 interface Tab {
@@ -152,6 +167,9 @@ interface Tab {
   /** user / supervisor / worker:<runId> */
   owner: string;
   ownerLabel: string;
+  /** 外网共用分区，还是这个会话自己的分区（本机和内网地址） */
+  kind: PartitionKind;
+  partition: string;
   view: WebContentsView;
   driver: TabDriver;
   address: string;
@@ -173,6 +191,8 @@ interface TaskBrowser {
   activity: Map<string, BrowserActivity>;
   /** 用过自己标签页的操作者：它的标签页被关掉后，不再借用用户的标签页 */
   ownersSeen: Set<string>;
+  /** 用户接手了这个会话的浏览器 */
+  takeover: boolean;
 }
 
 export type SessionBrowserHooks = {
@@ -214,6 +234,45 @@ export function partitionName(taskId: string): string {
   const safe = String(taskId ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safe) throw Object.assign(new Error(tr('会话 id 不合法')), { status: 400 });
   return `persist:codingbot-browser-${safe}`;
+}
+
+/** 外网网站共用的分区：在一个会话里登录过的网站，别的会话打开也是登录着的 */
+export const SHARED_PARTITION = 'persist:codingbot-browser-shared';
+
+/** 标签页用哪种分区：shared = 外网网站共用；task = 本机和内网地址，每个会话各用各的 */
+export type PartitionKind = 'shared' | 'task';
+
+/**
+ * 本机和内网地址：localhost、回环和私有网段的 IP、没有点的主机名（devbox、nas）、.local / .lan / .internal / .test 等内网后缀。
+ * 开发中的项目跑在这些地址上，Cookie 只按主机名区分、不分端口，几个项目都跑在 localhost 上会互相覆盖，所以每个会话各用各的。
+ */
+export function isLocalAddress(url: string): boolean {
+  let host = '';
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host.includes(':')) return host === '::1' || host === '::' || /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    return a === 127 || a === 10 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (!host.includes('.')) return true;
+  return /\.(local|lan|internal|intranet|home\.arpa|test)$/.test(host);
+}
+
+export function partitionKindOf(url: string): PartitionKind {
+  return isLocalAddress(url) ? 'task' : 'shared';
+}
+
+function partitionOf(taskId: string, kind: PartitionKind): string {
+  return kind === 'task' ? partitionName(taskId) : SHARED_PARTITION;
 }
 
 /** 只允许 http(s)，其它协议不进浏览器 */
@@ -279,6 +338,19 @@ const ACTION_VERB: Record<BrowserAction, string> = {
   forward: N('前进'),
   reload: N('刷新'),
 };
+
+/**
+ * 做完要告诉模型「页面变了什么」的动作。open / 后退 / 前进 / 刷新换了页面，元素编号从头算，按编号比没有意义；
+ * 滚动本来就会让一批元素进出视口；snapshot / screenshot 不改页面。
+ */
+const DIFF_ACTIONS = new Set<BrowserAction>(['click', 'type', 'select', 'press', 'wait']);
+
+/** 在页面上动手的动作：要先看页面在不在出画面，决定画不画指针、鼠标事件怎么送 */
+const POINTER_ACTIONS = new Set<BrowserAction>(['click', 'type', 'select', 'press', 'scroll']);
+
+/** 用户接手期间模型调浏览器拿到的回复：让它停下来说明进度，等用户交还 */
+const TAKEOVER_REFUSAL = () =>
+  tr('用户点了「我来接手」，正在自己操作这个浏览器。先别再调用 browser：告诉用户你做到哪一步了、接下来打算怎么做，等用户在浏览器面板上点「交还」并让你继续后再操作。');
 
 export class SessionBrowserManager {
   private readonly tasks = new Map<string, TaskBrowser>();
@@ -363,10 +435,14 @@ export class SessionBrowserManager {
   /** 地址栏回车：在用户自己的标签页里打开，不等加载完（进度和出错由状态推送告诉界面） */
   navigateInput(taskId: string, raw: string): { ok: true; url: string; tabId: string } {
     const url = normalizeAddressInput(raw);
+    const kind = partitionKindOf(url);
     const tb = this.taskBrowser(taskId);
     const active = tb.activeTabId ? tb.tabs.get(tb.activeTabId) : undefined;
-    // 当前标签页属于模型时另用用户自己的标签页，不打断它正在做的事
-    const tab = active && active.owner === 'user' ? active : this.latestTab(tb, (t) => t.owner === 'user') ?? this.createTab(tb, 'user', tr('你'));
+    // 当前标签页属于模型时另用用户自己的标签页，不打断它正在做的事。
+    // 外网和本机地址用不同的分区：当前标签页分区不对时换用（或新开）对的那个；还没打开过网页的空白页直接换掉
+    let tab = active && active.owner === 'user' && active.kind === kind ? active : undefined;
+    if (!tab && active && active.owner === 'user' && !active.address) this.destroyTab(tb, active, '', 'user', false);
+    tab ??= this.latestTab(tb, (t) => t.owner === 'user' && t.kind === kind) ?? this.createTab(tb, 'user', tr('你'), kind);
     tb.activeTabId = tab.id;
     tab.lastUsed = Date.now();
     this.applyScene();
@@ -396,7 +472,8 @@ export class SessionBrowserManager {
   tabOp(taskId: string, op: 'select' | 'close' | 'new', tabId?: string): { ok: boolean; tabId?: string; error?: string } {
     const tb = this.taskBrowser(taskId);
     if (op === 'new') {
-      const tab = this.createTab(tb, 'user', tr('你'));
+      // 新标签页先按外网建；在地址栏输入本机地址时会换成这个会话自己的分区
+      const tab = this.createTab(tb, 'user', tr('你'), 'shared');
       tb.activeTabId = tab.id;
       this.applyScene();
       this.sendState(taskId);
@@ -415,6 +492,28 @@ export class SessionBrowserManager {
     this.applyScene();
     this.sendState(taskId);
     return { ok: true };
+  }
+
+  /**
+   * 「我来接手」/「交还」。接手期间班头和工人的浏览器操作一律被拒，模型会停下来等用户，
+   * 用户可以放心登录、过验证码、改掉模型填错的地方；正在做的那一步不打断（最多几秒）。
+   */
+  setTakeover(taskId: string, on: boolean): { ok: true; takeover: boolean } {
+    const tb = this.taskBrowser(taskId);
+    if (tb.takeover !== on) {
+      tb.takeover = on;
+      this.record(taskId, {
+        kind: 'takeover',
+        taskId,
+        url: this.activeTab(taskId)?.address ?? '',
+        detail: on ? tr('接手了浏览器，班头和工人先停下') : tr('把浏览器交还给了班头和工人'),
+        sender: 'user',
+        actor: tr('你'),
+        ok: true,
+      });
+      this.sendState(taskId);
+    }
+    return { ok: true, takeover: on };
   }
 
   getState(taskId: string): BrowserTaskState & { ok: boolean } {
@@ -479,6 +578,8 @@ export class SessionBrowserManager {
    */
   async act(req: ActRequest): Promise<ActOutcome> {
     const tb = this.taskBrowser(req.taskId);
+    // 用户接手期间什么都不做（连标签页都不切），免得和用户抢页面
+    if (tb.takeover) throw new BrowserActionError(TAKEOVER_REFUSAL(), 423);
     const owner = ownerKey(req.actor);
     const label = actorLabel(req.actor);
     const scope = req.actor.scope;
@@ -490,8 +591,12 @@ export class SessionBrowserManager {
     };
 
     let tab: Tab;
+    // 网址不对就直接报错，别为它先建一个标签页
+    const openUrl = req.action === 'open' ? normalizeHttpUrl(req.url) : '';
     if (req.action === 'open') {
-      tab = this.latestTab(tb, (t) => t.owner === owner) ?? this.createTab(tb, owner, label);
+      // 外网网站和本机地址用不同的分区（外网共用登录态），所以按网址挑这个操作者对应分区的标签页
+      const kind = partitionKindOf(openUrl);
+      tab = this.latestTab(tb, (t) => t.owner === owner && t.kind === kind) ?? this.createTab(tb, owner, label, kind);
     } else {
       const own = this.latestTab(tb, (t) => t.owner === owner);
       const active = tb.activeTabId ? tb.tabs.get(tb.activeTabId) : undefined;
@@ -507,7 +612,8 @@ export class SessionBrowserManager {
     if (tab.owner === owner && req.actor.label) tab.ownerLabel = label;
 
     const what = this.describeRequest(req);
-    tb.activity.set(tab.id, { tabId: tab.id, actor: label, action: req.action, detail: what, startedAt: Date.now() });
+    const intent = req.intent?.trim() || undefined;
+    tb.activity.set(tab.id, { tabId: tab.id, actor: label, action: req.action, detail: what, ...(intent ? { intent } : {}), startedAt: Date.now() });
     // 跟着模型：面板显示它正在操作的标签页，用户看得到每一步，截图也能直接拍到画面
     tb.activeTabId = tab.id;
     this.applyScene();
@@ -522,11 +628,17 @@ export class SessionBrowserManager {
     this.sendState(req.taskId);
 
     const d = tab.driver;
+    // 面板显示着这个标签页、页面也真在出画面（两帧内有回音）时，鼠标事件用协议发真实的，页面上画指针和这一步要干什么；
+    // 否则（面板收起、在看别的任务、窗口缩到托盘）真实鼠标事件送不进去，改用页面脚本模拟，指针也不画
+    const live = tab.shown && POINTER_ACTIONS.has(req.action) ? await d.rendering() : false;
+    const show: ShowOptions = { animate: live, caption: intent ?? what, input: live ? 'cdp' : 'script' };
     try {
+      // 先记下操作前的页面，做完对比出「变了什么」交给模型核对
+      const before: PageSnapshot | null = DIFF_ACTIONS.has(req.action) ? await d.snapshot().catch(() => null) : null;
       let message = '';
       switch (req.action) {
         case 'open': {
-          const url = normalizeHttpUrl(req.url);
+          const url = openUrl;
           await this.load(tab, url);
           const extra = clamp(req.waitMs, 0, 0, MAX_WAIT_MS);
           if (extra > 0) await new Promise((r) => setTimeout(r, extra));
@@ -539,26 +651,32 @@ export class SessionBrowserManager {
           message = tr('读了一遍页面');
           break;
         case 'click':
-          message = await d.click(req.target ?? null, { ...(req.x !== undefined ? { x: req.x } : {}), ...(req.y !== undefined ? { y: req.y } : {}), double: req.double === true, force: req.force === true });
+          message = await d.click(req.target ?? null, {
+            ...(req.x !== undefined ? { x: req.x } : {}),
+            ...(req.y !== undefined ? { y: req.y } : {}),
+            double: req.double === true,
+            force: req.force === true,
+            ...show,
+          });
           await d.settle();
           break;
         case 'type':
-          message = await d.type(req.target ?? null, String(req.text ?? ''), { clear: req.clear !== false, submit: req.submit === true });
+          message = await d.type(req.target ?? null, String(req.text ?? ''), { clear: req.clear !== false, submit: req.submit === true, ...show });
           await d.settle();
           break;
         case 'select': {
           if (!req.target) throw new BrowserActionError(tr('select 要指定下拉框：传 ref、label 或 selector'));
-          message = await d.selectOption(req.target, String(req.value ?? req.text ?? ''));
+          message = await d.selectOption(req.target, String(req.value ?? req.text ?? ''), show);
           await d.settle();
           break;
         }
         case 'press':
-          message = await d.press(String(req.key ?? ''));
+          message = await d.press(String(req.key ?? ''), show);
           await d.settle();
           break;
         case 'scroll': {
           const viewport = await this.viewportOf(tab);
-          message = await d.scroll({ target: req.target ?? null, ...(req.direction ? { direction: req.direction } : {}), ...(req.amount !== undefined ? { amount: req.amount } : {}), viewport });
+          message = await d.scroll({ target: req.target ?? null, ...(req.direction ? { direction: req.direction } : {}), ...(req.amount !== undefined ? { amount: req.amount } : {}), viewport, ...show });
           break;
         }
         case 'wait':
@@ -595,6 +713,9 @@ export class SessionBrowserManager {
 
       const snap = await d.snapshot();
       tab.title = snap.title || tab.title;
+      const changes = before
+        ? formatChanges(diffSnapshots(before, snap, req.action, { message, ...(req.action === 'type' ? { typed: String(req.text ?? '') } : {}) }))
+        : '';
       const wantShot = req.screenshot ?? (req.action === 'open' || req.action === 'screenshot');
       let shot: Shot | undefined;
       let shotError: string | undefined;
@@ -608,7 +729,7 @@ export class SessionBrowserManager {
           shotError = (e as Error).message;
         }
       }
-      emit({ kind: req.action === 'open' ? 'loaded' : req.action, url: snap.url, title: snap.title, detail: message, tabId: tab.id, ok: true });
+      emit({ kind: req.action === 'open' ? 'loaded' : req.action, url: snap.url, title: snap.title, detail: message, tabId: tab.id, ok: true, ...(intent ? { intent } : {}) });
       return {
         ok: true,
         action: req.action,
@@ -618,6 +739,7 @@ export class SessionBrowserManager {
         title: snap.title,
         message,
         page: formatSnapshot(snap),
+        changes,
         viewport: snap.viewport,
         ...(shot ? { shot } : {}),
         ...(shotNote ? { shotNote } : {}),
@@ -626,7 +748,14 @@ export class SessionBrowserManager {
       };
     } catch (e) {
       const err = e instanceof BrowserActionError ? e : new BrowserActionError((e as Error).message, (e as { status?: number }).status ?? 500);
-      emit({ kind: req.action === 'open' ? 'error' : req.action, url: tab.view.webContents.isDestroyed() ? tab.address : tab.view.webContents.getURL() || tab.address, detail: tr('{what}失败：{message}', { what, message: err.message }), tabId: tab.id, ok: false });
+      emit({
+        kind: req.action === 'open' ? 'error' : req.action,
+        url: tab.view.webContents.isDestroyed() ? tab.address : tab.view.webContents.getURL() || tab.address,
+        detail: tr('{what}失败：{message}', { what, message: err.message }),
+        tabId: tab.id,
+        ok: false,
+        ...(intent ? { intent } : {}),
+      });
       throw Object.assign(err, { actions: events });
     } finally {
       tb.activity.delete(tab.id);
@@ -648,43 +777,16 @@ export class SessionBrowserManager {
     const waitMs = clamp(opts.waitMs, 800, 0, MAX_WAIT_MS);
     const actor = opts.actor ?? { scope: 'supervisor' };
     const tb = this.taskBrowser(taskId);
-    const owner = ownerKey(actor);
-    const label = actorLabel(actor);
-    const tab = this.latestTab(tb, (t) => t.owner === owner) ?? this.createTab(tb, owner, label);
-    tb.ownersSeen.add(owner);
-    tb.activeTabId = tab.id;
-    this.applyScene();
-    try {
-      this.hooks.agentOpened?.(taskId);
-    } catch {
-      /* 忽略 */
-    }
-    // 用户仍然看得到这次审查的页面；可见标签页打不开不影响审查结果
-    try {
-      await this.load(tab, url);
-      this.record(taskId, {
-        kind: 'loaded',
-        taskId,
-        url: tab.address || url,
-        detail: tr('审查页面：{p}', { p: formatAddress(tab.address || url) }),
-        sender: 'agent',
-        actor: label,
-        scope: actor.scope,
-        ...(actor.runId ? { runId: actor.runId } : {}),
-        tabId: tab.id,
-        ok: true,
-      });
-    } catch {
-      /* 可见标签页只是给用户看的，审查用隐藏窗口 */
-    }
+    // 用户接手期间不碰面板上的标签页（不切换、不跳转），只在隐藏窗口里量
+    if (!tb.takeover) await this.showInspected(tb, actor, url);
 
     const win = new BrowserWindow({
       show: false,
       width,
       height,
       webPreferences: {
-        // 跟会话共用分区：Cookie / 登录态一致
-        partition: partitionName(taskId),
+        // 跟这个网址在标签页里用的分区一致：Cookie / 登录态一样
+        partition: partitionOf(taskId, partitionKindOf(url)),
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
@@ -748,6 +850,40 @@ export class SessionBrowserManager {
     }
   }
 
+  /** 审查的页面也在操作者的标签页里打开给用户看；可见标签页打不开不影响审查结果 */
+  private async showInspected(tb: TaskBrowser, actor: Actor, url: string): Promise<void> {
+    const taskId = tb.taskId;
+    const owner = ownerKey(actor);
+    const label = actorLabel(actor);
+    const kind = partitionKindOf(url);
+    const tab = this.latestTab(tb, (t) => t.owner === owner && t.kind === kind) ?? this.createTab(tb, owner, label, kind);
+    tb.ownersSeen.add(owner);
+    tb.activeTabId = tab.id;
+    this.applyScene();
+    try {
+      this.hooks.agentOpened?.(taskId);
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      await this.load(tab, url);
+      this.record(taskId, {
+        kind: 'loaded',
+        taskId,
+        url: tab.address || url,
+        detail: tr('审查页面：{p}', { p: formatAddress(tab.address || url) }),
+        sender: 'agent',
+        actor: label,
+        scope: actor.scope,
+        ...(actor.runId ? { runId: actor.runId } : {}),
+        tabId: tab.id,
+        ok: true,
+      });
+    } catch {
+      /* 可见标签页只是给用户看的，审查用隐藏窗口 */
+    }
+  }
+
   // ---------------------------------------------------------------- 截图
 
   /**
@@ -770,7 +906,7 @@ export class SessionBrowserManager {
       }
     }
     const url = tab.view.webContents.isDestroyed() ? tab.address : tab.view.webContents.getURL() || tab.address;
-    const shot = await this.shootDetached(tab.taskId, url, size ?? tab.size);
+    const shot = await this.shootDetached(tab.partition, url, size ?? tab.size);
     return {
       shot,
       note: tr('浏览器面板上当时没有显示这个标签页，这张图是在后台按当前地址重新打开拍的：刚才在页面里输入、展开的内容不会出现在图里，页面状态以页面摘要为准。'),
@@ -782,7 +918,8 @@ export class SessionBrowserManager {
     while (!tab.shown && !tab.destroyed && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
   }
 
-  private async shootDetached(taskId: string, url: string, size: { width: number; height: number }): Promise<Shot> {
+  /** 在和标签页同一个分区的隐藏窗口里按地址重新打开再拍（登录态一样） */
+  private async shootDetached(partition: string, url: string, size: { width: number; height: number }): Promise<Shot> {
     if (!/^https?:\/\//i.test(url)) throw new BrowserActionError(tr('这个标签页还没有打开网页，没法截图'), 409);
     const width = clamp(size.width, DEFAULT_SIZE.width, 320, 2400);
     const height = clamp(size.height, DEFAULT_SIZE.height, 240, 2400);
@@ -791,7 +928,7 @@ export class SessionBrowserManager {
       width,
       height,
       webPreferences: {
-        partition: partitionName(taskId),
+        partition,
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
@@ -856,7 +993,7 @@ export class SessionBrowserManager {
     partitionName(taskId);
     let tb = this.tasks.get(taskId);
     if (!tb) {
-      tb = { taskId, tabs: new Map(), activeTabId: null, activity: new Map(), ownersSeen: new Set() };
+      tb = { taskId, tabs: new Map(), activeTabId: null, activity: new Map(), ownersSeen: new Set(), takeover: false };
       this.tasks.set(taskId, tb);
     }
     return tb;
@@ -911,11 +1048,12 @@ export class SessionBrowserManager {
     }
   }
 
-  private createTab(tb: TaskBrowser, owner: string, label: string): Tab {
+  private createTab(tb: TaskBrowser, owner: string, label: string, kind: PartitionKind): Tab {
     this.makeRoom(tb);
+    const partition = partitionOf(tb.taskId, kind);
     const view = new WebContentsView({
       webPreferences: {
-        partition: partitionName(tb.taskId),
+        partition,
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
@@ -936,6 +1074,8 @@ export class SessionBrowserManager {
       taskId: tb.taskId,
       owner,
       ownerLabel: label,
+      kind,
+      partition,
       view,
       driver: new TabDriver(wc),
       address: '',
@@ -1171,6 +1311,7 @@ export class SessionBrowserManager {
           owner: ownerKind(t.owner),
           ownerLabel: t.ownerLabel,
           busy: tb.activity.has(t.id),
+          shared: t.kind === 'shared',
         });
       }
     }
@@ -1199,6 +1340,7 @@ export class SessionBrowserManager {
       canGoForward,
       error: active?.error ?? null,
       agent: active ? tb?.activity.get(active.id) ?? null : null,
+      takeover: tb?.takeover ?? false,
     };
   }
 

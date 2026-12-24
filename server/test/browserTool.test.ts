@@ -139,6 +139,41 @@ describe('内置浏览器工具 browser', () => {
     expect(c.events.filter((e) => e.t === 'browser_shot')).toHaveLength(0);
   }, 20000);
 
+  it('intent 原样转给桥；「这一步之后的变化」排在页面摘要前面，模型先核对这一步有没有达到目的', async () => {
+    const bridge = await stubBridge({
+      body: {
+        ok: true,
+        action: 'click',
+        url: 'http://127.0.0.1:9/',
+        title: '写文章',
+        message: '点击了 [1] button 「发布文章」',
+        changes: '这一步之后的变化：\n- 弹出了「发布文章」',
+        page: '页面：写文章\n可操作元素（用 ref 编号点击 / 输入）：\n[7] textbox "添加文章标签"',
+      },
+    });
+    const c = ctx(() => bridge);
+    const r = await run(c.tool, { action: 'click', ref: 1, intent: '打开发布弹窗' });
+    expect(r.isError).toBeFalsy();
+    expect(bridge.seen[0].body).toMatchObject({ action: 'click', ref: 1, intent: '打开发布弹窗' });
+    const text = r.content[0].text ?? '';
+    expect(text).toContain('- 弹出了「发布文章」');
+    expect(text.indexOf('这一步之后的变化')).toBeLessThan(text.indexOf('页面：写文章'));
+  }, 20000);
+
+  it('用户接手了浏览器（423）：把原因交给模型，让它停下来等用户', async () => {
+    const bridge = await stubBridge({ status: 423, body: { error: '用户点了「我来接手」，正在自己操作这个浏览器。先别再调用 browser' } });
+    const c = ctx(() => bridge);
+    const r = await run(c.tool, { action: 'type', ref: 2, text: 'abc' });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toContain('输入没成功：用户点了「我来接手」');
+  }, 20000);
+
+  it('工具说明里教了做法：写 intent、看变化、撤掉重来、撤不回的操作先截图核对', () => {
+    const c = ctx(() => null);
+    const desc = (c.tool as { description: string }).description;
+    for (const s of ['intent', '这一步之后的变化', '撤掉重来', '先 screenshot 核对', '我来接手']) expect(desc).toContain(s);
+  });
+
   it('没有桥接（只跑 server 时）：明确报错，不假装成功', async () => {
     const c = ctx(() => null);
     const r = await run(c.tool, { url: 'http://127.0.0.1:9/' });

@@ -2,7 +2,8 @@
 // 这里钉死几条底线：每个会话一个独立分区、不同会话绝不共用；只允许 http/https；
 // 并行的操作者各用各的标签页；不显示的标签页只设成不可见，绝不摘下来（摘下来以后截图和点击都会失效）。
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { normalizeAddressInput, normalizeHttpUrl, partitionName, SessionBrowserManager } from '../src/sessionBrowser';
+import { FRAME_PROBE_SCRIPT } from '../src/pageTools';
+import { isLocalAddress, normalizeAddressInput, normalizeHttpUrl, partitionName, SessionBrowserManager, SHARED_PARTITION } from '../src/sessionBrowser';
 
 // 最小的 Electron 替身：只实现会话浏览器用到的接口，记录窗口尺寸、脚本在哪个 webContents 上跑、视图挂在哪。
 const h = vi.hoisted(() => {
@@ -39,6 +40,9 @@ const h = vi.hoisted(() => {
     reload: () => void;
     navigationHistory: { canGoBack: () => boolean; canGoForward: () => boolean; goBack: () => void; goForward: () => void };
   }
+
+  /** 测试可以接管注入脚本的返回值：返回 undefined 时走默认的假页面 */
+  const page: { fn: ((code: string, wc: FakeWc) => unknown) | null } = { fn: null };
 
   const sessions = new Map<string, FakeSession>();
   const sessionFor = (partition: string): FakeSession => {
@@ -109,8 +113,12 @@ const h = vi.hoisted(() => {
       executeJavaScriptInIsolatedWorld: async (_world, scripts) => {
         const code = scripts[0]?.code ?? '';
         wc._scripts.push(code);
+        const custom = page.fn?.(code, wc);
+        if (custom !== undefined) return custom;
         if (code.includes('return S.mut;')) return 1;
-        if (code.includes('offView')) {
+        // 脚本模拟的点击：假页面上总是点得到
+        if (code.includes("ptr('pointerover'")) return { ok: true, desc: 'button "提交"', ref: 1 };
+        if (code.includes('textRoots')) {
           return {
             url: wc._url,
             title: '测试页面',
@@ -218,7 +226,7 @@ const h = vi.hoisted(() => {
     }
   }
 
-  return { wins, views, sessions, BrowserWindow, WebContentsView };
+  return { wins, views, sessions, page, BrowserWindow, WebContentsView };
 });
 
 vi.mock('electron', () => ({
@@ -324,6 +332,7 @@ describe('标签页按操作者分开', () => {
   beforeEach(() => {
     h.wins.length = 0;
     h.views.length = 0;
+    h.page.fn = null;
   });
 
   const setup = () => {
@@ -416,5 +425,232 @@ describe('标签页按操作者分开', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(wc._url).toBe('http://127.0.0.1:1/next');
     expect(wc._openHandler?.({ url: 'file:///C:/x' })).toEqual({ action: 'deny' });
+  });
+});
+
+describe('接手、这一步要干什么、页面变了什么', () => {
+  beforeEach(() => {
+    h.wins.length = 0;
+    h.views.length = 0;
+    h.page.fn = null;
+  });
+
+  const setup = () => {
+    const main = new h.BrowserWindow();
+    const events: Array<{ kind: string; intent?: string; sender?: string }> = [];
+    const manager = new SessionBrowserManager({ onEvent: (e) => events.push(e) });
+    manager.bindMainWindow(() => main as never);
+    return { manager, events };
+  };
+
+  const snap = (over: Record<string, unknown> = {}) => ({
+    url: 'http://127.0.0.1:1/',
+    title: '写文章',
+    viewport: { width: 1280, height: 900 },
+    scroll: { y: 0, height: 900 },
+    items: [{ ref: 1, role: 'button', name: '发布文章' }],
+    total: 1,
+    text: '正文',
+    focused: '',
+    ...over,
+  });
+  const located = { ok: true, x: 120, y: 40, rx: 80, ry: 30, rw: 80, rh: 20, desc: 'button "发布文章"', ref: 1, disabled: false, occludedBy: '' };
+
+  it('用户接手期间模型的操作一律被拒（423），面板也不切到模型的标签页；交还后照常', async () => {
+    const { manager, events } = setup();
+    const agent = await manager.act({ taskId: 't_take01', action: 'open', url: 'http://127.0.0.1:1/', actor: { scope: 'supervisor' } });
+    const user = manager.navigateInput('t_take01', 'example.com');
+    expect(manager.setTakeover('t_take01', true)).toEqual({ ok: true, takeover: true });
+    expect(manager.getState('t_take01').takeover).toBe(true);
+
+    const err = (await manager
+      .act({ taskId: 't_take01', action: 'click', target: { ref: 1 }, actor: { scope: 'supervisor' } })
+      .catch((e: unknown) => e)) as Error & { status?: number };
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBe(423);
+    expect(err.message).toMatch(/我来接手/);
+    expect(manager.getState('t_take01').activeTabId).toBe(user.tabId);
+
+    manager.setTakeover('t_take01', false);
+    // 重复点同一个状态不重复记
+    manager.setTakeover('t_take01', false);
+    expect(events.filter((e) => e.kind === 'takeover').map((e) => e.sender)).toEqual(['user', 'user']);
+    const again = await manager.act({ taskId: 't_take01', action: 'snapshot', actor: { scope: 'supervisor' } });
+    expect(again.tabId).toBe(agent.tabId);
+    expect(manager.getState('t_take01').takeover).toBe(false);
+  });
+
+  it('接手期间审查页面只在隐藏窗口里量，不动面板上的标签页', async () => {
+    const { manager } = setup();
+    manager.navigateInput('t_take02', 'example.com');
+    manager.setTakeover('t_take02', true);
+    await manager.inspect('t_take02', { url: 'http://127.0.0.1:5173/', waitMs: 0, script: 'AUDIT_SCRIPT' });
+    const tabs = manager.getState('t_take02').tabs;
+    expect(tabs.map((t) => t.owner)).toEqual(['user']);
+    expect(tabs[0].url).toBe('https://example.com/');
+  });
+
+  it('点击前后各读一次页面，把变化交给模型；intent 写在指针旁边和操作记录里', async () => {
+    const { manager, events } = setup();
+    manager.setScene({ taskId: 't_take03', visible: true, bounds: { x: 300, y: 60, width: 800, height: 600 } });
+    let reads = 0;
+    let clicked = false;
+    h.page.fn = (code) => {
+      // 页面在出画面
+      if (code === FRAME_PROBE_SCRIPT) return true;
+      if (code.includes('textRoots')) {
+        reads += 1;
+        return clicked
+          ? snap({
+              dialogs: [{ name: '发布文章', text: '发布文章 添加标签' }],
+              items: [
+                { ref: 1, role: 'button', name: '发布文章' },
+                { ref: 2, role: 'textbox', name: '添加标签', layer: 0 },
+              ],
+              total: 2,
+            })
+          : snap();
+      }
+      if (code.includes('occludedBy')) {
+        clicked = true;
+        return located;
+      }
+      return undefined;
+    };
+    await manager.act({ taskId: 't_take03', action: 'open', url: 'http://127.0.0.1:1/', actor: { scope: 'supervisor' } });
+    reads = 0;
+    const out = await manager.act({ taskId: 't_take03', action: 'click', target: { ref: 1 }, intent: '打开发布弹窗', actor: { scope: 'supervisor' } });
+
+    expect(reads).toBe(2);
+    expect(out.changes).toContain('弹出了「发布文章」');
+    expect(out.changes).toContain('[2] textbox "添加标签"');
+    // 标签页显示在面板上：指针移过去，旁边写的是 intent；页面在出画面，用协议发真实鼠标事件
+    const wc = h.views[0].webContents;
+    expect(wc._scripts.some((c) => c.includes('ensurePointer') && c.includes('打开发布弹窗'))).toBe(true);
+    expect(wc._cdp.some((c) => c.method === 'Input.dispatchMouseEvent')).toBe(true);
+    expect(wc._scripts.some((c) => c.includes("ptr('pointerover'"))).toBe(false);
+    expect(events.find((e) => e.kind === 'click')?.intent).toBe('打开发布弹窗');
+  });
+
+  it('标签页没显示在面板上：不画指针，点击改用页面脚本模拟（真实鼠标事件送不进去），并告诉模型；点了页面没变化要提醒', async () => {
+    const { manager } = setup();
+    h.page.fn = (code) => (code.includes('occludedBy') ? located : undefined);
+    await manager.act({ taskId: 't_take04', action: 'open', url: 'http://127.0.0.1:1/', actor: { scope: 'supervisor' } });
+    const out = await manager.act({ taskId: 't_take04', action: 'click', target: { ref: 1 }, intent: '提交表单', actor: { scope: 'supervisor' } });
+    const wc = h.views[0].webContents;
+    expect(wc._scripts.some((c) => c.includes('ensurePointer'))).toBe(false);
+    expect(wc._cdp.some((c) => c.method === 'Input.dispatchMouseEvent')).toBe(false);
+    expect(wc._scripts.some((c) => c.includes("ptr('pointerover'"))).toBe(true);
+    expect(out.message).toContain('页面脚本模拟');
+    expect(out.changes).toContain('页面看不出变化');
+  });
+
+  it('显示着、但页面这会儿不出画面（两帧内没回音）时也改用脚本模拟', async () => {
+    const { manager } = setup();
+    manager.setScene({ taskId: 't_take06', visible: true, bounds: { x: 300, y: 60, width: 800, height: 600 } });
+    h.page.fn = (code) => (code.includes('occludedBy') ? located : code === FRAME_PROBE_SCRIPT ? new Promise(() => undefined) : undefined);
+    await manager.act({ taskId: 't_take06', action: 'open', url: 'http://127.0.0.1:1/', actor: { scope: 'supervisor' } });
+    const out = await manager.act({ taskId: 't_take06', action: 'click', target: { ref: 1 }, actor: { scope: 'supervisor' } });
+    expect(h.views[0].webContents._cdp.some((c) => c.method === 'Input.dispatchMouseEvent')).toBe(false);
+    expect(out.message).toContain('页面脚本模拟');
+  });
+
+  it('读页面、截图不做前后对比', async () => {
+    const { manager } = setup();
+    let reads = 0;
+    h.page.fn = (code) => {
+      if (code.includes('textRoots')) reads += 1;
+      return undefined;
+    };
+    await manager.act({ taskId: 't_take05', action: 'open', url: 'http://127.0.0.1:1/', actor: { scope: 'supervisor' } });
+    reads = 0;
+    const out = await manager.act({ taskId: 't_take05', action: 'snapshot', actor: { scope: 'supervisor' } });
+    expect(reads).toBe(1);
+    expect(out.changes).toBe('');
+  });
+});
+
+describe('外网网站的登录状态各会话共用，本机和内网地址各用各的', () => {
+  beforeEach(() => {
+    h.wins.length = 0;
+    h.views.length = 0;
+    h.page.fn = null;
+  });
+
+  const setup = () => {
+    const main = new h.BrowserWindow();
+    const manager = new SessionBrowserManager({ onEvent: () => undefined });
+    manager.bindMainWindow(() => main as never);
+    return { manager };
+  };
+  const partitionOfView = (i: number) => (h.views[i].webContents._opts as { partition?: string }).partition;
+
+  it('认得出本机和内网地址', () => {
+    for (const u of [
+      'http://localhost:5173/',
+      'http://app.localhost/',
+      'http://127.0.0.1:3000/',
+      'http://0.0.0.0:8080/',
+      'http://10.1.2.3/',
+      'http://172.20.0.5/',
+      'http://192.168.1.8:8000/',
+      'http://169.254.1.1/',
+      'http://100.101.102.103/',
+      'http://[::1]:5173/',
+      'http://[fd12:3456::1]/',
+      'http://devbox:8080/',
+      'http://nas.local/',
+      'http://api.internal/',
+      'http://shop.test/',
+    ]) {
+      expect(isLocalAddress(u), u).toBe(true);
+    }
+    for (const u of ['https://mp.csdn.net/', 'https://github.com/login', 'http://172.32.0.1/', 'http://11.0.0.1/', 'https://192.168.example.com/', 'not a url']) {
+      expect(isLocalAddress(u), u).toBe(false);
+    }
+  });
+
+  it('两个会话打开外网网站用同一个分区（登录一次都能用），打开本机地址各用各的', async () => {
+    const { manager } = setup();
+    await manager.act({ taskId: 't_share01', action: 'open', url: 'https://mp.csdn.net/', actor: { scope: 'supervisor' } });
+    await manager.act({ taskId: 't_share02', action: 'open', url: 'https://mp.csdn.net/edit', actor: { scope: 'supervisor' } });
+    await manager.act({ taskId: 't_share01', action: 'open', url: 'http://127.0.0.1:5173/', actor: { scope: 'supervisor' } });
+    await manager.act({ taskId: 't_share02', action: 'open', url: 'http://localhost:5173/', actor: { scope: 'supervisor' } });
+    expect([0, 1, 2, 3].map(partitionOfView)).toEqual([SHARED_PARTITION, SHARED_PARTITION, partitionName('t_share01'), partitionName('t_share02')]);
+    expect(h.views[0].webContents.session).toBe(h.views[1].webContents.session);
+    // 同一个操作者外网、本机各一个标签页；之后的操作作用于最近用过的那个
+    const state = manager.getState('t_share01');
+    expect(state.tabs.map((t) => t.shared)).toEqual([true, false]);
+    const next = await manager.act({ taskId: 't_share01', action: 'snapshot', actor: { scope: 'supervisor' } });
+    expect(next.tabId).toBe(state.tabs[1].id);
+    // 再打开外网网站回到外网那个标签页，不再新建
+    await manager.act({ taskId: 't_share01', action: 'open', url: 'https://github.com/', actor: { scope: 'supervisor' } });
+    expect(manager.getState('t_share01').tabs).toHaveLength(2);
+  }, 20000);
+
+  it('地址栏：外网和本机地址各用对应分区的标签页；还没打开过网页的空白标签页直接换成对的分区', async () => {
+    const { manager } = setup();
+    const blank = manager.tabOp('t_share03', 'new');
+    const local = manager.navigateInput('t_share03', 'localhost:5173');
+    let tabs = manager.getState('t_share03').tabs;
+    expect(tabs.map((t) => t.id)).not.toContain(blank.tabId);
+    expect(tabs.find((t) => t.id === local.tabId)?.shared).toBe(false);
+    // 本机页面上输入外网网址：另用外网的标签页，本机那个保留
+    const web = manager.navigateInput('t_share03', 'mp.csdn.net');
+    tabs = manager.getState('t_share03').tabs;
+    expect(web.tabId).not.toBe(local.tabId);
+    expect(tabs.map((t) => t.shared).sort()).toEqual([false, true]);
+    expect(manager.getState('t_share03').activeTabId).toBe(web.tabId);
+  });
+
+  it('后台截图、页面审查的隐藏窗口用和标签页一样的分区', async () => {
+    const { manager } = setup();
+    // 面板没显示：截图改在隐藏窗口里重新打开
+    await manager.act({ taskId: 't_share04', action: 'open', url: 'https://mp.csdn.net/', actor: { scope: 'supervisor' } });
+    const shotWin = h.wins.find((w) => w.opts.show === false);
+    expect((shotWin?.opts.webPreferences as { partition?: string } | undefined)?.partition).toBe(SHARED_PARTITION);
+    await manager.inspect('t_share04', { url: 'http://127.0.0.1:5173/', waitMs: 0, script: 'AUDIT_SCRIPT' });
+    const auditWin = h.wins.find((w) => w.webContents._scripts.includes('AUDIT_SCRIPT'));
+    expect((auditWin?.opts.webPreferences as { partition?: string } | undefined)?.partition).toBe(partitionName('t_share04'));
   });
 });

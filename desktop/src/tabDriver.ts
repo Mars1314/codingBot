@@ -5,17 +5,23 @@ import type { WebContents } from 'electron';
 import { nativeImage } from 'electron';
 import {
   CLEAR_MARKS_SCRIPT,
+  FRAME_PROBE_SCRIPT,
   MUTATION_COUNT_SCRIPT,
+  RESTORE_POINTER_SCRIPT,
   SCROLL_POS_SCRIPT,
-  clickMarkScript,
   focusScript,
   isPageSnapshot,
   keyEvents,
   locateError,
   locateScript,
+  pointerScript,
   probeScript,
+  rippleScript,
+  ringScript,
   selectScript,
   snapshotScript,
+  syntheticClickScript,
+  syntheticScrollScript,
   valueScript,
 } from './pageTools.js';
 import type { PageSnapshot, Target } from './pageTools.js';
@@ -54,6 +60,27 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** 指针移到目标要多久：看得清它要点哪里，又不拖慢操作 */
+export const POINTER_MS = 260;
+
+/** 协议发鼠标事件最多等多久：页面在出画面时几十毫秒就回来，等不到多半是没在画 */
+const MOUSE_TIMEOUT_MS = 3_000;
+
+/**
+ * 这一步怎么做、给用户看什么：
+ *   * animate：要不要画指针（标签页显示在面板上才画，没人看就省掉这点时间）；caption：指针旁边写什么。
+ *   * input：鼠标事件怎么送。cdp = 协议发真实事件（页面在出画面时）；script = 页面脚本模拟（页面不出画面时，
+ *     真实事件送不进去）。键盘和文字输入两种情况都走协议。
+ */
+export interface ShowOptions {
+  animate?: boolean;
+  caption?: string;
+  input?: 'cdp' | 'script';
+}
+
+/** 用脚本模拟时告诉模型一声：个别只认真实鼠标的网站会没反应 */
+const SCRIPTED_NOTE = () => tr('（这个标签页没显示在浏览器面板上，这次是用页面脚本模拟的；页面没反应的话，请用户打开浏览器面板再试）');
 
 export class TabDriver {
   /** 当前的视口模拟（null = 用视图真实尺寸） */
@@ -165,24 +192,62 @@ export class TabDriver {
 
   // ---------------------------------------------------------------- 动作
 
-  private async mouseClick(x: number, y: number, clickCount = 1): Promise<void> {
-    await this.iso(clickMarkScript(x, y), 2000).catch(() => undefined);
-    await this.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+  /** 把指针移到 (x, y) 并写上说明，等它移到位；画不出来（页面不让、换了页面）也不耽误真正的操作 */
+  private async pointerTo(x: number, y: number, show: ShowOptions): Promise<void> {
+    if (!show.animate) return;
+    const ok = await this.iso(pointerScript(x, y, show.caption ?? '', POINTER_MS), 2000).catch(() => false);
+    if (ok) await sleep(POINTER_MS);
+  }
+
+  /** 页面在不在出画面（等两帧）：不在画的话协议发的鼠标事件送不进去 */
+  async rendering(timeoutMs = 600): Promise<boolean> {
+    if (this.wc.isDestroyed()) return false;
+    let timer: NodeJS.Timeout | null = null;
+    const late = new Promise<boolean>((r) => {
+      timer = setTimeout(() => r(false), timeoutMs);
+    });
+    try {
+      return await Promise.race([this.iso<boolean>(FRAME_PROBE_SCRIPT, timeoutMs + 500).then((v) => v === true, () => false), late]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** 协议发一个鼠标事件；等不到回音说明页面没在画，事件多半没送到 */
+  private async mouseEvent(params: Record<string, unknown>): Promise<void> {
+    try {
+      await this.cdp('Input.dispatchMouseEvent', params, MOUSE_TIMEOUT_MS);
+    } catch (e) {
+      if (e instanceof BrowserActionError) throw e;
+      throw new BrowserActionError(tr('鼠标事件没送到页面（页面这会儿没在出画面），可能没点上。先 snapshot 看看页面，再决定要不要重做。'), 504);
+    }
+  }
+
+  /** target 给了就点那个元素（脚本模拟时用），否则点坐标 (x, y) 下面的元素 */
+  private async mouseClick(x: number, y: number, clickCount = 1, show: ShowOptions = {}, target: Target | null = null): Promise<void> {
+    if (show.input === 'script') {
+      const r = await this.iso<Record<string, unknown>>(syntheticClickScript(target, x, y, clickCount));
+      if (!r || r.ok !== true) throw new BrowserActionError(locateError(r?.error, target ?? {}, r?.detail));
+      return;
+    }
+    if (show.animate) await this.iso(rippleScript(x, y), 2000).catch(() => undefined);
+    await this.mouseEvent({ type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
     for (let i = 1; i <= clickCount; i++) {
-      await this.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: i });
-      await this.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: i });
+      await this.mouseEvent({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: i });
+      await this.mouseEvent({ type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: i });
     }
   }
 
   /** 点击：按编号 / 选择器 / 文字定位，滚到视口中间，挡住了就报出来，不盲点 */
-  async click(target: Target | null, opts: { x?: number; y?: number; double?: boolean; force?: boolean } = {}): Promise<string> {
+  async click(target: Target | null, opts: { x?: number; y?: number; double?: boolean; force?: boolean } & ShowOptions = {}): Promise<string> {
     const count = opts.double ? 2 : 1;
     if (!target) {
       if (typeof opts.x !== 'number' || typeof opts.y !== 'number') throw new BrowserActionError(locateError('no-target', {}));
       const x = Math.round(opts.x);
       const y = Math.round(opts.y);
-      await this.mouseClick(x, y, count);
-      return tr('点击了坐标 ({x}, {y})', { x, y });
+      await this.pointerTo(x, y, opts);
+      await this.mouseClick(x, y, count, opts);
+      return tr('点击了坐标 ({x}, {y})', { x, y }) + (opts.input === 'script' ? SCRIPTED_NOTE() : '');
     }
     const at = await this.iso<Record<string, unknown>>(locateScript(target));
     if (!at || at.ok !== true) throw new BrowserActionError(locateError(at?.error, target, at?.detail));
@@ -192,16 +257,21 @@ export class TabDriver {
         tr('[{p}] {desc} 被「{p1}」挡住了，直接点会点到挡在上面的东西。先关掉遮挡（弹窗、横幅），或确认要点的就是它时传 force=true。', { p: String(at.ref), desc, p1: String(at.occludedBy) }),
       );
     }
-    await this.mouseClick(Number(at.x), Number(at.y), count);
-    const note = at.disabled ? tr('（这个元素是禁用状态，点击可能没有效果）') : '';
+    await this.pointerTo(Number(at.x), Number(at.y), opts);
+    await this.mouseClick(Number(at.x), Number(at.y), count, opts, { ref: Number(at.ref) });
+    const note = (at.disabled ? tr('（这个元素是禁用状态，点击可能没有效果）') : '') + (opts.input === 'script' ? SCRIPTED_NOTE() : '');
     return tr('{p}了 [{p1}] {desc}{note}', { p: opts.double ? tr('双击') : tr('点击'), p1: String(at.ref), desc, note });
   }
 
   /** 输入文字：先聚焦（clear 时选中原有内容），用协议插入文字，再回读确认 */
-  async type(target: Target | null, text: string, opts: { clear?: boolean; submit?: boolean } = {}): Promise<string> {
+  async type(target: Target | null, text: string, opts: { clear?: boolean; submit?: boolean } & ShowOptions = {}): Promise<string> {
     const clear = opts.clear !== false;
     const at = await this.iso<Record<string, unknown>>(focusScript(target, clear));
     if (!at || at.ok !== true) throw new BrowserActionError(locateError(at?.error, target ?? {}, at?.detail));
+    if (opts.animate && typeof at.x === 'number' && typeof at.y === 'number') {
+      await this.pointerTo(Number(at.x), Number(at.y), opts);
+      await this.iso(ringScript({ x: Number(at.rx), y: Number(at.ry), w: Number(at.rw), h: Number(at.rh) }), 2000).catch(() => undefined);
+    }
     if (text) await this.cdp('Input.insertText', { text });
     else if (clear && at.hadText) await this.press('Backspace');
     const value = await this.iso<string>(valueScript()).catch(() => '');
@@ -210,7 +280,11 @@ export class TabDriver {
     return tr('在 [{p}] {p1} 里{p2}「{shown}」{p3}{p4}', { p: String(at.ref), p1: String(at.desc ?? ''), p2: clear ? tr('填入') : tr('追加'), shown, p3: value !== '' ? tr('，现在的内容：「{value}」', { value }) : '', p4: opts.submit ? tr('，并按了回车') : '' });
   }
 
-  async selectOption(target: Target, value: string): Promise<string> {
+  async selectOption(target: Target, value: string, show: ShowOptions = {}): Promise<string> {
+    if (show.animate) {
+      const at = await this.iso<Record<string, unknown>>(locateScript(target)).catch(() => null);
+      if (at && at.ok === true) await this.pointerTo(Number(at.x), Number(at.y), show);
+    }
     const r = await this.iso<Record<string, unknown>>(selectScript(target, value));
     if (!r || r.ok !== true) {
       if (r?.error === 'no-option') {
@@ -222,7 +296,9 @@ export class TabDriver {
     return tr('在 {p} 里选了「{p1}」', { p: String(r.desc ?? ''), p1: String(r.chosen ?? value) });
   }
 
-  async press(spec: string): Promise<string> {
+  async press(spec: string, show: ShowOptions = {}): Promise<string> {
+    // 按键没有位置：指针停在原地，只换说明
+    if (show.animate && show.caption) await this.iso(pointerScript(-1, -1, show.caption, 0), 2000).catch(() => undefined);
     let events;
     try {
       events = keyEvents(spec);
@@ -234,10 +310,11 @@ export class TabDriver {
   }
 
   /** 滚动：指定元素就滚到它，否则在视口中间滚滚轮（页面里的滚动区也能滚到） */
-  async scroll(opts: { target?: Target | null; direction?: string; amount?: number; viewport: { width: number; height: number } }): Promise<string> {
+  async scroll(opts: { target?: Target | null; direction?: string; amount?: number; viewport: { width: number; height: number } } & ShowOptions): Promise<string> {
     if (opts.target) {
       const at = await this.iso<Record<string, unknown>>(locateScript(opts.target));
       if (!at || at.ok !== true) throw new BrowserActionError(locateError(at?.error, opts.target, at?.detail));
+      await this.pointerTo(Number(at.x), Number(at.y), opts);
       return tr('滚到了 [{p}] {p1}', { p: String(at.ref), p1: String(at.desc ?? '') });
     }
     const dir = String(opts.direction ?? 'down').toLowerCase();
@@ -248,12 +325,19 @@ export class TabDriver {
     const deltaX = dir === 'right' ? step : dir === 'left' ? -step : 0;
     const x = Math.round(width / 2);
     const y = Math.round(height / 2);
-    await this.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
-    await this.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY });
+    if (opts.input === 'script') {
+      await this.iso(syntheticScrollScript(x, y, deltaX, deltaY));
+    } else {
+      await this.mouseEvent({ type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+      await this.mouseEvent({ type: 'mouseWheel', x, y, deltaX, deltaY });
+    }
     await sleep(250);
     const pos = await this.iso<{ y: number; height: number; vh: number }>(SCROLL_POS_SCRIPT).catch(() => null);
     const dirText = dir === 'down' ? tr('向下') : dir === 'up' ? tr('向上') : dir === 'left' ? tr('向左') : tr('向右');
-    return tr('{dirText}滚了 {step}px{p}', { dirText, step, p: pos ? tr('，现在在 {y}/{Math}', { y: pos.y, Math: Math.max(0, pos.height - pos.vh) }) : '' });
+    return (
+      tr('{dirText}滚了 {step}px{p}', { dirText, step, p: pos ? tr('，现在在 {y}/{Math}', { y: pos.y, Math: Math.max(0, pos.height - pos.vh) }) : '' }) +
+      (opts.input === 'script' ? SCRIPTED_NOTE() : '')
+    );
   }
 
   /** 等一段时间，或等某段文字 / 某个元素出现 */
@@ -282,9 +366,18 @@ export class TabDriver {
   /** 截显示在界面上的画面：最快。按 CSS 像素出图（坐标和页面摘要、click 的 x/y 一致），转成 JPEG 控制体积 */
   async captureShown(cssWidth: number): Promise<Shot> {
     await this.iso(CLEAR_MARKS_SCRIPT, 2000).catch(() => undefined);
-    const img = await withTimeout(this.wc.capturePage(), 2500, tr('截图'));
-    if (img.isEmpty()) throw new BrowserActionError(tr('截到的是空图'), 502);
-    return encode(img, cssWidth);
+    try {
+      const img = await withTimeout(this.wc.capturePage(), 2500, tr('截图'));
+      if (img.isEmpty()) throw new BrowserActionError(tr('截到的是空图'), 502);
+      return encode(img, cssWidth);
+    } finally {
+      await this.restorePointer();
+    }
+  }
+
+  /** 截图前去掉的指针画回去（给模型的图里没有指针，用户看到的页面上还有） */
+  private async restorePointer(): Promise<void> {
+    if (!this.wc.isDestroyed()) await this.iso(RESTORE_POINTER_SCRIPT, 2000).catch(() => undefined);
   }
 
   /**
@@ -293,7 +386,13 @@ export class TabDriver {
    */
   async captureCdp(size?: { width: number; height: number }, timeoutMs = 5_000): Promise<Shot> {
     await this.iso(CLEAR_MARKS_SCRIPT, 2000).catch(() => undefined);
-    if (!size) return this.cdpShot(timeoutMs);
+    if (!size) {
+      try {
+        return await this.cdpShot(timeoutMs);
+      } finally {
+        await this.restorePointer();
+      }
+    }
     const prev = this.emulation;
     try {
       await this.cdp('Emulation.setDeviceMetricsOverride', {
@@ -307,6 +406,7 @@ export class TabDriver {
     } finally {
       if (prev) await this.applyEmulation(prev).catch(() => undefined);
       else await this.cdp('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+      await this.restorePointer();
     }
   }
 

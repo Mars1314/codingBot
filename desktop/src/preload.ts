@@ -69,6 +69,9 @@ contextBridge.exposeInMainWorld('codingbot', {
   /** 标签栏：切换 / 关闭 / 新建 */
   browserTab: (taskId: string, op: 'select' | 'close' | 'new', tabId?: string): Promise<{ ok: boolean; tabId?: string; error?: string }> =>
     ipcRenderer.invoke('browser:tab', { taskId, op, tabId }),
+  /** 「我来接手」/「交还」：接手期间模型的浏览器操作一律被拒 */
+  browserTakeover: (taskId: string, on: boolean): Promise<{ ok: boolean; takeover?: boolean; error?: string }> =>
+    ipcRenderer.invoke('browser:takeover', { taskId, on }),
   /** 当前显示在面板里的是哪个会话的浏览器 */
   browserActive: (): Promise<{ taskId: string | null }> => ipcRenderer.invoke('browser:active'),
   /** 模型在某个会话里打开了网页（界面据此展开浏览器面板，不切换会话） */
