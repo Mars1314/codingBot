@@ -87,7 +87,7 @@ function MessageAttachments({ attachments }: { attachments: AttachmentMeta[] }) 
       </div>
       {zoom && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-8"
+          className="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-8"
           onClick={() => setZoom(null)}
           role="dialog"
           aria-label={tr('图片预览')}

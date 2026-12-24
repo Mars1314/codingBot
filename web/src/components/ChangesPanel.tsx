@@ -61,7 +61,7 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
   }, [data]);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="flex max-h-full w-full max-w-[860px] flex-col rounded-2xl border border-line-strong bg-card shadow-2xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3">
           <div className="text-[15px] font-medium">{tr('改动')}</div>

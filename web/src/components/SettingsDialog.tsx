@@ -899,7 +899,7 @@ export function SettingsDialog() {
     return () => window.removeEventListener('keydown', onKey);
   }, [actions]);
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-2 sm:p-6" onMouseDown={(e) => e.target === e.currentTarget && actions.openSettings(false)}>
+    <div className="modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-2 sm:p-6" onMouseDown={(e) => e.target === e.currentTarget && actions.openSettings(false)}>
       <div role="dialog" aria-modal="true" aria-label={tr('设置')} className="flex max-h-full w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-line-strong bg-card shadow-2xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3">
           <div className="text-[15px] font-medium">{tr('设置')}</div>

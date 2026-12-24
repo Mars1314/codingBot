@@ -1134,6 +1134,17 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
     result.drag = { before: beforeDrag, midVisible: midDrag.visible, after: afterDrag.bounds, afterVisible: afterDrag.visible };
     await save('07-after-drag');
 
+    // 10) 弹窗让开标题栏：设置窗口的顶边在标题栏（50px）下面，遮罩不可拖动。
+    //     否则盖在标题栏上的下拉框、关闭按钮点上半截会变成拖窗口，落在右上角系统按钮下面的根本点不到
+    await js('document.querySelector("button[title=\\"设置\\"], button[title=\\"Settings\\"]")?.click()');
+    await sleep(1200);
+    result.settingsDialog = await js<{ top: number; region: string } | null>(
+      '(() => { const d = document.querySelector("[role=dialog][aria-modal=true]"); const b = d && d.closest(".modal-backdrop"); if (!d || !b) return null; return { top: Math.round(d.getBoundingClientRect().top), region: getComputedStyle(b).getPropertyValue("-webkit-app-region") || getComputedStyle(b).webkitAppRegion || "" }; })()',
+    );
+    await save('08-settings-dialog');
+    await js('window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))');
+    await sleep(500);
+
     result.opened = !!opened;
     result.steps = steps;
     result.state = mgr.getState(taskId);
@@ -1152,6 +1163,8 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
       result.hiddenClickWorks === true &&
       result.trayWorks === true &&
       result.trayClickWorks === true &&
+      ((result.settingsDialog as { top?: number } | null)?.top ?? 0) >= 50 &&
+      (result.settingsDialog as { region?: string } | null)?.region === 'no-drag' &&
       result.shownShotDirect === true &&
       (result.sceneWithDialog as { visible?: boolean } | undefined)?.visible === false &&
       (result.sceneAfterDialog as { visible?: boolean } | undefined)?.visible === true &&

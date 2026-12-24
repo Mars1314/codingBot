@@ -66,6 +66,17 @@ select option {
 .no-drag {
   -webkit-app-region: no-drag;
 }
+/*
+ * 弹窗的遮罩。顶上 50px 的标题栏是窗口的拖动区域，拖动区域不看层级：盖在它上面的按钮、下拉框
+ * 点上半截会变成拖窗口，按不动。所以遮罩整个标成不可拖动（它在页面里排在标题栏后面，会把标题栏那块扣掉）。
+ * 桌面版再把弹窗往下让开标题栏：右上角的系统按钮由系统画在最上层，弹窗的关闭按钮落在那里根本点不到。
+ */
+.modal-backdrop {
+  -webkit-app-region: no-drag;
+}
+html.desktop-app .modal-backdrop {
+  padding-top: 58px;
+}
 
 /* 浏览器工具栏的小按钮：后退 / 前进 / 刷新 / 步骤 */
 .tb-btn {

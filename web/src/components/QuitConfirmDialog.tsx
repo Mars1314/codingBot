@@ -44,7 +44,7 @@ export function QuitConfirmDialog({ onOpenChange }: { onOpenChange?: (open: bool
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6"
+      className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6"
       onMouseDown={(e) => e.target === e.currentTarget && cancel()}
     >
       <div className="w-full max-w-[440px] overflow-hidden rounded-2xl border border-line-strong bg-card shadow-2xl">

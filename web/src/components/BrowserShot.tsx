@@ -47,7 +47,7 @@ export function BrowserShot({
       {text && <div className="line-clamp-2 border-t border-line/50 px-3 py-1.5 text-[11px] text-fg-faint">{text}</div>}
       {zoom && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
+          className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
           onClick={() => setZoom(false)}
           onKeyDown={(e) => e.key === 'Escape' && setZoom(false)}
           role="presentation"

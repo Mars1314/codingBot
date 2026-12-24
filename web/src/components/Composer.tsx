@@ -32,7 +32,7 @@ function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCo
   useCoversBrowser();
   const [checked, setChecked] = useState(false);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+    <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
       <div className="w-full max-w-[440px] rounded-2xl border border-line-strong bg-card p-5 shadow-2xl" role="dialog" aria-label={tr('完全访问确认')}>
         <div className="mb-2 text-[15px] font-medium">{tr('开启完全访问？')}</div>
         <div className="mb-3 space-y-1.5 text-[13px] leading-relaxed text-fg-subtle">
@@ -79,7 +79,7 @@ export function UncommittedDialog({
   useCoversBrowser();
   const shown = files.slice(0, 8);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+    <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
       <div className="w-full max-w-[480px] rounded-2xl border border-line-strong bg-card p-5 shadow-2xl" role="dialog" aria-label={tr('项目里有没提交的改动')}>
         <div className="mb-2 text-[15px] font-medium">{trx('项目里有 {p}还没提交的改动', { p: files.length >= 50 ? tr('50 个以上') : tr('{n} 个', { n: files.length }) })}</div>
         <ul className="mb-3 max-h-[140px] overflow-auto rounded-lg border border-line bg-app px-3 py-2 font-mono text-[12px] text-fg-subtle">

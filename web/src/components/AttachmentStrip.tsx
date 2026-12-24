@@ -191,7 +191,7 @@ export function AttachmentStrip({
       </div>
       {zoom && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-8"
+          className="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-8"
           onClick={() => setZoom(null)}
           onKeyDown={(e) => e.key === 'Escape' && setZoom(null)}
           role="dialog"
