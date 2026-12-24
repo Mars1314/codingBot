@@ -7,7 +7,7 @@
 
 [![Release](https://img.shields.io/github/v/release/Mars1314/codingBot?label=Release&color=09090b)](https://github.com/Mars1314/codingBot/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-10b981.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-2563eb.svg)](https://github.com/Mars1314/codingBot/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%7C%20macOS%20Apple%20Silicon-2563eb.svg)](https://github.com/Mars1314/codingBot/releases/latest)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.19-339933.svg)](package.json)
 [![Community](https://img.shields.io/badge/Community-opengg.site%2Fzh%2Fgroup-4f46e5.svg)](https://opengg.site/zh/group/)
 [![Discord](https://img.shields.io/badge/Discord-MarsTools-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/yjANWRfWHu)
@@ -48,6 +48,7 @@
 ## 下载
 
 - 最新安装包：到本仓库的 [Releases](https://github.com/Mars1314/codingBot/releases/latest) 下载 `Maban-Setup-<版本>.exe`（Windows 10/11 x64，自带运行时，不需要装 Node.js）。
+- Mac 版：同一个页面下载 `Maban-<版本>-arm64.dmg`（macOS 13 或更高，Apple 芯片；0.9.1 之后的版本才有）。首次打开和更新的说明见下方「桌面版」。
 - 想自己跑源码：见下方「开发运行」。
 - 版本变更：见 [CHANGELOG.md](CHANGELOG.md)。
 - 问题反馈与交流群：[GitHub Issues](https://github.com/Mars1314/codingBot/issues) · [官方交流群入口](https://opengg.site/zh/group/) · [Discord 社区](https://discord.gg/yjANWRfWHu)。
@@ -87,7 +88,7 @@
 
 ## 环境要求
 
-- Windows 10/11 x64（桌面安装包）；开发需要 Node.js 22.19 或更高
+- Windows 10/11 x64（桌面安装包），或 macOS 13 及以上的 Apple 芯片 Mac（dmg）；开发需要 Node.js 22.19 或更高
 - Git（工人的 `bash` 工具在 Windows 上依赖 Git Bash）
 
 ## 桌面版
@@ -95,6 +96,8 @@
 安装包：`Maban-Setup-<版本>.exe`（NSIS，x64，装在当前用户下，可选安装目录，不需要管理员权限，自带运行时，不需要装 Node.js）。
 
 0.7.0 起，码班会自动从 GitHub 下载新版本：下载好后可以马上重启更新，也可以等下次退出时自动安装（设置 → 关于）。从 0.6.0 及更早的版本升级，要手动装一次。
+
+Mac 版：`Maban-<版本>-arm64.dmg`，打开后把「码班」拖进「应用程序」，只支持 Apple 芯片。它没有用 Apple 开发者证书签名，也没有经过公证：第一次打开会提示无法验证，到「系统设置 → 隐私与安全性」点「仍要打开」；提示「已损坏，无法打开」时，在终端运行 `xattr -dr com.apple.quarantine /Applications/码班.app`。Mac 版不会自动更新，新版本要到 Releases 下载 dmg 再拖一次。
 
 首次使用：
 
@@ -115,6 +118,14 @@ npm run pack
 - 发新版本（GitHub Release、自动更新）按 [docs/RELEASING.md](docs/RELEASING.md) 做：改版本号、写 CHANGELOG、推 `v主.次.修订` 标签，GitHub Actions 打包并发布。
 - 打包后可以自检：`maban.exe --self-test=C:\temp\st.json`，退出码 0 且 `st.json` 里 `ok: true`，表示后端启动、界面渲染、接口可用。
 - **安装包未签名**。首次运行时 SmartScreen 会提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。杀毒软件可能拦截或在打包时锁住新生成的 exe，换个输出目录或把它加入信任即可。
+
+在 Mac 上打 dmg：
+
+```sh
+npm run pack:mac
+```
+
+产物在 `desktop/pack/release/Maban-<版本>-arm64.dmg`。打完会检查签名，并用临时目录把程序跑一遍自检（`--self-test`），不碰已经装好的码班和它的数据。没有 Apple 开发者证书时是 ad-hoc 签名，打包的这台 Mac 上可以直接打开。
 
 ## 开发运行
 

@@ -1,10 +1,15 @@
 # 版本日志
 
-码班（Maban）的版本变更记录。每个版本都对应 GitHub 上同名的 [Release](https://github.com/Mars1314/codingBot/releases)，安装包命名为 `Maban-Setup-<版本>.exe`。
+码班（Maban）的版本变更记录。每个版本都对应 GitHub 上同名的 [Release](https://github.com/Mars1314/codingBot/releases)，安装包命名为 `Maban-Setup-<版本>.exe`；0.9.1 之后的版本还有 Mac 版 `Maban-<版本>-arm64.dmg`。
 
 版本号采用语义化版本「主.次.修订」：修 bug / 小改动进「次版本」，不兼容的破坏性变更才升「主版本」。
 
 ## 未发布
+
+### 新增
+
+- **macOS 版（Apple 芯片）**：Release 里多了 `Maban-<版本>-arm64.dmg`（约 130 MB），打开后把「码班」拖进「应用程序」。要 macOS 13 或更高、Apple 芯片（M1 及以后），Intel 芯片的 Mac 用不了。安装包没有用 Apple 开发者证书签名，也没有经过公证：第一次打开时系统提示无法验证，到「系统设置 → 隐私与安全性」点「仍要打开」；提示「已损坏，无法打开」时，在终端运行 `xattr -dr com.apple.quarantine /Applications/码班.app`。Mac 版不会自动更新，新版本要手动下载安装。在 macOS 26.4（Apple 芯片）上实测：全部测试通过，内置浏览器的验收脚本（打开、读页面、输入、点击、接手、窗口被挡住或最小化时操作、弹窗、拖分隔条）全部通过，打出来的程序自检通过。
+- 在 Mac 上自己打包：`npm run pack:mac`，产物是 `desktop/pack/release/Maban-<版本>-arm64.dmg`。打完会检查签名，并用临时目录把程序跑一遍自检，不碰已经装好的码班和它的数据。
 
 ### 修复
 

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { UPDATE_REPO } from '../src/updater.js';
 // @ts-expect-error 打包脚本是纯 JS（.mjs），没有类型声明
-import { LOCKFILES, appUpdateYml, checkVersions, privateResolved, readPublishConfig, releaseAssets, releaseNotes, toPublicRegistry, updaterCacheDirName, versionOfTag } from '../pack/release-tools.mjs';
+import { LOCKFILES, appUpdateYml, checkVersions, macReleaseAssets, privateResolved, readPublishConfig, releaseAssets, releaseNotes, toPublicRegistry, updaterCacheDirName, versionOfTag } from '../pack/release-tools.mjs';
 
 /**
  * 发布流程的几道检查：标签和版本号对得上、Release 正文从 CHANGELOG 取、
@@ -73,6 +73,29 @@ describe('发布工具', () => {
     expect(files).toEqual(['/r/Maban-Setup-0.7.0.exe', '/r/Maban-Setup-0.7.0.exe.blockmap', '/r/latest.yml']);
     // 安装包的文件名要和 electron-builder.yml 的 artifactName 一致
     expect(read('desktop/pack/electron-builder.yml')).toContain('artifactName: Maban-Setup-${version}.exe');
+  });
+
+  it('Mac 版：只传 Apple 芯片的 dmg，名字和 electron-builder.yml 一致；加 Mac 配置不改 Windows 那几项约定', () => {
+    const yml = read('desktop/pack/electron-builder.yml');
+    const files = macReleaseAssets('0.7.0', '/r').map((f: string) => f.replace(/\\/g, '/'));
+    expect(files).toEqual(['/r/Maban-0.7.0-arm64.dmg']);
+    expect(yml).toContain('artifactName: Maban-${version}-${arch}.${ext}');
+    expect(yml).toMatch(/mac:\s*\n\s+target:\s*\n\s+- target: dmg\s*\n\s+arch: arm64/);
+    // 顶层的 appId、executableName 是 Windows 安装程序认已装版本用的（见 docs/RELEASING.md 第二节）
+    expect(yml).toMatch(/^appId: com\.codingbot\.desktop$/m);
+    expect(yml).toMatch(/^executableName: maban$/m);
+    // 打包时不自动上传，dmg 由 GitHub Actions 传
+    expect(JSON.parse(read('desktop/pack/package.json')).scripts['dist:mac']).toBe('node stage.mjs && node build-mac.mjs');
+    expect(read('desktop/pack/build-mac.mjs')).toContain("publish: 'never'");
+  });
+
+  it('GitHub Actions：Mac 版在 macOS 上打包、测试，等 Windows 建好 Release 再把 dmg 传上去', () => {
+    const wf = read('.github/workflows/release.yml');
+    expect(wf).toContain('runs-on: macos-latest');
+    expect(wf).toContain('npm --prefix desktop/pack run dist:mac');
+    expect(wf).toContain('release-tools.mjs assets mac');
+    expect(wf).toContain('needs: [windows, mac]');
+    expect(wf).toMatch(/gh release upload "\$\{GITHUB_REF_NAME\}" mac\/\*\.dmg --clobber/);
   });
 
   it('桌面版主进程的运行时依赖（electron-updater）会打进安装包', () => {

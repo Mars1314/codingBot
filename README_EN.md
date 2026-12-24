@@ -7,7 +7,7 @@
 
 [![Release](https://img.shields.io/github/v/release/Mars1314/codingBot?label=Release&color=09090b)](https://github.com/Mars1314/codingBot/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-10b981.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-2563eb.svg)](https://github.com/Mars1314/codingBot/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%7C%20macOS%20Apple%20Silicon-2563eb.svg)](https://github.com/Mars1314/codingBot/releases/latest)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.19-339933.svg)](package.json)
 [![Community](https://img.shields.io/badge/Community-opengg.site%2Fgroup-4f46e5.svg)](https://opengg.site/group/)
 [![Discord](https://img.shields.io/badge/Discord-MarsTools-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/yjANWRfWHu)
@@ -71,6 +71,10 @@ Configure under **Settings → Models → Concurrency**. Default limits:
 - **Desktop Installer (Windows 10/11 x64)**: Download `Maban-Setup-<version>.exe` from [Releases](https://github.com/Mars1314/codingBot/releases/latest). Self-contained (no Node.js required; requires Git Bash for worker `bash` tool).
   - *Note: The installer is currently unsigned, so Windows SmartScreen may show a warning — click "More info" → "Run anyway".*
   - *From 0.7.0 on, Maban updates itself from GitHub Releases: new versions download in the background, and you can restart to update right away or let it install the next time you quit (Settings → About). Upgrading from 0.6.0 or earlier needs one manual install.*
+- **macOS (Apple Silicon, macOS 13+)**: Download `Maban-<version>-arm64.dmg` from the same Releases page (versions after 0.9.1) and drag Maban (码班) into Applications. Intel Macs are not supported.
+  - *Note: The app is not signed with an Apple Developer ID or notarized. The first time you open it, macOS says it cannot verify the app: go to System Settings → Privacy & Security and click "Open Anyway". If macOS says the app "is damaged and can't be opened", run `xattr -dr com.apple.quarantine /Applications/码班.app` in Terminal.*
+  - *The Mac version does not update itself; download the new dmg from Releases for each version.*
+  - *To build the dmg yourself on a Mac: `npm run pack:mac` (output: `desktop/pack/release/Maban-<version>-arm64.dmg`).*
 - **From Source**: Requires Node.js `>= 22.19.0` and Git.
 
 ```powershell

@@ -2,6 +2,7 @@
 //   node release-tools.mjs check v0.7.0   检查标签和各 package.json 的版本一致、CHANGELOG 里有这一节
 //   node release-tools.mjs notes v0.7.0   从 CHANGELOG 取这一版的说明（GitHub Release 正文）
 //   node release-tools.mjs assets         列出要上传到 Release 的文件（安装包、blockmap、latest.yml）
+//   node release-tools.mjs assets mac     列出 Mac 版要上传的文件（Apple 芯片的 dmg）
 //   node release-tools.mjs fix-lock       把 lockfile 里私有源的下载地址换成 npm 官方源（GitHub Actions 只能用官方源）
 // 函数单独导出，desktop/test/release.test.ts 直接测。
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -108,6 +109,10 @@ export function releaseAssets(version, dir = path.join(here, 'release')) {
   const exe = `Maban-Setup-${version}.exe`;
   return [exe, `${exe}.blockmap`, 'latest.yml'].map((f) => path.join(dir, f));
 }
+/** Mac 版要上传的文件：只有 Apple 芯片的 dmg（名字和 electron-builder.yml 里 mac.artifactName 一致；Mac 版没有自动更新，不传 yml） */
+export function macReleaseAssets(version, dir = path.join(here, 'release')) {
+  return [path.join(dir, `Maban-${version}-arm64.dmg`)];
+}
 
 const [, , cmd, arg] = process.argv;
 if (cmd && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -133,7 +138,7 @@ if (cmd && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     process.stdout.write(`${notes}\n`);
   } else if (cmd === 'assets') {
     const version = JSON.parse(readFileSync(path.join(ROOT, 'desktop/package.json'), 'utf8')).version;
-    const files = releaseAssets(version);
+    const files = arg === 'mac' ? macReleaseAssets(version) : releaseAssets(version);
     const missing = files.filter((f) => !existsSync(f));
     if (missing.length) {
       console.error(`打包结果里缺少：\n- ${missing.join('\n- ')}`);
@@ -156,7 +161,7 @@ if (cmd && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     }
     if (unknown) process.exit(1);
   } else {
-    console.error('用法：node release-tools.mjs check|notes <标签>，或 node release-tools.mjs assets|fix-lock');
+    console.error('用法：node release-tools.mjs check|notes <标签>，node release-tools.mjs assets [mac]，或 node release-tools.mjs fix-lock');
     process.exit(2);
   }
 }

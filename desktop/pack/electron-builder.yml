@@ -33,3 +33,20 @@ nsis:
   # 修复快捷方式图标：升级安装启用 keepShortcuts 时开始菜单快捷方式只重命名、不重建，
   # 老版本遗留的空图标会一直保留，导致任务栏显示通用文档图标。customInstall 里强制重建。
   include: installer-custom.nsh
+# macOS：Apple 芯片（arm64）的 dmg，在 macOS 上用 build-mac.mjs 打（npm --prefix desktop/pack run dist:mac）。
+# 钥匙串里没有 Developer ID 证书时 electron-builder 自动改用 ad-hoc 签名：本机直接能运行，
+# 别的 Mac 下载后第一次打开要在「系统设置 → 隐私与安全性」里允许；也没有自动更新（main.ts 只在 Windows 上开）。
+mac:
+  target:
+    - target: dmg
+      arch: arm64
+  # 只改 Mac 的程序名：顶层的 executableName（maban）是 Windows 的 exe 名，不能动。
+  # Mac 上它同时是 .app 的名字，用 maban 的话「应用程序」里显示成 maban，和以前本机打的 码班.app 成了两份
+  executableName: 码班
+  # 相对 desktop/pack：和界面、托盘用同一张 512×512 的图标，electron-builder 自己转成 icns
+  icon: ../static/icon.png
+  category: public.app-category.developer-tools
+  artifactName: Maban-${version}-${arch}.${ext}
+dmg:
+  # Mac 版不自动更新，用不上 dmg 的 blockmap
+  writeUpdateInfo: false
