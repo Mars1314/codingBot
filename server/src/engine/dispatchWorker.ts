@@ -6,7 +6,8 @@ import { WorkerPool, type WorkerSlots } from './workerPool.js';
 import { MAX_BATCH_ORDERS, validateDependencies } from './workGraph.js';
 import { DEFAULT_WORKER_LIMITS } from '../storage/settingsStore.js';
 import type { UiEvent, WorkerRun } from '../types.js';
-import { assistantText, lastAssistantError, progressMark, toolPreview } from './pi.js';
+import type { CheckRun } from '../storage/checkCommands.js';
+import { assistantText, bashExitCode, lastAssistantError, progressMark, toolPreview, toolResultText } from './pi.js';
 import type { PiSession } from './pi.js';
 import { RESUME_NUDGE, limitedAdvice, makeRetryReporter, promptWithRecovery, sleepAbortable } from './resilience.js';
 import type { RecoveryPolicy } from './resilience.js';
@@ -60,6 +61,11 @@ export interface DispatchCtx {
    * 免得班头一遍遍原样重派、白白消耗（本机记录里有 25 分钟连撞 16 次 503 的情况）。
    */
   breaker?: ServiceBreaker;
+  /**
+   * 工人跑完一条 bash 命令（带退出码、耗时、输出末尾）。TaskRunner 用它把成功的构建 / 测试命令记进项目的
+   * 「跑得通的检查命令」，下一张工单不用再摸索怎么构建、也能挑最快的那条。
+   */
+  onCommandDone?: (run: CheckRun) => void;
 }
 
 /**
@@ -149,7 +155,8 @@ const ORDER_FIELDS = {
   instructions: Type.String({ description: '具体要做什么' }),
   files: Type.Array(Type.String(), { description: '允许修改的文件或目录' }),
   acceptance: Type.String({
-    description: '验收标准：必须是可执行的命令或可观察的结果（例如"npm test 全绿"、"inspect_page 无必修问题"）。禁止写"功能正常"这类空话。',
+    description:
+      '验收标准：必须是可执行的命令或可观察的结果，只覆盖这张工单改到的范围（例如「vitest run 改到的测试文件 全绿」「mvn -q test -pl 模块 -Dtest=测试类 通过」「inspect_page 无必修问题」）。整个项目的构建和测试等这一批工单收齐后用 run_check 跑一次，不要每张工单都跑一遍整套。禁止写"功能正常"这类空话。',
   }),
   plan: Type.Array(Type.String(), {
     description:
@@ -523,7 +530,12 @@ async function runOrder(
         case 'tool_execution_end':
           {
             const preview = toolPreview(e.toolName, e.result);
-            if (e.toolName === 'bash') noteCommandEnd(commands, e.toolCallId, e.result, !!e.isError, preview);
+            if (e.toolName === 'bash') {
+              const c = noteCommandEnd(commands, e.toolCallId, e.result, !!e.isError, preview, e.durationMs);
+              if (c?.done && ctx.onCommandDone) {
+                ctx.onCommandDone({ command: c.command, exitCode: c.exitCode, durationMs: c.durationMs, output: toolResultText(e.result).slice(-2000) });
+              }
+            }
             ctx.onEvent({
               t: 'tool_end',
               scope: 'worker',
@@ -1032,7 +1044,7 @@ export function validateWorkOrder(p: WorkOrderInput): string[] {
   if (acceptance.length < 8) {
     bad.push('acceptance：必须写可执行的命令或可观察的结果');
   } else if (EMPTY_ACCEPTANCE.test(acceptance)) {
-    bad.push('acceptance：这是空话，写可执行命令或可观察结果（「npm test 全绿」「inspect_page 无必修问题」）');
+    bad.push('acceptance：这是空话，写可执行命令或可观察结果，只覆盖这张工单的范围（「vitest run 改到的测试文件 全绿」「inspect_page 无必修问题」）');
   }
   return bad;
 }
@@ -1108,26 +1120,32 @@ export interface RecordedCommand {
   exitCode: number | null;
   isError: boolean;
   tail: string;
+  /** 命令跑了多久；没跑完或事件里没带是 null */
+  durationMs?: number | null;
 }
 
 function noteCommandStart(list: RecordedCommand[], id: string, args: unknown): void {
   const command = typeof (args as { command?: unknown })?.command === 'string' ? (args as { command: string }).command : '';
-  list.push({ id, command, done: false, exitCode: null, isError: false, tail: '' });
+  list.push({ id, command, done: false, exitCode: null, isError: false, tail: '', durationMs: null });
 }
 
-function noteCommandEnd(list: RecordedCommand[], id: string, result: unknown, isError: boolean, preview: string | undefined): void {
+function noteCommandEnd(
+  list: RecordedCommand[],
+  id: string,
+  result: unknown,
+  isError: boolean,
+  preview: string | undefined,
+  durationMs?: number,
+): RecordedCommand | null {
   const c = list.find((x) => x.id === id);
-  if (!c) return;
+  if (!c) return null;
   c.done = true;
   c.isError = isError;
-  // 退出码：优先取 pi bash 工具的 structuredContent；事件里没带的话，从它写在输出末尾的
-  // 「Command exited with code N」里取；正常结束（不是错误）就是 0。超时、被中止时没有退出码
-  const r = result as { structuredContent?: { exit_code?: unknown }; content?: Array<{ type?: string; text?: string }> } | null;
-  const code = r?.structuredContent?.exit_code;
-  const text = Array.isArray(r?.content) ? r!.content.map((x) => (x?.type === 'text' ? (x.text ?? '') : '')).join('\n') : '';
-  const m = text.match(/Command exited with code (\d+)/);
-  c.exitCode = typeof code === 'number' ? code : m ? Number(m[1]) : isError ? null : 0;
+  // 退出码：超时、被中止时没有（见 bashExitCode）
+  c.exitCode = bashExitCode(result, isError);
   c.tail = (preview ?? '').replace(/\s+/g, ' ').trim();
+  c.durationMs = typeof durationMs === 'number' && Number.isFinite(durationMs) ? durationMs : null;
+  return c;
 }
 
 /** 拼进派工结果的「程序记录的命令」。没跑过任何命令也要明说：工人说测试通过了，但一条命令都没跑过，就是没测 */

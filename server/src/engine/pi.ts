@@ -92,7 +92,7 @@ export function progressMark(session: PiSession): number {
 const PREVIEW_CHARS = 300;
 
 /** 把工具结果里的文字拼起来。结果不是 { content: [...] } 形状时返回空串。 */
-function toolResultText(result: unknown): string {
+export function toolResultText(result: unknown): string {
   const content = (result as { content?: unknown })?.content;
   if (!Array.isArray(content)) return '';
   return content
@@ -109,6 +109,17 @@ function toolResultText(result: unknown): string {
  * 工具结果摘要，给界面显示一行用。bash 的结果通常「结论在最后」（报错、退出码），
  * 所以取末尾；读文件、搜索结果取开头。没有文字（例如图片）就不带。
  */
+/**
+ * bash 工具的退出码：优先取 structuredContent；没带的话，从它写在输出末尾的「Command exited with code N」里取；
+ * 正常结束（不是错误）就是 0。超时、被中止时没有退出码，返回 null。
+ */
+export function bashExitCode(result: unknown, isError: boolean): number | null {
+  const code = (result as { structuredContent?: { exit_code?: unknown } } | null)?.structuredContent?.exit_code;
+  if (typeof code === 'number') return code;
+  const m = toolResultText(result).match(/Command exited with code (\d+)/);
+  return m ? Number(m[1]) : isError ? null : 0;
+}
+
 export function toolPreview(toolName: string, result: unknown): string | undefined {
   const text = toolResultText(result);
   if (!text) return undefined;

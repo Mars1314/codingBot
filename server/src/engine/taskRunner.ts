@@ -42,9 +42,11 @@ import { diagnoseError, shortReason } from './diagnose.js';
 import type { EventHub } from './eventHub.js';
 import { mergeTask, taskChanges, worktreeRoot } from './gitOps.js';
 import { appendNote, ensureProjectNotes, listTools, notesSection, readProjectNotes, sessionNote, toolsDir } from '../storage/projectNotes.js';
+import { checksSection, readCheckStore, recordCheckRun } from '../storage/checkCommands.js';
+import type { CheckRun } from '../storage/checkCommands.js';
 import type { ModelService } from './modelService.js';
 import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
-import { DEFAULT_PI_RETRY, assistantText, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview } from './pi.js';
+import { DEFAULT_PI_RETRY, assistantText, bashExitCode, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview, toolResultText } from './pi.js';
 import type { InlineExtensions, PiSession } from './pi.js';
 import {
   CREW_RULES,
@@ -209,6 +211,8 @@ export class TaskRunner {
   private review: { gen: number; verdict: 'pass' | 'rework'; rework?: string } | null = null;
   /** 班头自己动手改文件的次数（单干模式）：和工作量一起构成「工序凭据」 */
   private ownEdits = 0;
+  /** 单干班头正在跑的 bash 命令（toolCallId → 命令）：跑完时把成功的检查命令记进项目 */
+  private readonly supervisorBash = new Map<string, string>();
 
   /**
    * 「这一轮动了多少东西」的证据序号。
@@ -1092,11 +1096,20 @@ export class TaskRunner {
     const notes = await readProjectNotes(this.task.projectPath).catch(() => '');
     // 项目工具箱：以前任务写的可复用脚本，先看有没有现成的，别重写
     const tools = await listTools(this.task.projectPath).catch(() => []);
+    // 跑得通的检查命令：以前工单实测成功的构建 / 测试命令和耗时，让工人直接挑最快、能覆盖改动的那条。
+    // 工人每张工单新建会话，总能拿到最新的；班头的会话不为它重建（系统提示一变，提示缓存就整段失效），
+    // 同一个任务里班头本来就能在派工结果的命令记录里看到工人跑了什么
+    const checks = await readCheckStore(this.task.projectPath).catch(() => null);
     return `${base}\n${hint}${memorySection(memory)}${notesSection(notes, {
       tools,
       toolsPath: toolsDir(this.task.projectPath),
       ...(opts?.compact ? { includeSessions: false, limit: 2500 } : {}),
-    })}`;
+    })}${checks ? checksSection(checks, { max: opts?.compact ? 6 : 8 }) : ''}`;
+  }
+
+  /** 工人或单干班头跑完一条 bash：成功的构建 / 测试命令记进项目的「跑得通的检查命令」。记不下来也不影响干活 */
+  private recordCheck(run: CheckRun): void {
+    void recordCheckRun(this.task.projectPath, run, [this.task.workDir]).catch(() => undefined);
   }
 
   /** 工人模型的上下文窗口：派工粒度、看门狗的压缩阈值都按它算 */
@@ -1145,6 +1158,7 @@ export class TaskRunner {
       },
       workDir: () => t.workDir,
       breaker: this.workerBreaker,
+      onCommandDone: (run: CheckRun) => this.recordCheck(run),
       probe: async () => {
         try {
           const m = this.deps.models.getUsableModel(this.task.models.worker, tr('工人')) as { baseUrl?: string };
@@ -1302,6 +1316,7 @@ export class TaskRunner {
         case 'tool_execution_start':
           // 单干模式下班头自己改文件，也算「动手了」：收工时必须留交付审查
           if (e.toolName === 'edit' || e.toolName === 'write') this.ownEdits += 1;
+          if (e.toolName === 'bash') this.supervisorBash.set(e.toolCallId, String((e.args as { command?: unknown } | undefined)?.command ?? ''));
           // 进度快照：让「继续」知道它刚才在干什么（这里只更内存，tool_end 时统一落盘）
           this.task.progress = {
             ...this.progressSnapshot(),
@@ -1314,6 +1329,18 @@ export class TaskRunner {
         case 'tool_execution_end':
           {
             const preview = toolPreview(e.toolName, e.result);
+            if (e.toolName === 'bash') {
+              const command = this.supervisorBash.get(e.toolCallId);
+              this.supervisorBash.delete(e.toolCallId);
+              if (command) {
+                this.recordCheck({
+                  command,
+                  exitCode: bashExitCode(e.result, !!e.isError),
+                  durationMs: typeof e.durationMs === 'number' ? e.durationMs : null,
+                  output: toolResultText(e.result).slice(-2000),
+                });
+              }
+            }
             // 工具结果最有用的就是「中断前它到底跑成了什么」，逐条落盘
             void this.touchProgress({
               // 参数在 tool_start 时已经记下，这里保留它，只补结果
