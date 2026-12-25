@@ -1,7 +1,6 @@
 # 发布：推一个 v主.次.修订 的标签（例如 v0.7.0），这里就在 Windows 上打包，并建 GitHub Release，
 # 上传安装包、blockmap 和 latest.yml。已经装了 0.7.0 及以后版本的码班会从这个 Release 自动更新。
-# Mac 版（Apple 芯片的 dmg）同时在 macOS 上打包，等 Windows 那边建好 Release 后再传上去（mac-release）；
-# Mac 这边失败不挡 Windows 的发布，修好后在 Actions 里重跑失败的任务即可。
+# 仅自动打包并发布 Windows 版；Mac 版不再由 Actions 打包，用户可本地运行 npm run pack:mac 自行打包。
 #
 # 发布前要做的（release-tools.mjs check 会检查）：四个 package.json 的版本号改成标签里的版本，
 # CHANGELOG.md 里有「## v主.次.修订 — 日期」这一节（它就是 Release 的正文）。
@@ -88,57 +87,3 @@ jobs:
             desktop/pack/release/Maban-Setup-*.exe.blockmap
             desktop/pack/release/latest.yml
           retention-days: 7
-
-  # Mac 版：Apple 芯片（arm64）的 dmg。没配 Apple 开发者证书时是 ad-hoc 签名，没有自动更新。
-  # build-mac.mjs 打完会检查签名，并用临时目录把程序跑一遍自检（--self-test），自检不过就不上传。
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            desktop/pack/package-lock.json
-      - name: 检查版本号和 CHANGELOG
-        if: github.event_name == 'push'
-        run: node desktop/pack/release-tools.mjs check "${GITHUB_REF_NAME}"
-      - name: 安装依赖
-        run: npm ci
-      - name: 构建
-        run: npm run build
-      - name: 测试
-        run: npm test
-      - name: 打包 dmg（检查签名、自检）
-        run: |
-          npm --prefix desktop/pack ci
-          npm --prefix desktop/pack run dist:mac
-      - name: 列出要上传的文件
-        run: node desktop/pack/release-tools.mjs assets mac
-      # 推标签时由 mac-release 拿去传到 Release；手动运行时从这次运行的 Artifacts 下载
-      - name: 上传构建产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: maban-mac
-          path: desktop/pack/release/Maban-*-arm64.dmg
-          if-no-files-found: error
-          retention-days: 7
-
-  # Release 由 windows 任务建（正文取 CHANGELOG），这里只把 dmg 加进去
-  mac-release:
-    if: github.event_name == 'push'
-    needs: [windows, mac]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: maban-mac
-          path: mac
-      - name: 把 dmg 传到 GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh release upload "${GITHUB_REF_NAME}" mac/*.dmg --clobber

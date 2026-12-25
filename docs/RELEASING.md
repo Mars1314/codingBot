@@ -19,8 +19,8 @@
    git push origin v0.7.0
    ```
 8. 标签推上去后，GitHub Actions 的 Release 工作流（`.github/workflows/release.yml`）开始跑：检查版本号和 CHANGELOG → `npm ci` → 构建 → 测试 → 打包 → 建 Release「码班 v0.7.0」，上传 `Maban-Setup-0.7.0.exe`、`Maban-Setup-0.7.0.exe.blockmap`、`latest.yml`。整个过程约 4 分钟。2026-12-24 用它发了 v0.7.0【已验证】。
-   同时 `mac` 任务在 macOS 上构建、测试、打 Apple 芯片的 dmg（检查签名、自检），Windows 建好 Release 后，`mac-release` 把 `Maban-0.7.0-arm64.dmg` 传上去（见第五节）。Mac 这两个任务还没在 GitHub Actions 上跑过【未验证】，第一次发带 Mac 版的版本前，先按下面「先试一次打包」手动跑一次。
-9. 跑完到 Releases 页面核对：Windows 的三个文件和 Mac 的 dmg 都在，`latest.yml` 里是 `version: 0.7.0`，正文是 CHANGELOG 里那一节。
+   该工作流仅自动打包并发布 Windows 版；Mac 版（dmg）不再在 GitHub Actions 里构建，由用户在本地运行 `npm run pack:mac` 自行打包（见第五节）。
+9. 跑完到 Releases 页面核对：Windows 的三个文件都在，`latest.yml` 里是 `version: 0.7.0`，正文是 CHANGELOG 里那一节。
 10. 在装着上一版的电脑上验证：设置 → 关于 → 检查更新，应该开始下载，下完侧栏出现「重启并更新到 0.7.0」。
 
 ### 发 0.7.0 时特别注意
@@ -31,7 +31,7 @@
 
 ### 先试一次打包（不发布）
 
-在 GitHub 上打开 Actions → Release → Run workflow（选 main）。手动运行只打包，不检查版本号，也不建 Release。跑完在这次运行的 Artifacts 里下载 `maban-windows`（安装包、blockmap、latest.yml）和 `maban-mac`（dmg），都保留 7 天。改了打包脚本或工作流之后，发版前先这样跑一次。
+在 GitHub 上打开 Actions → Release → Run workflow（选 main）。手动运行只打包，不检查版本号，也不建 Release。跑完在这次运行的 Artifacts 里下载 `maban-windows`（安装包、blockmap、latest.yml），保留 7 天。改了打包脚本或工作流之后，发版前先这样跑一次。
 
 ### 出了问题
 
@@ -44,7 +44,6 @@
   ```
 - 「安装依赖」报 `npm error code E401`：lockfile 里有私有源的地址，见第四节的 lockfile 规则。
 - 最后上传那一步失败（例如网络问题）：在 Actions 里 Re-run。Release 已经存在时，会覆盖上传三个文件并更新正文。
-- 只有 `mac` 或 `mac-release` 失败：Windows 的 Release 照常发出去了，只是缺 dmg，Windows 用户的自动更新不受影响。偶发问题（下载超时之类）就在这次运行里点 Re-run failed jobs；要改代码才能修的，这一版就不带 Mac 版了，修好后随下一个版本发。
 - Release 已经发出去了，内容有错：不要改这个版本，也不要挪它的标签（可能已经有人下载或自动更新过了），修好后发下一个版本。
 
 ## 二、自动更新靠的约定
@@ -139,7 +138,7 @@ hdiutil detach "$tmp/dmg"
 
 ### 在 GitHub Actions 上
 
-`release.yml` 的 `mac` 任务（`macos-latest`）：`npm ci` → 构建 → 测试 → `dist:mac` → 上传构建产物 `maban-mac`。推标签时，`mac-release` 等 `windows` 和 `mac` 都成功后，把 dmg 加进 Windows 建好的 Release。Mac 失败不挡 Windows 的发布。这两个任务还没在 GitHub Actions 上跑过【未验证】。
+已移除 `release.yml` 中的 `mac` 与 `mac-release` 任务，Release 工作流现在仅构建并发布 Windows 安装包。Mac 版（Apple 芯片 `arm64.dmg`）保留本地 `npm run pack:mac` 脚本，由用户在自己的 Mac 上自行打包。
 
 ### 以后要签名、公证、自动更新【未验证】
 

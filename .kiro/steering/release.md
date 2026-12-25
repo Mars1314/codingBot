@@ -24,7 +24,7 @@ inclusion: always
 - 打标签前运行 `node desktop/pack/release-tools.mjs check vX.Y.Z`。
 - push 前先 `git fetch`，远端有别人的新提交就把自己没推的提交 rebase 上去再推，不改写已经推上去的提交。
 - 先 push main，再 push 标签。标签打在 GitHub Actions 手动试跑通过的那个提交上。安装包由 GitHub Actions 打包上传，不要手动上传，也不要上传本机打包出来的 latest.yml。
-- 跑完核对 Release 里有 `Maban-Setup-X.Y.Z.exe`、`.blockmap`、`latest.yml` 三个文件，以及 Mac 版的 `Maban-X.Y.Z-arm64.dmg`（Mac 任务失败不挡 Windows 发布，见 `docs/RELEASING.md` 第五节）。
+- 跑完核对 Release 里有 `Maban-Setup-X.Y.Z.exe`、`.blockmap`、`latest.yml` 三个 Windows 文件（Mac 版已从 CI 移除，用户本地运行 `npm run pack:mac` 自行打包，见 `docs/RELEASING.md` 第五节）。
 - 已经发出去的版本有错：不改、不挪标签，发下一个版本。
 
 ## 这些不能随手改（会让已经装好的版本收不到更新）
