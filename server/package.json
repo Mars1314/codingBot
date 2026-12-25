@@ -1,6 +1,6 @@
 {
   "name": "codingbot-server",
-  "version": "0.9.1",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "scripts": {
