@@ -13,7 +13,7 @@
 [![Community](https://img.shields.io/badge/Community-opengg.site%2Fzh%2Fgroup-4f46e5.svg)](https://opengg.site/zh/group/)
 [![Discord](https://img.shields.io/badge/Discord-MarsTools-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/yjANWRfWHu)
 
-[官网](https://maban.opengg.site/zh/) · [下载 Windows 安装包 (`v1.0.1`)](https://github.com/Mars1314/codingBot/releases/latest) · [免 Key 体验 Demo](#本地体验并行派工) · [文档入口](docs/README.md) · [MCP 使用指南](docs/mcp-guide.md) · [加入交流群](https://opengg.site/zh/group/) · [Discord](https://discord.gg/yjANWRfWHu)
+[官网](https://maban.opengg.site/zh/) · [下载 Windows 安装包 (`v1.0.2`)](https://github.com/Mars1314/codingBot/releases/latest) · [免 Key 体验 Demo](#本地体验并行派工) · [文档入口](docs/README.md) · [MCP 使用指南](docs/mcp-guide.md) · [加入交流群](https://opengg.site/zh/group/) · [Discord](https://discord.gg/yjANWRfWHu)
 
 <p align="center">
   <img src="docs/screenshots/06-task-wide-1280.png" alt="码班桌面版：任务清单与多工人并行开发" width="100%" />
