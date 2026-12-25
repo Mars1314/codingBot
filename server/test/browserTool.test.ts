@@ -1,5 +1,8 @@
 import http from 'node:http';
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createBrowserTool } from '../src/engine/browserTool.js';
 import type { AttachmentMeta, UiEvent } from '../src/types.js';
@@ -201,4 +204,43 @@ describe('内置浏览器工具 browser', () => {
     expect(r.content[0].text).toContain('点击没成功');
     expect(r.content[0].text).toContain('action=snapshot');
   }, 20000);
+
+  it('上传文件：路径先按工作目录换成绝对路径、核对能不能传，再交给桥；不能传的不发给桥', async () => {
+    const work = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'maban-browser-upload-')));
+    writeFileSync(path.join(work, 'cover.png'), 'png');
+    const bridge = await stubBridge({
+      body: { ok: true, action: 'upload', url: 'http://127.0.0.1:9/', title: '发文章', message: '在 [3] button "上传封面" 里选了 1 个文件：cover.png', page: '页面：发文章' },
+    });
+    const tool = createBrowserTool({
+      taskId: () => 't_browser001',
+      saveShot: async () => ({ id: 'a_x00001', name: 'x', mime: 'image/png', size: 0, kind: 'image' }),
+      onEvent: () => undefined,
+      scope: () => ({ scope: 'supervisor' as const }),
+      bridge: () => bridge,
+      uploadScope: () => ({ cwd: work, roots: [work], dataDir: path.join(work, '.data'), dataAllow: [], allowOutside: false }),
+      timeoutMs: 5000,
+    });
+    const r = await run(tool, { action: 'upload', ref: 3, paths: ['cover.png'], intent: '上传封面图' });
+    expect(r.isError).toBeFalsy();
+    expect(r.content[0].text).toContain('选了 1 个文件：cover.png');
+    expect(bridge.seen[0].body).toMatchObject({ action: 'upload', ref: 3, paths: [path.join(work, 'cover.png')], intent: '上传封面图' });
+
+    const outside = await run(tool, { action: 'upload', paths: [path.join(os.homedir(), '.ssh', 'id_rsa')] });
+    expect(outside.isError).toBe(true);
+    expect(outside.content[0].text).toContain('上传文件没成功：不能上传');
+    expect(outside.content[0].text).toContain('请用户把文件在对话里附上');
+    expect(bridge.seen).toHaveLength(1);
+
+    // 没给能传的范围（例如别的调用方）：不能 upload
+    const c = ctx(() => bridge);
+    const none = await run(c.tool, { action: 'upload', paths: ['cover.png'] });
+    expect(none.isError).toBe(true);
+    expect(none.content[0].text).toContain('这里不能用 upload');
+    expect(bridge.seen).toHaveLength(1);
+  }, 20000);
+
+  it('工具说明里讲了 upload：不弹系统窗口、点开上传按钮后直接 upload、能传哪些文件', () => {
+    const desc = (ctx(() => null).tool as { description: string }).description;
+    for (const s of ['upload：', '不会弹出系统的选择文件窗口', '接着直接 upload', '用户在对话里附上的文件', 'showOpenFilePicker / showDirectoryPicker', '跨域内嵌页面（iframe）里的上传控件']) expect(desc).toContain(s);
+  });
 });

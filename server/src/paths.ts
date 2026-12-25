@@ -45,6 +45,8 @@ export const paths = {
   /** 任务附件目录。永远在数据目录下，不写进用户的项目目录。 */
   attachmentsDir: (id: string) => path.join(paths.taskDir(id), 'attachments'),
   attachmentBlob: (taskId: string, attId: string) => path.join(paths.taskDir(taskId), 'attachments', assertAttachmentId(attId)),
+  /** 浏览器 upload 交给网页的附件副本（按原来的文件名），跟着任务目录一起删 */
+  browserUploadsDir: (id: string) => path.join(paths.taskDir(id), 'browser-uploads'),
   /** 上传暂存目录，超过 24 小时清理 */
   stagingDir: () => path.join(dataDir(), 'attachments-staging'),
   worktreesDir: () => path.join(dataDir(), 'worktrees'),

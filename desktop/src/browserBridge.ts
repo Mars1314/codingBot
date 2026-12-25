@@ -6,7 +6,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BrowserWindow } from 'electron';
 import { BrowserQueue } from './browserQueue.js';
-import { isBrowserAction, ownerKey, readTarget } from './pageTools.js';
+import { MAX_UPLOAD_FILES, isBrowserAction, ownerKey, readTarget } from './pageTools.js';
 import type { Actor } from './pageTools.js';
 import type { ActRequest, SessionBrowserManager } from './sessionBrowser.js';
 
@@ -110,7 +110,9 @@ export function parseActRequest(body: ShotBody, fallbackAction?: 'open'): ActReq
   const taskId = readTaskId(body);
   const action = body.action === undefined && fallbackAction ? fallbackAction : body.action;
   if (!isBrowserAction(action)) {
-    throw Object.assign(new Error(tr('action 只能是 open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload')), { status: 400 });
+    throw Object.assign(new Error(tr('action 只能是 open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload / upload')), {
+      status: 400,
+    });
   }
   const req: ActRequest = { taskId, action, actor: readActor(body) };
   const target = readTarget(body);
@@ -141,6 +143,15 @@ export function parseActRequest(body: ShotBody, fallbackAction?: 'open'): ActReq
     const key = optStr(body.key, 40);
     if (!key) throw Object.assign(new Error(tr('press 要传 key，例如 Enter、Tab、Escape、Control+A')), { status: 400 });
     req.key = key;
+  }
+  if (action === 'upload') {
+    // 要选的文件或文件夹：服务端已经换成本机绝对路径、核对过能不能传；单个字符串也认
+    const list: unknown[] = Array.isArray(body.paths) ? body.paths : typeof body.paths === 'string' ? [body.paths] : [];
+    if (list.length === 0 || list.some((p) => typeof p !== 'string' || !p.trim() || p.length > 1024)) {
+      throw Object.assign(new Error(tr('upload 要传 paths：要选的文件或文件夹的路径')), { status: 400 });
+    }
+    if (list.length > MAX_UPLOAD_FILES) throw Object.assign(new Error(tr('一次最多选 {n} 个文件', { n: MAX_UPLOAD_FILES })), { status: 400 });
+    req.paths = (list as string[]).map((p) => p.trim());
   }
   if (action === 'click' && !target && (typeof body.x !== 'number' || typeof body.y !== 'number')) {
     throw Object.assign(new Error(tr('click 要指定元素：ref（snapshot 里的编号）、label（看得见的文字）、selector，或者坐标 x / y')), { status: 400 });

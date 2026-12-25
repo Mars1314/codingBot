@@ -61,6 +61,7 @@ const BROWSER_VERB: Record<string, string> = {
   back: N('后退'),
   forward: N('前进'),
   reload: N('刷新'),
+  upload: N('上传文件'),
 };
 
 /**
@@ -103,6 +104,15 @@ function browserActionText(a: Record<string, unknown>): string {
       return tr('浏览器{verb}{p}', { verb, p: target ? tr(' 到 {target}', { target }) : typeof a.direction === 'string' ? ` ${a.direction}` : '' });
     case 'screenshot':
       return tr('浏览器{verb}{p}', { verb, p: typeof a.width === 'number' ? ` ${a.width}${typeof a.height === 'number' ? `×${a.height}` : ''}` : '' });
+    case 'upload': {
+      // 写选了哪些文件（只写文件名，最多三个）；没给路径就写目标
+      const list = (Array.isArray(a.paths) ? a.paths : [a.paths]).filter((p): p is string => typeof p === 'string' && p.trim() !== '');
+      const names = list
+        .slice(0, 3)
+        .map((p) => p.split(/[\\/]/).filter(Boolean).pop() ?? p)
+        .join(tr('、'));
+      return tr('浏览器{verb}{p}', { verb, p: names ? ` ${short(names, 60)}${list.length > 3 ? '…' : ''}` : target ? ` ${target}` : '' });
+    }
     default:
       return tr('浏览器{verb}{p}', { verb, p: target ? ` ${target}` : '' });
   }

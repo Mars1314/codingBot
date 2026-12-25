@@ -52,6 +52,18 @@ export function describeToolCall(name: string, input: unknown): Pick<ApprovalInf
   if (name === 'write') {
     return { summary: tr('写入文件 {p}', { p: str(a.path) }), detail: clip(str(a.content), 3000) };
   }
+  if (name === 'browser' && a.action === 'upload') {
+    // 要交给网页的文件：卡片上一眼看清传的是哪几个
+    const list = (Array.isArray(a.paths) ? a.paths : [a.paths]).filter((p): p is string => typeof p === 'string' && p.trim() !== '');
+    const names = list
+      .slice(0, 3)
+      .map((p) => p.split(/[\\/]/).filter(Boolean).pop() ?? p)
+      .join(tr('、'));
+    return {
+      summary: tr('在浏览器里上传 {names}{more}', { names, more: list.length > 3 ? tr('等 {n} 个', { n: list.length }) : '' }),
+      detail: clip([...list, '', str(input)].join('\n'), 3000),
+    };
+  }
   if (name === 'edit') {
     const edits = Array.isArray(a.edits) ? a.edits : [a];
     const parts = edits.slice(0, 8).map((e) => {

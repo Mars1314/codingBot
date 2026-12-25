@@ -33,6 +33,7 @@ import type { WorkOrderInput } from './dispatchWorker.js';
 import { describeActualChanges } from './dispatchWorker.js';
 import { resolveProxy, testConnectivity } from './network.js';
 import { createBrowserTool } from './browserTool.js';
+import type { UploadScope } from './uploadPaths.js';
 import { closePlan } from './planClose.js';
 import { workerBudgetHint } from './promptsWorker.js';
 import { adaptiveThinking, isAdaptiveThinkingError, modelKeyOf, normalizeThinkingPayload } from './thinkingCompat.js';
@@ -1244,6 +1245,7 @@ export class TaskRunner {
       scope: () => ({ scope: 'supervisor' as const }),
       actorLabel: () => tr('班头'),
       imagesOk: () => this.toolImagesOk('supervisor'),
+      uploadScope: () => this.uploadScope(),
     });
     const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
     const noteProject = createNoteProjectTool({ projectPath: () => this.task.projectPath });
@@ -1479,6 +1481,23 @@ export class TaskRunner {
           return undefined;
         });
       },
+    };
+  }
+
+  /**
+   * 浏览器 upload 能交给网页哪些文件：工作目录、项目目录、这个任务的附件；「完全访问」模式下别处的也行。
+   * 数据目录里只放行这个任务的附件和工作目录（worktree），和 secretGuard 一致。每次调用都按当前的权限模式算。
+   */
+  private uploadScope(): UploadScope {
+    const t = this.task;
+    const attachDir = paths.attachmentsDir(t.id);
+    return {
+      cwd: t.workDir,
+      roots: [t.workDir, t.projectPath, attachDir],
+      dataDir: dataDir(),
+      dataAllow: [t.workDir, attachDir],
+      attachments: { dir: attachDir, stageDir: paths.browserUploadsDir(t.id) },
+      allowOutside: t.permissionMode === 'full',
     };
   }
 
@@ -1770,6 +1789,7 @@ export class TaskRunner {
           scope: () => ({ scope: 'worker' as const, runId }),
           actorLabel,
           imagesOk: () => this.toolImagesOk('worker'),
+          uploadScope: () => this.uploadScope(),
         }),
         // 打工自己也要能测：改完先自检，别把毛坯交上去
         createPageAuditTool({

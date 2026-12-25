@@ -375,6 +375,9 @@ describe('浏览器工具在对话里的一句话说明', () => {
     expect(browserToolText({ action: 'type', label: '邮箱', text: 'a@b.c' })).toBe('浏览器输入 「邮箱」 「a@b.c」');
     expect(browserToolText({ action: 'press', key: 'Enter' })).toBe('浏览器按键 Enter');
     expect(browserToolText({ action: 'screenshot', width: 375, height: 812 })).toBe('浏览器截图 375×812');
+    expect(browserToolText({ action: 'upload', ref: 3, paths: ['C:\\work\\fixtures\\cover.png'] })).toBe('浏览器上传文件 cover.png');
+    expect(browserToolText({ action: 'upload', paths: ['a/1.png', 'a/2.png', 'a/3.png', 'a/4.png'] })).toBe('浏览器上传文件 1.png、2.png、3.png…');
+    expect(browserToolText({ action: 'upload', ref: 3 })).toBe('浏览器上传文件 [3]');
   });
 
   it('模型写了这一步要达到什么（intent）就放在前面', () => {

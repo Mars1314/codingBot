@@ -1,9 +1,13 @@
 // 会话浏览器：分区命名、网址校验，以及标签页归属、显示 / 隐藏、权限这些不靠真 Electron 也能钉住的规则。
 // 这里钉死几条底线：每个会话一个独立分区、不同会话绝不共用；只允许 http/https；
 // 并行的操作者各用各的标签页；不显示的标签页只设成不可见，绝不摘下来（摘下来以后截图和点击都会失效）。
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FRAME_PROBE_SCRIPT } from '../src/pageTools';
 import { isLocalAddress, normalizeAddressInput, normalizeHttpUrl, partitionName, SessionBrowserManager, SHARED_PARTITION } from '../src/sessionBrowser';
+import { checkUploadFits, checkUploadPaths } from '../src/tabDriver';
 
 // 最小的 Electron 替身：只实现会话浏览器用到的接口，记录窗口尺寸、脚本在哪个 webContents 上跑、视图挂在哪。
 const h = vi.hoisted(() => {
@@ -19,10 +23,20 @@ const h = vi.hoisted(() => {
     _url: string;
     _scripts: string[];
     _opts: Record<string, unknown>;
-    _cdp: Array<{ method: string; params: unknown }>;
+    /** 发出的调试协议命令；sessionId 是跨域 iframe 的会话（主页面没有） */
+    _cdp: Array<{ method: string; params: unknown; sessionId?: string }>;
+    /** 算作用户操作执行的脚本（executeJavaScriptInIsolatedWorld 的第三个参数） */
+    _gestures: string[];
     _openHandler: ((d: { url: string }) => { action: string }) | null;
     session: FakeSession;
-    debugger: { attach: () => void; isAttached: () => boolean; sendCommand: (m: string, p?: unknown) => Promise<unknown> };
+    /** 调试接口的事件监听（测试用它假装网页打开了选择文件窗口） */
+    _dbg: Listener[];
+    debugger: {
+      attach: () => void;
+      isAttached: () => boolean;
+      sendCommand: (m: string, p?: unknown, sessionId?: string) => Promise<unknown>;
+      on: (event: string, fn: Listener) => void;
+    };
     on: (event: string, fn: Listener) => FakeWc;
     removeListener: (event: string, fn: Listener) => FakeWc;
     emit: (event: string, ...args: unknown[]) => void;
@@ -33,7 +47,7 @@ const h = vi.hoisted(() => {
     getURL: () => string;
     getTitle: () => string;
     executeJavaScript: (code: string) => Promise<unknown>;
-    executeJavaScriptInIsolatedWorld: (world: number, scripts: Array<{ code: string }>) => Promise<unknown>;
+    executeJavaScriptInIsolatedWorld: (world: number, scripts: Array<{ code: string }>, userGesture?: boolean) => Promise<unknown>;
     capturePage: () => Promise<{ toPNG: () => Buffer; isEmpty: () => boolean }>;
     close: () => void;
     stop: () => void;
@@ -43,6 +57,8 @@ const h = vi.hoisted(() => {
 
   /** 测试可以接管注入脚本的返回值：返回 undefined 时走默认的假页面 */
   const page: { fn: ((code: string, wc: FakeWc) => unknown) | null } = { fn: null };
+  /** 测试可以接管调试协议命令的返回值：返回 undefined 时回 {} */
+  const cdp: { fn: ((method: string, params: Record<string, unknown>, wc: FakeWc, sessionId?: string) => unknown) | null } = { fn: null };
 
   const sessions = new Map<string, FakeSession>();
   const sessionFor = (partition: string): FakeSession => {
@@ -69,16 +85,22 @@ const h = vi.hoisted(() => {
       _scripts: [],
       _opts: opts,
       _cdp: [],
+      _gestures: [],
       _openHandler: null,
       session: sessionFor(String(opts.partition ?? 'default')),
+      _dbg: [],
       debugger: {
         attach: () => {
           attached = true;
         },
         isAttached: () => attached,
-        sendCommand: async (method, params) => {
-          wc._cdp.push({ method, params });
-          return {};
+        sendCommand: async (method, params, sessionId) => {
+          wc._cdp.push({ method, params, ...(sessionId ? { sessionId } : {}) });
+          const custom = cdp.fn?.(method, (params ?? {}) as Record<string, unknown>, wc, sessionId);
+          return custom === undefined ? {} : custom;
+        },
+        on: (event, fn) => {
+          if (event === 'message') wc._dbg.push(fn);
         },
       },
       on(event, fn) {
@@ -110,9 +132,10 @@ const h = vi.hoisted(() => {
         wc._scripts.push(code);
         return { url: wc._url, title: '测试页面', ok: true, issues: [], counts: { elements: 3, clickable: 1, textLen: 10, viewport: 1600 } };
       },
-      executeJavaScriptInIsolatedWorld: async (_world, scripts) => {
+      executeJavaScriptInIsolatedWorld: async (_world, scripts, userGesture) => {
         const code = scripts[0]?.code ?? '';
         wc._scripts.push(code);
+        if (userGesture) wc._gestures.push(code);
         const custom = page.fn?.(code, wc);
         if (custom !== undefined) return custom;
         if (code.includes('return S.mut;')) return 1;
@@ -226,7 +249,7 @@ const h = vi.hoisted(() => {
     }
   }
 
-  return { wins, views, sessions, page, BrowserWindow, WebContentsView };
+  return { wins, views, sessions, page, cdp, BrowserWindow, WebContentsView };
 });
 
 vi.mock('electron', () => ({
@@ -567,6 +590,367 @@ describe('接手、这一步要干什么、页面变了什么', () => {
     const out = await manager.act({ taskId: 't_take05', action: 'snapshot', actor: { scope: 'supervisor' } });
     expect(reads).toBe(1);
     expect(out.changes).toBe('');
+  });
+});
+
+describe('选文件、选文件夹（upload）：不弹系统窗口，直接把文件交给网页', () => {
+  beforeEach(() => {
+    h.wins.length = 0;
+    h.views.length = 0;
+    h.page.fn = null;
+    h.cdp.fn = null;
+  });
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'maban-upload-'));
+  const cover = path.join(dir, 'cover.png');
+  const notes = path.join(dir, 'notes.txt');
+  const photos = path.join(dir, 'photos');
+  const empty = path.join(dir, 'empty');
+  writeFileSync(cover, 'png');
+  writeFileSync(notes, 'hi');
+  mkdirSync(path.join(photos, 'sub'), { recursive: true });
+  writeFileSync(path.join(photos, 'one.jpg'), '1');
+  writeFileSync(path.join(photos, 'sub', 'two.jpg'), '2');
+  mkdirSync(empty);
+
+  type Wc = (typeof h.views)[number]['webContents'];
+  const setup = () => {
+    const main = new h.BrowserWindow();
+    const events: Array<{ kind: string; detail?: string; ok?: boolean }> = [];
+    const manager = new SessionBrowserManager({ onEvent: (e) => events.push(e) });
+    manager.bindMainWindow(() => main as never);
+    return { manager, events };
+  };
+  const open = (manager: SessionBrowserManager, taskId: string) => manager.act({ taskId, action: 'open', url: 'http://127.0.0.1:1/', actor: { scope: 'supervisor' } });
+  const upload = (manager: SessionBrowserManager, taskId: string, paths: string[], target?: { ref: number }) =>
+    manager.act({ taskId, action: 'upload', paths, ...(target ? { target } : {}), actor: { scope: 'supervisor' } });
+  const filled = (wc: Wc) =>
+    wc._cdp.filter((c) => c.method === 'DOM.setFileInputFiles').map((c) => ({ ...(c.params as Record<string, unknown>), ...(c.sessionId ? { sessionId: c.sessionId } : {}) }));
+  /** 某个调试会话（默认主页面）里选择文件窗口拦截的开关顺序 */
+  const intercepts = (wc: Wc, sessionId?: string) =>
+    wc._cdp.filter((c) => c.method === 'Page.setInterceptFileChooserDialog' && c.sessionId === sessionId).map((c) => (c.params as { enabled: boolean }).enabled);
+  /** 假装网页打开了选择文件窗口（被拦下时浏览器发的事件）；sessionId：在跨域 iframe 里打开的；没有节点号：showOpenFilePicker 被协议直接拒了 */
+  const openChooser = (wc: Wc, backendNodeId?: number, sessionId?: string) => {
+    for (const fn of wc._dbg) fn({}, 'Page.fileChooserOpened', { ...(backendNodeId !== undefined ? { backendNodeId } : {}), mode: 'selectSingle', frameId: 'F1' }, sessionId);
+  };
+  /** 假装页面里有一个跨域 iframe（浏览器自动连上它的调试会话） */
+  const attachFrame = (wc: Wc, sessionId: string) => {
+    for (const fn of wc._dbg) fn({}, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: `T-${sessionId}`, url: '' }, waitingForDebugger: false });
+  };
+  /** 页面里 showOpenFilePicker 钩子的调用（看表达式里调的是哪个方法） */
+  const fsaCall = (method: string, params: Record<string, unknown>, name: string) => method === 'Runtime.evaluate' && String(params.expression).includes(`__mabanFsa.${name}(`);
+  const markedLookup = (method: string, params: Record<string, unknown>) => method === 'Runtime.evaluate' && String(params.expression).includes('const walk');
+  const isFileScript = (code: string) => code.includes("'many-file-inputs'");
+  const isInfo = (method: string, params: Record<string, unknown>) => method === 'Runtime.callFunctionOn' && String(params.functionDeclaration).includes('webkitdirectory');
+  const isChosen = (method: string, params: Record<string, unknown>) => method === 'Runtime.callFunctionOn' && String(params.functionDeclaration).includes('webkitRelativePath');
+  const inputInfo = (over: Record<string, unknown> = {}) => ({ result: { value: { file: true, multiple: false, directory: false, accept: '', desc: 'file "avatar"', ...over } } });
+  const chosen = (names: string[]) => ({ result: { value: { count: names.length, names } } });
+  const button = { ok: true, x: 120, y: 40, rx: 80, ry: 30, rw: 80, rh: 20, desc: 'button "上传封面"', ref: 3, disabled: false, occludedBy: '' };
+
+  it('路径要是绝对路径、文件要在，文件夹不能是空的；记下是文件还是文件夹', () => {
+    // 文件夹顺便列好里面的文件（标签页不出画面时浏览器不去列，要用这份）
+    expect(checkUploadPaths([cover, photos])).toEqual([
+      { path: cover, dir: false },
+      {
+        path: photos,
+        dir: true,
+        entries: [
+          { path: path.join(photos, 'one.jpg'), rel: 'photos/one.jpg' },
+          { path: path.join(photos, 'sub', 'two.jpg'), rel: 'photos/sub/two.jpg' },
+        ],
+      },
+    ]);
+    expect(() => checkUploadPaths([])).toThrow(/paths/);
+    expect(() => checkUploadPaths(['cover.png'])).toThrow(/绝对路径/);
+    expect(() => checkUploadPaths([path.join(dir, 'nope.png')])).toThrow(/找不到/);
+    expect(() => checkUploadPaths([empty])).toThrow(/是空的/);
+    expect(() => checkUploadPaths(Array(21).fill(cover))).toThrow(/最多/);
+  });
+
+  it('选的东西要和输入框对得上：选文件夹的只收一个文件夹，普通的只收文件，单选的只收一个', () => {
+    const file = { path: cover, dir: false };
+    const folder = { path: photos, dir: true };
+    expect(() => checkUploadFits({ multiple: false, directory: false }, [file])).not.toThrow();
+    expect(() => checkUploadFits({ multiple: true, directory: false }, [file, file])).not.toThrow();
+    expect(() => checkUploadFits({ multiple: false, directory: false }, [file, file])).toThrow(/一次只能选一个/);
+    expect(() => checkUploadFits({ multiple: true, directory: false }, [folder])).toThrow(/不能选文件夹/);
+    expect(() => checkUploadFits({ multiple: false, directory: true }, [file])).toThrow(/要选文件夹/);
+    expect(() => checkUploadFits({ multiple: false, directory: true }, [folder])).not.toThrow();
+  });
+
+  it('指定了文件输入框（隐藏的也行）：直接填进去，不点、不拦窗口；用完擦掉记号', async () => {
+    const { manager, events } = setup();
+    h.page.fn = (code) => (isFileScript(code) ? { ok: true, ref: 5, desc: 'file "头像"', multiple: false, directory: false, accept: 'image/*', hidden: true } : undefined);
+    h.cdp.fn = (method, params) => {
+      if (method === 'Runtime.evaluate' && String(params.expression).includes('data-maban-file')) return { result: { objectId: 'obj-5' } };
+      if (isChosen(method, params)) return chosen(['cover.png']);
+      return undefined;
+    };
+    await open(manager, 't_up0001');
+    const out = await upload(manager, 't_up0001', [cover], { ref: 5 });
+    const wc = h.views[0].webContents;
+    expect(out.message).toBe('在 [5] file "头像" 里选了 1 个文件：cover.png');
+    expect(filled(wc)).toEqual([{ files: [cover], objectId: 'obj-5' }]);
+    expect(intercepts(wc)).toEqual([]);
+    expect(wc._cdp.some((c) => c.method === 'Input.dispatchMouseEvent')).toBe(false);
+    expect(wc._scripts.some((c) => c.includes("removeAttribute('data-maban-file')"))).toBe(true);
+    expect(events.find((e) => e.kind === 'upload')).toMatchObject({ ok: true, detail: out.message });
+  });
+
+  it('click 点开了网站的上传按钮：拦下选择文件窗口、提示模型用 upload；接着 upload 不指定元素就填网页要的那个输入框', async () => {
+    const { manager } = setup();
+    manager.setScene({ taskId: 't_up0002', visible: true, bounds: { x: 300, y: 60, width: 800, height: 600 } });
+    h.page.fn = (code) => {
+      if (code === FRAME_PROBE_SCRIPT) return true;
+      if (code.includes('occludedBy')) return button;
+      if (isFileScript(code)) return { ok: false, error: 'no-file-input' };
+      return undefined;
+    };
+    h.cdp.fn = (method, params, wc) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') openChooser(wc, 42);
+      if (method === 'DOM.resolveNode' && params.backendNodeId === 42) return { object: { objectId: 'obj-42' } };
+      if (isInfo(method, params)) return inputInfo({ accept: 'image/*' });
+      if (isChosen(method, params)) return chosen(['cover.png']);
+      return undefined;
+    };
+    await open(manager, 't_up0002');
+    const click = await manager.act({ taskId: 't_up0002', action: 'click', target: { ref: 3 }, actor: { scope: 'supervisor' } });
+    const wc = h.views[0].webContents;
+    expect(click.message).toContain('已经拦下，没有弹出系统窗口');
+    expect(click.message).toContain('action=upload');
+    // 页面本来就不会变，不提醒「没点中」
+    expect(click.changes).not.toContain('页面看不出变化');
+    // 点之前打开拦截、点完关掉：用户自己点上传按钮时照常弹窗口
+    expect(intercepts(wc)).toEqual([true, false]);
+    const on = wc._cdp.findIndex((c) => c.method === 'Page.setInterceptFileChooserDialog');
+    const down = wc._cdp.findIndex((c) => c.method === 'Input.dispatchMouseEvent' && (c.params as { type: string }).type === 'mousePressed');
+    expect(on).toBeGreaterThanOrEqual(0);
+    expect(on).toBeLessThan(down);
+
+    // 单选的控件给了两个文件：报出来，输入框留着，改了 paths 再来
+    await expect(upload(manager, 't_up0002', [cover, notes])).rejects.toThrow(/一次只能选一个/);
+    const up = await upload(manager, 't_up0002', [cover]);
+    expect(up.message).toBe('在 [3] button "上传封面" 里选了 1 个文件：cover.png');
+    expect(filled(wc)).toEqual([{ files: [cover], objectId: 'obj-42' }]);
+    // 填过就不再留着：再 upload 按页面上现有的文件输入框找
+    await expect(upload(manager, 't_up0002', [cover])).rejects.toThrow(/页面上没有选择文件的输入框/);
+  });
+
+  it('upload 指定的是网站自己画的上传按钮、标签页没显示：用脚本点一下（算作用户操作），拦下窗口，填网页要的输入框', async () => {
+    const { manager } = setup();
+    h.page.fn = (code, wc) => {
+      if (isFileScript(code)) return { ok: true, needClick: true, ref: 3, desc: 'button "上传封面"' };
+      if (code.includes('occludedBy')) return button;
+      if (code.includes("ptr('pointerover'")) {
+        openChooser(wc, 7);
+        return { ok: true, desc: 'button "上传封面"', ref: 3 };
+      }
+      return undefined;
+    };
+    h.cdp.fn = (method, params) => {
+      if (method === 'DOM.resolveNode' && params.backendNodeId === 7) return { object: { objectId: 'obj-7' } };
+      if (isInfo(method, params)) return inputInfo({ multiple: true });
+      if (isChosen(method, params)) return chosen(['cover.png', 'notes.txt']);
+      return undefined;
+    };
+    await open(manager, 't_up0003');
+    const out = await upload(manager, 't_up0003', [cover, notes], { ref: 3 });
+    const wc = h.views[0].webContents;
+    expect(out.message).toBe('在 [3] button "上传封面" 里选了 2 个文件：cover.png、notes.txt');
+    expect(filled(wc)).toEqual([{ files: [cover, notes], objectId: 'obj-7' }]);
+    expect(wc._gestures.some((c) => c.includes("ptr('pointerover'"))).toBe(true);
+    expect(wc._cdp.some((c) => c.method === 'Input.dispatchMouseEvent')).toBe(false);
+    expect(intercepts(wc)).toEqual([true, false]);
+  });
+
+  it('没指定元素、页面上有好几个文件输入框：列出来（隐藏的也列）让模型用 ref 挑，一个都不填', async () => {
+    const { manager } = setup();
+    h.page.fn = (code) =>
+      isFileScript(code)
+        ? {
+            ok: false,
+            error: 'many-file-inputs',
+            count: 2,
+            inputs: [
+              { ref: 5, desc: 'file "头像"', multiple: false, directory: false, accept: 'image/*', hidden: true },
+              { ref: 6, desc: 'file "附件"', multiple: true, directory: false, accept: '', hidden: false },
+            ],
+          }
+        : undefined;
+    await open(manager, 't_up0004');
+    const err = (await upload(manager, 't_up0004', [cover]).catch((e: unknown) => e)) as Error & { status?: number };
+    expect(err.status).toBe(422);
+    expect(err.message).toContain('页面上有 2 个选择文件的输入框');
+    expect(err.message).toContain('[5] file "头像"（隐藏）（只收 image/*）、[6] file "附件"（可多选）');
+    expect(filled(h.views[0].webContents)).toEqual([]);
+  });
+
+  it('选文件夹、标签页没显示：浏览器不去列文件夹，把列好的文件经临时输入框交过去，带上相对路径', async () => {
+    const { manager } = setup();
+    h.page.fn = (code) => (isFileScript(code) ? { ok: true, ref: 8, desc: 'file "相册"', multiple: false, directory: true, accept: '', hidden: false } : undefined);
+    h.cdp.fn = (method, params) => {
+      if (method === 'Runtime.evaluate' && String(params.expression).includes('data-maban-file')) return { result: { objectId: 'obj-8' } };
+      if (method === 'Runtime.callFunctionOn' && String(params.functionDeclaration).includes('createElement("input")')) return { result: { objectId: 'tmp-8' } };
+      if (method === 'Runtime.callFunctionOn' && String(params.functionDeclaration).includes('new DataTransfer')) return { result: { value: 2 } };
+      if (isChosen(method, params)) return chosen(['photos/one.jpg', 'photos/sub/two.jpg']);
+      return undefined;
+    };
+    await open(manager, 't_up0011');
+    const out = await upload(manager, 't_up0011', [photos], { ref: 8 });
+    const wc = h.views[0].webContents;
+    expect(out.message).toBe('在 [8] file "相册" 里选了文件夹 photos，共 2 个文件');
+    expect(filled(wc)).toEqual([{ files: [path.join(photos, 'one.jpg'), path.join(photos, 'sub', 'two.jpg')], objectId: 'tmp-8' }]);
+    const moved = wc._cdp.find((c) => c.method === 'Runtime.callFunctionOn' && String((c.params as { functionDeclaration: string }).functionDeclaration).includes('new DataTransfer'));
+    expect(moved?.params).toMatchObject({ objectId: 'obj-8', arguments: [{ objectId: 'tmp-8' }, { value: ['photos/one.jpg', 'photos/sub/two.jpg'] }] });
+  });
+
+  it('选文件夹、标签页显示着：交给浏览器自己列，等它列完，结果写文件夹名和文件数；给它文件就报出来', async () => {
+    const { manager } = setup();
+    manager.setScene({ taskId: 't_up0005', visible: true, bounds: { x: 300, y: 60, width: 800, height: 600 } });
+    h.page.fn = (code) =>
+      code === FRAME_PROBE_SCRIPT ? true : isFileScript(code) ? { ok: true, ref: 8, desc: 'file "相册"', multiple: false, directory: true, accept: '', hidden: false } : undefined;
+    let reads = 0;
+    h.cdp.fn = (method, params) => {
+      if (method === 'Runtime.evaluate' && String(params.expression).includes('data-maban-file')) return { result: { objectId: 'obj-8' } };
+      if (isChosen(method, params)) {
+        reads += 1;
+        // 浏览器在后台列文件夹：第一次读还是空的
+        return reads === 1 ? chosen([]) : chosen(['photos/one.jpg', 'photos/sub/two.jpg']);
+      }
+      return undefined;
+    };
+    await open(manager, 't_up0005');
+    const out = await upload(manager, 't_up0005', [photos], { ref: 8 });
+    expect(out.message).toBe('在 [8] file "相册" 里选了文件夹 photos，共 2 个文件');
+    expect(reads).toBe(2);
+    expect(filled(h.views[0].webContents)).toEqual([{ files: [photos], objectId: 'obj-8' }]);
+    await expect(upload(manager, 't_up0005', [cover], { ref: 8 })).rejects.toThrow(/要选文件夹/);
+  });
+
+  it('跨域 iframe 里的上传控件：按坐标点开时那个 iframe 的会话也拦着，接着 upload 不指定元素就在那个会话里填', async () => {
+    const { manager } = setup();
+    manager.setScene({ taskId: 't_up0006', visible: true, bounds: { x: 300, y: 60, width: 800, height: 600 } });
+    h.page.fn = (code) => (code === FRAME_PROBE_SCRIPT ? true : undefined);
+    h.cdp.fn = (method, params, wc, sessionId) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') openChooser(wc, 21, 'S1');
+      if (method === 'DOM.resolveNode' && params.backendNodeId === 21 && sessionId === 'S1') return { object: { objectId: 'obj-21' } };
+      if (isInfo(method, params) && sessionId === 'S1') return inputInfo();
+      if (isChosen(method, params) && sessionId === 'S1') return chosen(['cover.png']);
+      return undefined;
+    };
+    await open(manager, 't_up0006');
+    const wc = h.views[0].webContents;
+    attachFrame(wc, 'S1');
+    const click = await manager.act({ taskId: 't_up0006', action: 'click', x: 400, y: 300, actor: { scope: 'supervisor' } });
+    expect(click.message).toContain('已经拦下，没有弹出系统窗口');
+    expect(intercepts(wc)).toEqual([true, false]);
+    expect(intercepts(wc, 'S1')).toEqual([true, false]);
+    const up = await upload(manager, 't_up0006', [cover]);
+    expect(up.message).toBe('在 file "avatar" 里选了 1 个文件：cover.png');
+    expect(filled(wc)).toEqual([{ files: [cover], objectId: 'obj-21', sessionId: 'S1' }]);
+  });
+
+  it('不指定元素：主页面没有、跨域 iframe 里只有一个文件输入框时直接填它；两边都有就列出来，跨域里的给 selector', async () => {
+    const { manager } = setup();
+    let mainHas = false;
+    h.page.fn = (code) =>
+      isFileScript(code)
+        ? mainHas
+          ? { ok: true, ref: 5, desc: 'file "头像"', multiple: false, directory: false, accept: '', hidden: false }
+          : { ok: false, error: 'no-file-input' }
+        : undefined;
+    const inFrame = { ok: true, ref: 1, desc: 'file "附件" #w1', multiple: false, directory: false, accept: '', hidden: false, sel: '#w1', host: 'widget.example' };
+    h.cdp.fn = (method, params, _wc, sessionId) => {
+      if (sessionId !== 'S1') return undefined;
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 };
+      if (method === 'Runtime.evaluate' && params.contextId === 7 && String(params.expression).includes("'many-file-inputs'")) return { result: { value: inFrame } };
+      if (markedLookup(method, params) && params.contextId === 7) return { result: { objectId: 'obj-w1' } };
+      if (isChosen(method, params)) return chosen(['cover.png']);
+      return undefined;
+    };
+    await open(manager, 't_up0007');
+    const wc = h.views[0].webContents;
+    attachFrame(wc, 'S1');
+    const out = await upload(manager, 't_up0007', [cover]);
+    expect(out.message).toBe('在 file "附件" #w1 里选了 1 个文件：cover.png（在跨域内嵌页面 widget.example 里）');
+    expect(filled(wc)).toEqual([{ files: [cover], objectId: 'obj-w1', sessionId: 'S1' }]);
+
+    mainHas = true;
+    const err = (await upload(manager, 't_up0007', [cover]).catch((e: unknown) => e)) as Error;
+    expect(err.message).toContain('页面上有 2 个选择文件的输入框，主页面里的用 ref、跨域内嵌页面里的用 selector');
+    expect(err.message).toContain('[5] file "头像"、file "附件" #w1（在跨域内嵌页面 widget.example 里，selector=#w1）');
+  });
+
+  it('showOpenFilePicker：click 点开时页面里的钩子把请求挂起来，提示用 upload；upload 交文件给网页，不弹系统窗口', async () => {
+    const { manager } = setup();
+    manager.setScene({ taskId: 't_up0008', visible: true, bounds: { x: 300, y: 60, width: 800, height: 600 } });
+    h.page.fn = (code) => (code === FRAME_PROBE_SCRIPT ? true : code.includes('occludedBy') ? button : undefined);
+    let clicked = false;
+    h.cdp.fn = (method, params) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') clicked = true;
+      if (fsaCall(method, params, 'disarm')) return { result: { value: clicked ? JSON.stringify([{ id: 3, kind: 'open', multiple: true, accept: 'image/*' }]) : '[]' } };
+      if (fsaCall(method, params, 'alive')) return { result: { value: true } };
+      if (fsaCall(method, params, 'input')) return { result: { objectId: 'fsa-in-3' } };
+      if (fsaCall(method, params, 'count')) return { result: { value: 2 } };
+      if (fsaCall(method, params, 'fulfill')) return { result: { value: 2 } };
+      return undefined;
+    };
+    await open(manager, 't_up0008');
+    const wc = h.views[0].webContents;
+    // 页面一打开就装好钩子（每个新页面开头先跑）
+    expect(wc._cdp.some((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument' && String((c.params as { source: string }).source).includes('showOpenFilePicker'))).toBe(true);
+    const click = await manager.act({ taskId: 't_up0008', action: 'click', target: { ref: 3 }, actor: { scope: 'supervisor' } });
+    expect(click.message).toContain('已经拦下，没有弹出系统窗口');
+    expect(click.message).toContain('（只收 image/*）');
+    // 先让钩子接住、再开协议的拦截；先关协议的拦截、再撤钩子
+    const order = wc._cdp.map((c) => (c.method === 'Page.setInterceptFileChooserDialog' ? `intercept:${(c.params as { enabled: boolean }).enabled}` : fsaCall(c.method, c.params as Record<string, unknown>, 'arm') ? 'arm' : fsaCall(c.method, c.params as Record<string, unknown>, 'disarm') ? 'disarm' : ''));
+    expect(order.filter(Boolean)).toEqual(['arm', 'intercept:true', 'intercept:false', 'disarm']);
+    const up = await upload(manager, 't_up0008', [cover, notes]);
+    expect(up.message).toBe('在 [3] button "上传封面" 里选了 2 个文件：cover.png、notes.txt');
+    expect(filled(wc)).toEqual([{ files: [cover, notes], objectId: 'fsa-in-3' }]);
+    expect(wc._cdp.some((c) => fsaCall(c.method, c.params as Record<string, unknown>, 'fulfill'))).toBe(true);
+  });
+
+  it('upload 指定的按钮打开的是 showDirectoryPicker：点一下、等到钩子挂着的请求，把文件夹交给网页；用到的请求不作废', async () => {
+    const { manager } = setup();
+    h.page.fn = (code) => {
+      if (isFileScript(code)) return { ok: true, needClick: true, ref: 3, desc: 'button "选择文件夹"' };
+      if (code.includes('occludedBy')) return button;
+      if (code.includes("ptr('pointerover'")) return { ok: true, desc: 'button "选择文件夹"', ref: 3 };
+      return undefined;
+    };
+    const dirReq = JSON.stringify([{ id: 4, kind: 'directory', multiple: false, accept: '' }]);
+    const listed = [path.join(photos, 'one.jpg'), path.join(photos, 'sub', 'two.jpg')];
+    h.cdp.fn = (method, params) => {
+      if (fsaCall(method, params, 'waiting') || fsaCall(method, params, 'disarm')) return { result: { value: dirReq } };
+      if (fsaCall(method, params, 'input')) return { result: { objectId: 'fsa-in-4' } };
+      if (fsaCall(method, params, 'count')) return { result: { value: 2 } };
+      if (fsaCall(method, params, 'fulfill')) return { result: { value: 2 } };
+      return undefined;
+    };
+    await open(manager, 't_up0009');
+    const out = await upload(manager, 't_up0009', [photos], { ref: 3 });
+    const wc = h.views[0].webContents;
+    expect(out.message).toBe('在 [3] button "选择文件夹" 里选了文件夹 photos，共 2 个文件');
+    // 文件夹在这边列好、带上相对路径交给钩子，不靠浏览器去列
+    expect(filled(wc)).toEqual([{ files: listed, objectId: 'fsa-in-4' }]);
+    const fulfill = wc._cdp.find((c) => fsaCall(c.method, c.params as Record<string, unknown>, 'fulfill'));
+    expect(String((fulfill?.params as { expression: string }).expression)).toContain('fulfill(4, "photos", ["photos/one.jpg","photos/sub/two.jpg"])');
+    expect(wc._cdp.some((c) => fsaCall(c.method, c.params as Record<string, unknown>, 'cancel'))).toBe(false);
+  });
+
+  it('showOpenFilePicker 绕过了钩子（页面一打开就存下了原来的函数）被协议拒掉：告诉模型先刷新页面', async () => {
+    const { manager } = setup();
+    manager.setScene({ taskId: 't_up0010', visible: true, bounds: { x: 300, y: 60, width: 800, height: 600 } });
+    h.page.fn = (code) => (code === FRAME_PROBE_SCRIPT ? true : code.includes('occludedBy') ? button : undefined);
+    h.cdp.fn = (method, params, wc) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') openChooser(wc);
+      return undefined;
+    };
+    await open(manager, 't_up0010');
+    const click = await manager.act({ taskId: 't_up0010', action: 'click', target: { ref: 3 }, actor: { scope: 'supervisor' } });
+    expect(click.message).toContain('先刷新页面（action=reload）');
+    expect(click.message).not.toContain('不用指定元素');
   });
 });
 

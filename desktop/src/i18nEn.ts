@@ -40,8 +40,10 @@ export const EN: Record<string, Entry> = {
   '缺少会话 id（taskId）': 'Missing task id (taskId)',
   '网址必须是 http:// 或 https://': 'The URL must be http:// or https://',
   '浏览器已关闭，本次排队请求已取消': 'The browser was closed; this queued request was canceled',
-  'action 只能是 open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload':
-    'action must be one of open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload',
+  'action 只能是 open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload / upload':
+    'action must be one of open / snapshot / click / type / select / press / scroll / wait / screenshot / back / forward / reload / upload',
+  'upload 要传 paths：要选的文件或文件夹的路径': 'upload needs paths: the files or folders to choose',
+  '一次最多选 {n} 个文件': 'Choose at most {n} files at a time',
   '网址必须是 http:// 或 https:// 开头，收到的是：{p}': 'The URL must start with http:// or https://, got: {p}',
   '(空)': '(empty)',
   'type 要传 text（要输入的文字，传空字符串表示清空）': 'type needs text (the text to type; an empty string clears the field)',
@@ -100,6 +102,10 @@ export const EN: Record<string, Entry> = {
   '后退': 'Back',
   '前进': 'Forward',
   '刷新': 'Refresh',
+  '上传文件': 'Upload files',
+  '{head}：{names}': '{head}: {names}',
+  '（网页打开了选择文件的窗口，已经拦下，没有弹出系统窗口。要选文件就调 action=upload，paths 写文件或文件夹的路径，不用指定元素，也不用再点这个按钮）':
+    ' (the page opened a file chooser; it was intercepted, so no system dialog appeared. To choose files, call action=upload with paths set to the file or folder paths; no target is needed, and there is no need to click the button again)',
   '你': 'You',
   '打开 {p}': 'Open {p}',
   '没有这个标签页': 'No such tab',
@@ -183,4 +189,43 @@ export const EN: Record<string, Entry> = {
   '等了 {p} 秒': 'Waited {p}s',
   '截到的是空图': 'The screenshot came out empty',
   '截图失败：拿到的是空图': 'Screenshot failed: got an empty image',
+
+  // ---------- 选文件、选文件夹（upload） ----------
+  '上传的路径要是绝对路径：{p}': 'Upload paths must be absolute: {p}',
+  '找不到要上传的文件：{p}': "Can't find the file to upload: {p}",
+  '文件夹 {p} 是空的，网页收不到文件': 'The folder {p} is empty, so the page would get no files',
+  '文件夹 {p} 里的文件超过 {n} 个，太多了，换一个小一点的文件夹': 'The folder {p} has more than {n} files, which is too many; choose a smaller folder',
+  '这个上传控件要选文件夹：paths 只写一个文件夹路径': 'This upload control takes a folder: put exactly one folder path in paths',
+  '这个上传控件只能选文件，不能选文件夹：{p}': 'This upload control takes files, not folders: {p}',
+  '这个上传控件一次只能选一个文件，paths 只写一个': 'This upload control takes one file at a time; put just one path in paths',
+  '（隐藏）': ' (hidden)',
+  '（可多选）': ' (multiple)',
+  '（选文件夹）': ' (folder)',
+  '（只收 {accept}）': ' (accepts {accept})',
+  '、': ', ',
+  '页面上没有选择文件的输入框。先 snapshot 找到上传按钮或上传区域，用 ref 指定它再 upload。':
+    'The page has no file input. Take a snapshot, find the upload button or drop area, and pass its ref to upload.',
+  '页面上有 {n} 个选择文件的输入框，用 ref 指定要填哪一个：{list}': 'The page has {n} file inputs; pass the ref of the one to fill: {list}',
+  '点了 {via}，但网页没有打开选择文件的窗口。{next}': "Clicked {via}, but the page didn't open a file chooser. {next}",
+  '找不到刚才那个文件输入框了（页面变了）。先 snapshot 再试。': "Can't find that file input anymore (the page changed). Take a snapshot and try again.",
+  '[{p}] {desc} 被「{p1}」挡住了，先关掉遮挡（弹窗、横幅）再 upload。': '[{p}] {desc} is covered by "{p1}". Close the overlay (dialog, banner) first, then upload.',
+  '在 {where} 里选了文件夹 {name}，共 {count} 个文件': (p) => `Chose the folder ${p.name} in ${p.where} (${p.count} ${n(p.count) === 1 ? 'file' : 'files'})`,
+  '在 {where} 里选了 {count} 个文件：{names}': (p) => `Chose ${p.count} ${n(p.count) === 1 ? 'file' : 'files'} in ${p.where}: ${p.names}`,
+  '网页打开的选择文件窗口': 'the file chooser the page opened',
+  '坐标 ({x}, {y})': 'point ({x}, {y})',
+  '（在跨域内嵌页面 {host} 里）': ' (in the cross-origin frame {host})',
+  '（在跨域内嵌页面 {host} 里{sel}）': ' (in the cross-origin frame {host}{sel})',
+  '，selector={sel}': ', selector={sel}',
+  '页面上有 {n} 个选择文件的输入框，主页面里的用 ref、跨域内嵌页面里的用 selector 指定要填哪一个：{list}':
+    'The page has {n} file inputs; pass ref for ones on the main page or selector for ones in cross-origin frames: {list}',
+  '跨域内嵌页面 {host} 里有一个选择文件的输入框 {input}，不指定元素直接 upload 就能填它。': 'The cross-origin frame {host} has one file input, {input}; upload without a target to fill it.',
+  '（浏览器面板没显示这个标签页时，按坐标点不进跨域内嵌页面；请用户打开浏览器面板再试，或者不指定元素直接 upload）':
+    " (while this tab isn't shown in the browser panel, clicks by coordinates can't reach cross-origin frames; ask the user to open the browser panel and try again, or upload without a target)",
+  '网页用 showOpenFilePicker 打开了选择窗口，被拦下了；可这个页面一打开就存下了原来的函数，替它选文件的钩子接不住。先刷新页面（action=reload），再 upload。':
+    "The page opened a picker with showOpenFilePicker and it was intercepted, but the page saved the original function when it loaded, so the hook that picks files for it can't catch it. Reload the page (action=reload), then upload.",
+  '（网页用 showOpenFilePicker 打开了选择窗口，被拦下了；可这个页面一打开就存下了原来的函数，替它选文件的钩子接不住。先刷新页面（action=reload），再 upload）':
+    " (the page opened a picker with showOpenFilePicker and it was intercepted, but the page saved the original function when it loaded, so the hook that picks files for it can't catch it. Reload the page (action=reload), then upload)",
+  '网页的选择窗口已经没了（页面变了，或者等太久作废了）。再点一次上传按钮。': "The page's picker is gone (the page changed, or it waited too long and was dropped). Click the upload button again.",
+  '页面上有一个选择文件的输入框 {input}，要填它就用 ref={ref} 再 upload。': 'The page has one file input, {input}; to fill it, upload with ref={ref}.',
+  '页面上也没有选择文件的输入框，先 snapshot 看看页面变了什么。': 'There is no file input on the page either; take a snapshot to see what changed.',
 };

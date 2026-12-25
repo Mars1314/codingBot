@@ -19,7 +19,7 @@ import type { Rectangle, Session } from 'electron';
 import { diffSnapshots, formatChanges, formatSnapshot, ownerKey } from './pageTools.js';
 import type { BrowserAction, PageSnapshot, Target } from './pageTools.js';
 import { BrowserActionError, TabDriver, encode } from './tabDriver.js';
-import type { ShowOptions, Shot } from './tabDriver.js';
+import type { ChooserCatch, ShowOptions, Shot } from './tabDriver.js';
 
 export type SessionBrowserEventKind = 'open' | 'loaded' | 'error' | 'navigate' | 'closed' | 'tab' | 'takeover' | Exclude<BrowserAction, 'open'>;
 
@@ -77,6 +77,8 @@ export interface ActRequest {
   screenshot?: boolean;
   /** 这一步要达到什么（模型写的一句话）：显示在页面上的指针旁边和操作记录里 */
   intent?: string;
+  /** upload 用：要选的文件或文件夹（本机绝对路径，服务端已经核对过范围） */
+  paths?: string[];
 }
 
 export interface ActOutcome {
@@ -337,16 +339,29 @@ const ACTION_VERB: Record<BrowserAction, string> = {
   back: N('后退'),
   forward: N('前进'),
   reload: N('刷新'),
+  upload: N('上传文件'),
 };
+
+/**
+ * 可能点开网页「选择文件」窗口的动作：这期间拦下系统窗口（模型操作不了它，弹出来还会挡住用户），
+ * 留住网页要填的那个输入框，告诉模型接着用 upload。upload 自己点上传按钮时另外拦。
+ */
+const CHOOSER_ACTIONS = new Set<BrowserAction>(['click', 'press']);
+/** 点开了选择文件窗口时附在结果后面 */
+const CHOOSER_NOTE = () =>
+  tr('（网页打开了选择文件的窗口，已经拦下，没有弹出系统窗口。要选文件就调 action=upload，paths 写文件或文件夹的路径，不用指定元素，也不用再点这个按钮）');
+/** 网页用 showOpenFilePicker 要选文件，但它一打开就存下了原来的函数，钩子接不住，被协议直接拒了 */
+const FSA_BLOCKED_NOTE = () =>
+  tr('（网页用 showOpenFilePicker 打开了选择窗口，被拦下了；可这个页面一打开就存下了原来的函数，替它选文件的钩子接不住。先刷新页面（action=reload），再 upload）');
 
 /**
  * 做完要告诉模型「页面变了什么」的动作。open / 后退 / 前进 / 刷新换了页面，元素编号从头算，按编号比没有意义；
  * 滚动本来就会让一批元素进出视口；snapshot / screenshot 不改页面。
  */
-const DIFF_ACTIONS = new Set<BrowserAction>(['click', 'type', 'select', 'press', 'wait']);
+const DIFF_ACTIONS = new Set<BrowserAction>(['click', 'type', 'select', 'press', 'wait', 'upload']);
 
 /** 在页面上动手的动作：要先看页面在不在出画面，决定画不画指针、鼠标事件怎么送 */
-const POINTER_ACTIONS = new Set<BrowserAction>(['click', 'type', 'select', 'press', 'scroll']);
+const POINTER_ACTIONS = new Set<BrowserAction>(['click', 'type', 'select', 'press', 'scroll', 'upload']);
 
 /** 用户接手期间模型调浏览器拿到的回复：让它停下来说明进度，等用户交还 */
 const TAKEOVER_REFUSAL = () =>
@@ -636,85 +651,109 @@ export class SessionBrowserManager {
       // 先记下操作前的页面，做完对比出「变了什么」交给模型核对
       const before: PageSnapshot | null = DIFF_ACTIONS.has(req.action) ? await d.snapshot().catch(() => null) : null;
       let message = '';
-      switch (req.action) {
-        case 'open': {
-          const url = openUrl;
-          await this.load(tab, url);
-          const extra = clamp(req.waitMs, 0, 0, MAX_WAIT_MS);
-          if (extra > 0) await new Promise((r) => setTimeout(r, extra));
-          await d.settle({ maxMs: 2500 });
-          message = tab.error ? tr('打开 {url} 失败：{description}（{code}）', { url, description: tab.error.description, code: tab.error.code }) : tr('打开了 {p}', { p: formatAddress(tab.view.webContents.getURL() || url) });
-          if (tab.error) throw new BrowserActionError(message, 502);
-          break;
-        }
-        case 'snapshot':
-          message = tr('读了一遍页面');
-          break;
-        case 'click':
-          message = await d.click(req.target ?? null, {
-            ...(req.x !== undefined ? { x: req.x } : {}),
-            ...(req.y !== undefined ? { y: req.y } : {}),
-            double: req.double === true,
-            force: req.force === true,
-            ...show,
-          });
-          await d.settle();
-          break;
-        case 'type':
-          message = await d.type(req.target ?? null, String(req.text ?? ''), { clear: req.clear !== false, submit: req.submit === true, ...show });
-          await d.settle();
-          break;
-        case 'select': {
-          if (!req.target) throw new BrowserActionError(tr('select 要指定下拉框：传 ref、label 或 selector'));
-          message = await d.selectOption(req.target, String(req.value ?? req.text ?? ''), show);
-          await d.settle();
-          break;
-        }
-        case 'press':
-          message = await d.press(String(req.key ?? ''), show);
-          await d.settle();
-          break;
-        case 'scroll': {
-          const viewport = await this.viewportOf(tab);
-          message = await d.scroll({ target: req.target ?? null, ...(req.direction ? { direction: req.direction } : {}), ...(req.amount !== undefined ? { amount: req.amount } : {}), viewport, ...show });
-          break;
-        }
-        case 'wait':
-          message = await d.waitFor({
-            ...(req.ms !== undefined ? { ms: req.ms } : {}),
-            ...(req.waitText ? { text: req.waitText } : {}),
-            ...(req.waitSelector ? { selector: req.waitSelector } : {}),
-            ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
-          });
-          break;
-        case 'screenshot':
-          message = tr('截了一张图');
-          break;
-        case 'back':
-        case 'forward':
-        case 'reload': {
-          const wc = tab.view.webContents;
-          const h = wc.navigationHistory;
-          if (req.action === 'back') {
-            if (!h.canGoBack()) throw new BrowserActionError(tr('已经是第一页，没法后退'));
-            h.goBack();
-          } else if (req.action === 'forward') {
-            if (!h.canGoForward()) throw new BrowserActionError(tr('后面没有页面，没法前进'));
-            h.goForward();
-          } else {
-            tab.error = null;
-            wc.reload();
+      const intercept = CHOOSER_ACTIONS.has(req.action);
+      if (intercept) await d.startChooserIntercept();
+      let caught: ChooserCatch = { count: 0, accept: '', blocked: 0 };
+      try {
+        switch (req.action) {
+          case 'open': {
+            const url = openUrl;
+            await this.load(tab, url);
+            const extra = clamp(req.waitMs, 0, 0, MAX_WAIT_MS);
+            if (extra > 0) await new Promise((r) => setTimeout(r, extra));
+            await d.settle({ maxMs: 2500 });
+            message = tab.error ? tr('打开 {url} 失败：{description}（{code}）', { url, description: tab.error.description, code: tab.error.code }) : tr('打开了 {p}', { p: formatAddress(tab.view.webContents.getURL() || url) });
+            if (tab.error) throw new BrowserActionError(message, 502);
+            break;
           }
-          await d.settle({ maxMs: 2500 });
-          message = tr('{p}到 {p1}', { p: tr(ACTION_VERB[req.action]), p1: formatAddress(wc.getURL()) });
-          break;
+          case 'snapshot':
+            message = tr('读了一遍页面');
+            break;
+          case 'click':
+            message = await d.click(req.target ?? null, {
+              ...(req.x !== undefined ? { x: req.x } : {}),
+              ...(req.y !== undefined ? { y: req.y } : {}),
+              double: req.double === true,
+              force: req.force === true,
+              ...show,
+            });
+            await d.settle();
+            break;
+          case 'type':
+            message = await d.type(req.target ?? null, String(req.text ?? ''), { clear: req.clear !== false, submit: req.submit === true, ...show });
+            await d.settle();
+            break;
+          case 'select': {
+            if (!req.target) throw new BrowserActionError(tr('select 要指定下拉框：传 ref、label 或 selector'));
+            message = await d.selectOption(req.target, String(req.value ?? req.text ?? ''), show);
+            await d.settle();
+            break;
+          }
+          case 'press':
+            message = await d.press(String(req.key ?? ''), show);
+            await d.settle();
+            break;
+          case 'upload':
+            // 给了 x / y（没给元素）就点那个位置：截图上看得到的跨域 iframe 里的上传按钮也能点
+            message = await d.upload(req.target ?? null, req.paths ?? [], {
+              ...show,
+              ...(!req.target && req.x !== undefined && req.y !== undefined ? { at: { x: req.x, y: req.y } } : {}),
+            });
+            await d.settle();
+            break;
+          case 'scroll': {
+            const viewport = await this.viewportOf(tab);
+            message = await d.scroll({ target: req.target ?? null, ...(req.direction ? { direction: req.direction } : {}), ...(req.amount !== undefined ? { amount: req.amount } : {}), viewport, ...show });
+            break;
+          }
+          case 'wait':
+            message = await d.waitFor({
+              ...(req.ms !== undefined ? { ms: req.ms } : {}),
+              ...(req.waitText ? { text: req.waitText } : {}),
+              ...(req.waitSelector ? { selector: req.waitSelector } : {}),
+              ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+            });
+            break;
+          case 'screenshot':
+            message = tr('截了一张图');
+            break;
+          case 'back':
+          case 'forward':
+          case 'reload': {
+            const wc = tab.view.webContents;
+            const h = wc.navigationHistory;
+            if (req.action === 'back') {
+              if (!h.canGoBack()) throw new BrowserActionError(tr('已经是第一页，没法后退'));
+              h.goBack();
+            } else if (req.action === 'forward') {
+              if (!h.canGoForward()) throw new BrowserActionError(tr('后面没有页面，没法前进'));
+              h.goForward();
+            } else {
+              tab.error = null;
+              wc.reload();
+            }
+            await d.settle({ maxMs: 2500 });
+            message = tr('{p}到 {p1}', { p: tr(ACTION_VERB[req.action]), p1: formatAddress(wc.getURL()) });
+            break;
+          }
         }
+      } finally {
+        // 点完就关掉拦截（出错也关），用户自己点上传按钮时照常弹窗口
+        if (intercept) caught = await d.stopChooserIntercept(true);
       }
+      if (caught.count > 0) message += CHOOSER_NOTE() + (caught.accept ? tr('（只收 {accept}）', { accept: caught.accept }) : '');
+      else if (caught.blocked > 0) message += FSA_BLOCKED_NOTE();
 
       const snap = await d.snapshot();
       tab.title = snap.title || tab.title;
       const changes = before
-        ? formatChanges(diffSnapshots(before, snap, req.action, { message, ...(req.action === 'type' ? { typed: String(req.text ?? '') } : {}) }))
+        ? formatChanges(
+            diffSnapshots(before, snap, req.action, {
+              message,
+              ...(req.action === 'type' ? { typed: String(req.text ?? '') } : {}),
+              ...(caught.count + caught.blocked > 0 ? { chooser: true } : {}),
+            }),
+          )
         : '';
       const wantShot = req.screenshot ?? (req.action === 'open' || req.action === 'screenshot');
       let shot: Shot | undefined;
@@ -974,6 +1013,14 @@ export class SessionBrowserManager {
         return `${verb}${target ? ` ${target}` : ''}`;
       case 'press':
         return `${verb} ${String(req.key ?? '')}`;
+      case 'upload': {
+        // 操作记录里写上选了哪些文件（只写文件名）
+        const list = req.paths ?? [];
+        const names = list.slice(0, 3).map((p) => p.split(/[\\/]/).filter(Boolean).pop() ?? p).join(tr('、')) + (list.length > 3 ? '…' : '');
+        const at = !target && req.x !== undefined && req.y !== undefined ? `(${Math.round(req.x)}, ${Math.round(req.y)})` : '';
+        const head = target || at ? `${verb} ${target || at}` : verb;
+        return names ? tr('{head}：{names}', { head, names }) : head;
+      }
       case 'scroll':
         return target ? tr('滚到 {target}', { target }) : `${verb}${req.direction ? ` ${req.direction}` : ''}`;
       case 'wait':

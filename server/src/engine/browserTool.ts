@@ -7,6 +7,8 @@ import path from 'node:path';
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import type { AttachmentMeta, Scope, UiEvent } from '../types.js';
+import { MAX_UPLOAD_PATHS, resolveUploadPaths } from './uploadPaths.js';
+import type { UploadScope } from './uploadPaths.js';
 
 export interface BrowserBridge {
   baseUrl: string;
@@ -26,6 +28,8 @@ export interface BrowserToolCtx {
    * 不传按不能处理：图片只存成附件给用户看，模型只拿文字。
    */
   imagesOk?: () => boolean;
+  /** upload 能传哪些文件（工作目录、项目目录、附件；完全访问模式下别处也行）。不传就不能 upload */
+  uploadScope?: () => UploadScope;
   /** 测试可注入；不传则走发现逻辑 */
   bridge?: () => BrowserBridge | null;
   timeoutMs?: number;
@@ -47,6 +51,7 @@ export const BROWSER_TOOL_ACTIONS = [
   'back',
   'forward',
   'reload',
+  'upload',
 ] as const;
 type Action = (typeof BROWSER_TOOL_ACTIONS)[number];
 
@@ -85,6 +90,7 @@ const DESCRIPTION = `操作内置浏览器。页面显示在用户看得见的�
 - click：ref / label（看得见的文字）/ selector（CSS）三选一，或者 x、y 坐标（截图上的像素位置）。被弹窗挡住时会报出来，不会盲点；double=true 双击。
 - type：在 ref / label / selector 指定的输入框里填 text（默认先清空原内容，clear=false 改成追加）；submit=true 填完按回车。不指定元素时输入到当前焦点。
 - select：在下拉框（select 元素）里选 value 那一项（按选项文字或值匹配）。
+- upload：给网页的上传控件选文件或文件夹，不会弹出系统的选择文件窗口（那个窗口你操作不了，别去等它）。paths 写路径数组（绝对路径或相对工作目录，最多 ${MAX_UPLOAD_PATHS} 个）；ref / label / selector 指定上传按钮、上传区域或文件输入框，页面上只有一个上传控件时可以不指定。选文件夹的控件 paths 只写一个文件夹。用 showOpenFilePicker / showDirectoryPicker 打开选择窗口的网站一样用 upload。跨域内嵌页面（iframe）里的上传控件：不指定元素、给 selector 或按钮文字 label，或者给截图上的 x / y。click 点开了上传按钮时选择窗口会被拦下，接着直接 upload、不指定元素。能传工作目录、项目目录里的文件和用户在对话里附上的文件（直接用附件路径，网页收到的是原来的文件名）；别处的文件只有「完全访问」模式下能传，否则请用户在对话里附上。
 - press：key，例如 Enter、Tab、Escape、Backspace、ArrowDown、Control+A。
 - scroll：direction=down/up/left/right，amount 像素（默认一屏）；或传 ref / label 滚到那个元素。
 - wait：等 text（文字出现）或 selector（元素出现），最多 timeoutMs（默认 10 秒）；或者只等 ms 毫秒。
@@ -111,6 +117,7 @@ const ACTION_TEXT: Record<Action, string> = {
   back: '后退',
   forward: '前进',
   reload: '刷新',
+  upload: '上传文件',
 };
 
 interface BridgeReply {
@@ -152,11 +159,16 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
       selector: Type.Optional(Type.String({ description: 'CSS 选择器；wait 时表示等这个元素出现' })),
       text: Type.Optional(Type.String({ description: 'type 用：要输入的文字；wait 时表示等这段文字出现' })),
       value: Type.Optional(Type.String({ description: 'select 用：要选的选项文字或值' })),
+      paths: Type.Optional(
+        Type.Array(Type.String(), {
+          description: `upload 用：要选的文件或文件夹路径（绝对路径，或相对工作目录的路径），最多 ${MAX_UPLOAD_PATHS} 个；选文件夹的控件只写一个文件夹`,
+        }),
+      ),
       key: Type.Optional(Type.String({ description: 'press 用：按键，如 Enter、Tab、Escape、Control+A' })),
       direction: Type.Optional(Type.String({ description: 'scroll 用：down / up / left / right' })),
       amount: Type.Optional(Type.Number({ description: 'scroll 用：滚动多少像素，默认一屏' })),
-      x: Type.Optional(Type.Number({ description: 'click 用：按坐标点击（截图上的像素）' })),
-      y: Type.Optional(Type.Number({ description: 'click 用：按坐标点击（截图上的像素）' })),
+      x: Type.Optional(Type.Number({ description: 'click / upload 用：按坐标点（截图上的像素）' })),
+      y: Type.Optional(Type.Number({ description: 'click / upload 用：按坐标点（截图上的像素）' })),
       double: Type.Optional(Type.Boolean({ description: 'click 用：双击' })),
       force: Type.Optional(Type.Boolean({ description: 'click 用：元素被挡住也照点' })),
       clear: Type.Optional(Type.Boolean({ description: 'type 用：先清空原内容，默认 true' })),
@@ -184,6 +196,17 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
       const bridge = ctx.bridge ? ctx.bridge() : findBrowserBridge();
       if (!bridge) return fail(NO_BRIDGE_HINT);
 
+      // 网页拿到文件就能传走：先核对能不能传，换成本机绝对路径再交给桌面版
+      let uploadPaths: string[] | undefined;
+      if (action === 'upload') {
+        if (!ctx.uploadScope) return fail('上传文件没成功：这里不能用 upload');
+        try {
+          uploadPaths = resolveUploadPaths(p.paths, ctx.uploadScope());
+        } catch (e) {
+          return fail(`上传文件没成功：${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+
       const controller = new AbortController();
       const onAbort = () => controller.abort();
       signal?.addEventListener('abort', onAbort);
@@ -197,6 +220,7 @@ export function createBrowserTool(ctx: BrowserToolCtx) {
       for (const k of ['url', 'ref', 'label', 'selector', 'text', 'value', 'key', 'direction', 'amount', 'x', 'y', 'double', 'force', 'clear', 'submit', 'ms', 'timeoutMs', 'width', 'height', 'waitMs', 'screenshot', 'intent']) {
         if (p[k] !== undefined) body[k] = p[k];
       }
+      if (uploadPaths) body.paths = uploadPaths;
 
       try {
         const res = await fetch(`${bridge.baseUrl}/act`, {

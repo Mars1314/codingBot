@@ -190,6 +190,8 @@ export const BROWSER_ACTION_KINDS = [
   'back',
   'forward',
   'reload',
+  /** 给网页的上传控件选了文件或文件夹 */
+  'upload',
   /** 用户点了「我来接手」或「交还」 */
   'takeover',
 ] as const;

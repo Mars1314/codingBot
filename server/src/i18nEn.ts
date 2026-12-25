@@ -145,6 +145,8 @@ export const EN: Record<string, Entry> = {
   '--- 原文\n{p}\n+++ 改为\n{p1}': '--- before\n{p}\n+++ after\n{p1}',
   '修改文件 {p}（{n} 处）': (p) => `Edit file ${p.p} (${p.n} ${n(p.n) === 1 ? 'change' : 'changes'})`,
   '调用工具 {name}': 'Call tool {name}',
+  '在浏览器里上传 {names}{more}': 'Upload in the browser: {names}{more}',
+  '等 {n} 个': ' ({n} in total)',
 
   // ---------- 重试原因 ----------
   '接口不接受工具结果里的图片，已改为只发文字': "The API doesn't accept images in tool results; sending text only",

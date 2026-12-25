@@ -106,7 +106,8 @@ describe('formatSnapshot', () => {
     });
     expect(text).toContain('- 「发布文章」：发布文章 文章标签 excel 浏览器插件');
     expect(text).toContain('提示：「保存成功」');
-    expect(text).toContain('跨域内嵌页面（读不到里面的元素，要操作就截图后按坐标点）：https://captcha.example/');
+    expect(text).toContain('跨域内嵌页面（读不到里面的元素，要操作就截图后按坐标点；里面的上传控件直接 upload');
+    expect(text).toContain('）：https://captcha.example/');
     expect(text).toContain('弹窗「发布文章」里：');
     expect(text.indexOf('[5] clickable "× · excel"')).toBeLessThan(text.indexOf('[1] textbox "邮箱"'));
     expect(text).toContain('页面其它地方：');
@@ -194,6 +195,9 @@ describe('diffSnapshots：这一步之后变了什么', () => {
     expect(diffSnapshots(base, base, 'click')[0]).toMatch(/页面看不出变化.*别对同一处连点/);
     expect(diffSnapshots(base, base, 'type')).toEqual([]);
     expect(diffSnapshots(base, base, 'wait')).toEqual([]);
+    // 点开了选择文件窗口（已经拦下）：页面本来就不会变，下一步是 upload；upload 本身也不提醒
+    expect(diffSnapshots(base, base, 'click', { chooser: true })).toEqual([]);
+    expect(diffSnapshots(base, base, 'upload')).toEqual([]);
   });
 
   it('换了地址只报地址和标题，不按编号比；地址没变但页面重新加载了也不按编号比', () => {
@@ -249,6 +253,22 @@ describe('桥接口参数校验', () => {
     expect(req.target).toBeUndefined();
     const click = parseActRequest({ taskId: 't_x', action: 'click', ref: 4, screenshot: true });
     expect(click).toMatchObject({ target: { ref: 4 }, screenshot: true, actor: { scope: 'supervisor' } });
+  });
+
+  it('upload 要传 paths：字符串数组，最多 20 个，单个字符串也认；动作列表里写着 upload', async () => {
+    const { parseActRequest } = await import('../src/browserBridge');
+    expect(() => parseActRequest({ taskId: 't_x', action: 'upload' })).toThrow(/paths/);
+    expect(() => parseActRequest({ taskId: 't_x', action: 'upload', paths: [] })).toThrow(/paths/);
+    expect(() => parseActRequest({ taskId: 't_x', action: 'upload', paths: [3] })).toThrow(/paths/);
+    expect(() => parseActRequest({ taskId: 't_x', action: 'upload', paths: ['  '] })).toThrow(/paths/);
+    expect(() => parseActRequest({ taskId: 't_x', action: 'upload', paths: Array(21).fill('C:/a.png') })).toThrow(/最多选 20 个/);
+    expect(parseActRequest({ taskId: 't_x', action: 'upload', ref: 4, paths: ['C:/a.png', 'C:/b.png'] })).toMatchObject({
+      action: 'upload',
+      target: { ref: 4 },
+      paths: ['C:/a.png', 'C:/b.png'],
+    });
+    expect(parseActRequest({ taskId: 't_x', action: 'upload', paths: ' C:/a.png ' }).paths).toEqual(['C:/a.png']);
+    expect(() => parseActRequest({ taskId: 't_x', action: 'jump' })).toThrow(/upload/);
   });
 
   it('旧接口 /shot 没写 action 时按 open 处理', async () => {

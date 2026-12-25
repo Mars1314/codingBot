@@ -101,6 +101,7 @@ export const runPhase: Record<string, Entry> = {
   '按键': 'Press key',
   '滚动': 'Scroll',
   '截图': 'Screenshot',
+  '上传文件': 'Upload files',
   '「{p}」': '"{p}"',
   '浏览器{verb} {p}': 'Browser: {verb} {p}',
   '浏览器{verb}{p}{p1}': 'Browser: {verb}{p}{p1}',

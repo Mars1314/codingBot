@@ -17,6 +17,7 @@ export const BROWSER_ACTIONS = [
   'back',
   'forward',
   'reload',
+  'upload',
 ] as const;
 export type BrowserAction = (typeof BROWSER_ACTIONS)[number];
 
@@ -600,6 +601,251 @@ export function selectScript(t: Target, value: string): string {
 })(${JSON.stringify(t)}, ${JSON.stringify(value)})`;
 }
 
+// ------------------------------------------------------------------ 选文件 / 选文件夹
+// 网页的上传控件（input type=file）点了会弹系统的选择文件窗口，模型操作不了那个窗口。
+// 所以模型操作期间拦下这个窗口（Page.setInterceptFileChooserDialog），用 DOM.setFileInputFiles 直接把文件填进输入框，
+// 网页照常收到 input / change 事件。这里的脚本负责找到要填的那个输入框，给它打个记号，主进程按记号拿到节点再填。
+
+/** upload 一次最多选多少个文件或文件夹 */
+export const MAX_UPLOAD_FILES = 20;
+
+/**
+ * 找要填文件的输入框：t 是文件输入框本身、包着它的 label（或 label 里的文字）、或者里面只有一个文件输入框的容器时直接用；
+ * t 是网站自己画的上传按钮（点了才由脚本去点背后的输入框，可能好几个按钮共用一个输入框）时返回 needClick，
+ * 主进程点一下、拦下它打开的选择文件窗口，填网页要的那个输入框。
+ * 没给 t 时页面上只有一个文件输入框就用它，有好几个就列出来（带编号，隐藏的也列）让模型指定。
+ */
+export function fileInputScript(t: Target | null, nonce: string): string {
+  return `((t, nonce) => {${PRELUDE}
+  const isFile = (el) => !!el && el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'file';
+  const selOf = (el) => {
+    if (el.id) return '#' + CSS.escape(el.id);
+    const n = el.getAttribute('name');
+    return n ? 'input[type=file][name=' + JSON.stringify(n) + ']' : '';
+  };
+  const info = (el) => ({
+    ref: refOf(el), desc: describe(el), multiple: !!el.multiple,
+    directory: el.hasAttribute('webkitdirectory') || el.hasAttribute('directory'),
+    accept: clean(el.getAttribute('accept') || '', 80), hidden: !visible(el), disabled: !!el.disabled, sel: selOf(el),
+  });
+  const allFiles = () => { const out = []; for (const r of allRoots()) for (const x of r.querySelectorAll('input[type=file]')) if (!x.disabled) out.push(x); return out; };
+  let el = null;
+  if (t) {
+    const got = resolve(t);
+    if (!got.el) return { ok: false, error: got.error, detail: got.detail || '' };
+    const via = got.el;
+    const label = via.closest ? via.closest('label') : null;
+    if (isFile(via)) el = via;
+    else if (label && isFile(label.control)) el = label.control;
+    else {
+      const inner = [];
+      for (const r of [via, via.shadowRoot]) if (r) for (const x of r.querySelectorAll('input[type=file]')) inner.push(x);
+      if (inner.length === 1) el = inner[0];
+    }
+    if (!el) return { ok: true, needClick: true, ref: refOf(via), desc: describe(via) };
+  } else {
+    const all = allFiles();
+    if (all.length === 0) return { ok: false, error: 'no-file-input' };
+    if (all.length > 1) return { ok: false, error: 'many-file-inputs', count: all.length, inputs: all.slice(0, 8).map(info) };
+    el = all[0];
+  }
+  if (el.disabled) return { ok: false, error: 'readonly', detail: describe(el) };
+  el.setAttribute('data-maban-file', nonce);
+  return { ok: true, ...info(el) };
+})(${JSON.stringify(t)}, ${JSON.stringify(nonce)})`;
+}
+
+/** 填完把记号去掉 */
+export function clearFileMarkScript(nonce: string): string {
+  return `((nonce) => {${PRELUDE}
+  for (const r of allRoots()) for (const el of r.querySelectorAll('[data-maban-file]')) if (el.getAttribute('data-maban-file') === nonce) el.removeAttribute('data-maban-file');
+  return true;
+})(${JSON.stringify(nonce)})`;
+}
+
+/** 在页面里按记号找回那个输入框（穿过打开的 shadow root 和同源 iframe），交给 Runtime.evaluate 拿到节点 */
+export function findMarkedFileInput(nonce: string): string {
+  // 记号是主进程生成的字母数字，直接拼进选择器；不调用页面里的函数拼（页面可以改掉它们）
+  const sel = `[data-maban-file="${nonce.replace(/[^a-z0-9]/gi, '')}"]`;
+  return `(() => {
+  const sel = ${JSON.stringify(sel)};
+  const walk = (root, depth) => {
+    if (depth > 6) return null;
+    const hit = root.querySelector(sel);
+    if (hit) return hit;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) { const x = walk(el.shadowRoot, depth + 1); if (x) return x; }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let d = null;
+        try { d = el.contentDocument; } catch (e) { d = null; }
+        if (d) { const x = walk(d, depth + 1); if (x) return x; }
+      }
+    }
+    return null;
+  };
+  return walk(document, 0);
+})()`;
+}
+
+// ------------------------------------------------------------------ showOpenFilePicker / showDirectoryPicker
+// 这两个接口打开的系统窗口不走文件输入框，协议的拦截只会把它们直接拒掉（网页收到 AbortError）。所以每个页面一开始就装一个钩子：
+// 平时原样交给浏览器（用户自己点照常弹窗口）；模型动手时（主进程先 arm 再点）把请求挂起来，等 upload 交文件：
+// 在发起请求的那个窗口里建一个文件输入框，主进程用 DOM.setFileInputFiles 填进去，钩子再拿里面的文件做成只读的
+// FileSystemFileHandle / FileSystemDirectoryHandle 交给网页（instanceof 判断照样成立，写入一律 NotAllowedError）。
+// 另存为窗口（showSaveFilePicker）在模型动手期间先压着，主进程关掉协议拦截、disarm 时再交给浏览器照常弹。
+// 跨域 iframe 不许用这几个接口（浏览器直接拒），所以只管主页面和同源 iframe：登记表放在顶层窗口上。
+
+/** 钩子本身：主页面（调试会话的 Page.addScriptToEvaluateOnNewDocument，每个新页面开头先跑）和同源 iframe 都装上 */
+export const FILE_PICKER_HOOK_SCRIPT = String.raw`(() => {
+  const own = (o, k) => { try { return Object.prototype.hasOwnProperty.call(o, k); } catch (e) { return false; } };
+  const makeRegistry = () => {
+    const reqs = new Map();
+    const deferred = [];
+    let seq = 0;
+    let since = 0;
+    let armedUntil = 0;
+    const abort = (rw) => new (rw.DOMException || DOMException)('The user aborted a request.', 'AbortError');
+    const finish = (r) => { reqs.delete(r.id); clearTimeout(r.timer); };
+    const acceptOf = (o) => {
+      try {
+        const out = [];
+        for (const t of (o && o.types) || []) for (const [m, e] of Object.entries((t && t.accept) || {})) out.push(m, ...[].concat(e || []));
+        return out.join(',').slice(0, 80);
+      } catch (e) { return ''; }
+    };
+    const handlesFor = (rw) => {
+      const FP = rw.FileSystemFileHandle ? rw.FileSystemFileHandle.prototype : Object.prototype;
+      const DP = rw.FileSystemDirectoryHandle ? rw.FileSystemDirectoryHandle.prototype : Object.prototype;
+      const E = (name, msg) => new rw.DOMException(msg, name);
+      const def = (o, props) => { for (const k of Reflect.ownKeys(props)) Object.defineProperty(o, k, { value: props[k], configurable: true, writable: true }); return o; };
+      const perm = async (d) => (d && d.mode === 'readwrite' ? 'denied' : 'granted');
+      const readOnly = async () => { throw E('NotAllowedError', 'The file was picked read-only.'); };
+      const notFound = () => E('NotFoundError', 'A requested file or directory could not be found.');
+      const file = (f) => {
+        const h = Object.create(FP);
+        return def(h, { kind: 'file', name: f.name, getFile: async () => f, createWritable: readOnly, createSyncAccessHandle: readOnly, move: readOnly, remove: readOnly, queryPermission: perm, requestPermission: perm, isSameEntry: async (o) => o === h });
+      };
+      const dir = (name, node) => {
+        const h = Object.create(DP);
+        node.h = h;
+        const list = () => {
+          const out = [];
+          for (const [n, d] of node.dirs) out.push([n, d.h || dir(n, d)]);
+          for (const [n, f] of node.files) out.push([n, f.h || (f.h = file(f.file))]);
+          return out;
+        };
+        const find = (target, n, at) => {
+          for (const [k, d] of n.dirs) { if (d.h === target) return at.concat(k); const r = find(target, d, at.concat(k)); if (r) return r; }
+          for (const [k, f] of n.files) if (f.h === target) return at.concat(k);
+          return null;
+        };
+        async function* entries() { for (const e of list()) yield e; }
+        async function* keys() { for (const [k] of list()) yield k; }
+        async function* values() { for (const [, v] of list()) yield v; }
+        return def(h, {
+          kind: 'directory', name, entries, keys, values, [Symbol.asyncIterator]: entries,
+          getFileHandle: async (n, o) => { const f = node.files.get(n); if (f) return f.h || (f.h = file(f.file)); if (o && o.create) return readOnly(); throw notFound(); },
+          getDirectoryHandle: async (n, o) => { const d = node.dirs.get(n); if (d) return d.h || dir(n, d); if (o && o.create) return readOnly(); throw notFound(); },
+          removeEntry: readOnly, move: readOnly, remove: readOnly,
+          resolve: async (o) => (o === h ? [] : find(o, node, [])),
+          queryPermission: perm, requestPermission: perm, isSameEntry: async (o) => o === h,
+        });
+      };
+      return { file, dir };
+    };
+    const list = () => JSON.stringify([...reqs.values()].filter((r) => r.id > since).map((r) => ({ id: r.id, kind: r.kind, multiple: r.multiple, accept: r.accept })));
+    return {
+      armed: () => Date.now() < armedUntil,
+      arm(ms) { armedUntil = Date.now() + (ms || 60000); since = seq; return true; },
+      disarm() {
+        armedUntil = 0;
+        const saves = deferred.splice(0);
+        for (const d of saves) Promise.resolve().then(() => d.orig.apply(d.self, d.args)).then(d.resolve, d.reject);
+        return list();
+      },
+      waiting: list,
+      request(kind, opts, rw, orig, self, args) {
+        if (kind === 'save') return new Promise((resolve, reject) => deferred.push({ orig, self, args, resolve, reject }));
+        for (const old of [...reqs.values()]) { finish(old); old.reject(abort(old.rw)); }
+        const id = ++seq;
+        return new Promise((resolve, reject) => {
+          const r = { id, kind, rw, resolve, reject, input: null, multiple: kind === 'open' && !!(opts && opts.multiple), accept: acceptOf(opts) };
+          r.timer = setTimeout(() => { if (reqs.get(id) === r) { finish(r); reject(abort(rw)); } }, 600000);
+          reqs.set(id, r);
+        });
+      },
+      alive(id) { return reqs.has(id); },
+      input(id) {
+        const r = reqs.get(id);
+        if (!r) return null;
+        if (!r.input) {
+          // a plain multi-file input: folders are listed by the main process and passed in with their relative paths
+          const i = r.rw.document.createElement('input');
+          i.type = 'file';
+          if (r.multiple || r.kind === 'directory') i.multiple = true;
+          r.input = i;
+        }
+        return r.input;
+      },
+      count(id) { const r = reqs.get(id); return r && r.input && r.input.files ? r.input.files.length : -1; },
+      fulfill(id, rootName, rels) {
+        const r = reqs.get(id);
+        if (!r || !r.input) return -1;
+        finish(r);
+        const files = Array.from(r.input.files || []);
+        const H = handlesFor(r.rw);
+        if (r.kind === 'directory') {
+          const root = { dirs: new Map(), files: new Map() };
+          for (let k = 0; k < files.length; k++) {
+            const f = files[k];
+            const parts = String((rels && rels[k]) || f.webkitRelativePath || f.name).split('/');
+            let n = root;
+            for (const p of parts.slice(1, -1)) { if (!n.dirs.has(p)) n.dirs.set(p, { dirs: new Map(), files: new Map() }); n = n.dirs.get(p); }
+            n.files.set(parts[parts.length - 1], { file: f });
+          }
+          r.resolve(H.dir(rootName || (files[0] ? String(files[0].webkitRelativePath || '').split('/')[0] : ''), root));
+        } else {
+          r.resolve(files.map((f) => H.file(f)));
+        }
+        return files.length;
+      },
+      cancel(id) { const r = reqs.get(id); if (!r) return false; finish(r); r.reject(abort(r.rw)); return true; },
+      dropStale() { for (const r of [...reqs.values()]) { finish(r); r.reject(abort(r.rw)); } },
+    };
+  };
+  const install = (w, depth) => {
+    try {
+      if (!w || depth > 6 || own(w, '__mabanFsaHooked')) return;
+      const kinds = [['showOpenFilePicker', 'open'], ['showDirectoryPicker', 'directory'], ['showSaveFilePicker', 'save']].filter(([k]) => typeof w[k] === 'function');
+      if (!kinds.length) return;
+      Object.defineProperty(w, '__mabanFsaHooked', { value: true });
+      if (w === w.top && !own(w, '__mabanFsa')) Object.defineProperty(w, '__mabanFsa', { value: makeRegistry() });
+      const reg = () => { try { return own(w.top, '__mabanFsa') ? w.top.__mabanFsa : null; } catch (e) { return null; } };
+      for (const [k, kind] of kinds) {
+        const orig = w[k];
+        const f = function () {
+          const r = reg();
+          if (r && r.armed()) return r.request(kind, arguments[0], w, orig, this, arguments);
+          if (r) r.dropStale();
+          return orig.apply(this, arguments);
+        };
+        try { Object.defineProperty(f, 'name', { value: orig.name }); } catch (e) { /* keep */ }
+        w[k] = f;
+      }
+    } catch (e) { /* locked down or cross-origin: keep the browser's own */ }
+  };
+  install(window, 0);
+  if (window === window.top) {
+    const walk = (w, depth) => { if (depth > 6) return; for (let i = 0; i < w.frames.length; i++) { let f = null; try { f = w.frames[i]; void f.document; } catch (e) { f = null; } if (f) { install(f, depth + 1); walk(f, depth + 1); } } };
+    walk(window, 0);
+  }
+})()`;
+
+/** 调钩子登记表的一个方法（在顶层窗口的页面环境里跑，Runtime.evaluate）；没装上钩子时得到 null */
+export function filePickerCall(method: 'arm' | 'disarm' | 'waiting' | 'alive' | 'input' | 'count' | 'fulfill' | 'cancel', ...args: Array<string | number | string[]>): string {
+  return `(window.__mabanFsa ? window.__mabanFsa.${method}(${args.map((a) => JSON.stringify(a)).join(', ')}) : null)`;
+}
+
 // ------------------------------------------------------------------ 页面不出画面时的点击和滚动
 // 面板上没显示这个标签页（面板收起、在看别的任务、窗口缩到托盘）时，Chromium 不给它出画面，
 // 协议发的真实鼠标事件送不进去（实测每次卡 5 秒、点不上）。键盘和文字输入不受影响。
@@ -1039,6 +1285,7 @@ function itemLine(i: SnapshotItem): string {
   if (i.options && i.options.length) bits.push(`options=${i.options.map((o) => q(o)).join('/')}`);
   if (i.href && i.role === 'link') bits.push(`→ ${i.href}`);
   if (i.disabled) bits.push('disabled');
+  if (i.role === 'file') bits.push('（选文件用 action=upload）');
   return bits.join(' ') + (i.frame ? `（在内嵌页面「${i.frame}」里）` : '');
 }
 
@@ -1062,7 +1309,11 @@ export function formatSnapshot(s: PageSnapshot, opts: { maxText?: number } = {})
     for (const d of dialogs) lines.push(`- 「${d.name}」：${d.text}`);
   }
   if (s.notices?.length) lines.push(`提示：${s.notices.map((n) => `「${n}」`).join(' ')}`);
-  if (s.frames?.length) lines.push(`跨域内嵌页面（读不到里面的元素，要操作就截图后按坐标点）：${s.frames.join('、')}`);
+  if (s.frames?.length) {
+    lines.push(
+      `跨域内嵌页面（读不到里面的元素，要操作就截图后按坐标点；里面的上传控件直接 upload：不指定元素、给 selector 或按钮文字 label，或者给截图上的 x / y）：${s.frames.join('、')}`,
+    );
+  }
   const top = s.items.filter((i) => i.layer === 0);
   const inView = s.items.filter((i) => !i.off && i.layer !== 0);
   const offView = s.items.filter((i) => i.off && i.layer !== 0);
@@ -1100,7 +1351,7 @@ export function diffSnapshots(
   before: PageSnapshot | null,
   after: PageSnapshot,
   action: BrowserAction,
-  opts: { typed?: string; message?: string } = {},
+  opts: { typed?: string; message?: string; chooser?: boolean } = {},
 ): string[] {
   if (!before) return [];
   const out: string[] = [];
@@ -1168,7 +1419,8 @@ export function diffSnapshots(
           .filter((l) => l.length >= 2 && !before.text.includes(l) && !known.has(l) && !reported(l) && !(typed && typed.includes(l)));
     if (fresh.length) out.push(`新出现的文字：${fresh.slice(0, 4).map((l) => `「${l.slice(0, 80)}」`).join(' ')}`);
   }
-  if (out.length === 0 && EXPECT_CHANGE.has(action)) {
+  // 点开了选择文件窗口（已经拦下）时页面本来就不会变，下一步是 upload，别提醒「没点中」
+  if (out.length === 0 && EXPECT_CHANGE.has(action) && !opts.chooser) {
     out.push('页面看不出变化：可能没点中、被挡住了，或者要等加载。别对同一处连点，先 screenshot 看一眼，或者 wait 一下再 snapshot。');
   }
   return out.slice(0, 12);

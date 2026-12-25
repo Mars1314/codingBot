@@ -40,6 +40,16 @@ describe('权限规则（纯函数）', () => {
     expect(describeToolCall('weird', undefined).summary).toBe('调用工具 weird');
   });
 
+  it('浏览器上传文件：卡片上写清传哪几个文件，完整路径放在详情里', () => {
+    const one = describeToolCall('browser', { action: 'upload', ref: 3, paths: ['C:\\work\\shots\\cover.png'] });
+    expect(one.summary).toBe('在浏览器里上传 cover.png');
+    expect(one.detail).toContain('C:\\work\\shots\\cover.png');
+    const many = describeToolCall('browser', { action: 'upload', paths: ['a/1.png', 'a/2.png', 'a/3.png', 'a/4.png'] });
+    expect(many.summary).toBe('在浏览器里上传 1.png、2.png、3.png等 4 个');
+    // 别的浏览器动作照旧
+    expect(describeToolCall('browser', { action: 'click', ref: 3 }).summary).toBe('调用工具 browser');
+  });
+
   it('拒绝理由包含用户的反馈，并告诉模型换做法或说明', () => {
     expect(denyReason()).toContain('用户拒绝了这个操作');
     expect(denyReason('  不要动配置文件 ')).toContain('用户的反馈：不要动配置文件');
