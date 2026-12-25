@@ -74,6 +74,94 @@ export interface Settings {
   proxy?: ProxySettings;
   /** 界面语言：按钮、菜单、提示文字和程序生成的提示都按它显示。缺省英文（老设置没有这个字段）。模型写的内容不翻译。 */
   language?: UiLanguage;
+  /** 主动帮忙：看用户在做什么、回来时主动提建议。缺省关（老设置里没有这个字段） */
+  proactive?: ProactiveSettings;
+}
+
+/**
+ * 主动帮忙的开关和节奏。watch 是总开关：关着时不截屏、不读窗口标题、用户回来时不提建议（定时任务照常跑）。
+ * screenshot：开着 watch 时附上屏幕截图（发给模型服务商）；awayMinutes：多久没碰鼠标键盘算离开；quietMinutes：两次主动建议至少隔多久。
+ */
+export interface ProactiveSettings {
+  watch: boolean;
+  screenshot: boolean;
+  awayMinutes: number;
+  quietMinutes: number;
+}
+
+/** 定时任务多久做一次：每天几点前、每周几几点前、每隔几小时、某个时间前做一次。时间按本机时区。 */
+export type JobSchedule =
+  | { kind: 'daily'; time: string }
+  | { kind: 'weekly'; days: number[]; time: string }
+  | { kind: 'interval'; hours: number }
+  | { kind: 'once'; at: number };
+
+/** 这些事发生时想起定时任务、看看要不要做：git=项目有新提交或改动，task=这个项目里有任务做完或出错，back=用户回到电脑前，wake=开机、码班启动、电脑睡醒 */
+export const JOB_EVENT_KINDS = ['git', 'task', 'back', 'wake'] as const;
+export type JobEventKind = (typeof JOB_EVENT_KINDS)[number];
+
+/** 看一眼之后的判断：run 现在做；later 过会儿再看；skip 这一次不用做；ask 要用户拿主意 */
+export type JobDecision = 'run' | 'later' | 'skip' | 'ask';
+
+/** 用户（或班头提议、用户确认）要建的定时任务 */
+export interface JobDraft {
+  title: string;
+  /** 每次要做什么（执行时原样交给码班） */
+  instructions: string;
+  schedule: JobSchedule;
+  /** 最早能提前多少分钟开始做 */
+  leadMinutes: number;
+  events: JobEventKind[];
+}
+
+export interface JobCheck {
+  at: number;
+  /** 为什么看：到时间了、项目有新提交、用户回来了…… */
+  trigger: string;
+  decision: JobDecision;
+  reason: string;
+  nextCheckAt?: number;
+}
+
+export interface JobRecord extends JobDraft {
+  id: string;
+  projectPath: string;
+  enabled: boolean;
+  /** 执行用的会话：第一次执行时建，之后每次都在这个会话里接着做 */
+  taskId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  /** 这一次最晚什么时候要好；null = 没有下一次了（一次性的做完了） */
+  dueAt: number | null;
+  /** 下次什么时候再看（模型自己定，越临近最晚时间看得越勤） */
+  nextCheckAt: number | null;
+  /** 已经做完（或判定不用做）的那一次的 dueAt */
+  doneDueAt: number | null;
+  /** waiting：等着；running：在做；asking：等用户拿主意 */
+  state: 'waiting' | 'running' | 'asking';
+  question?: string;
+  lastRun: { at: number; dueAt: number | null; status: 'running' | 'done' | 'error' | 'skipped'; summary: string } | null;
+  /** 最近几次看一眼的判断（新的在后） */
+  checks: JobCheck[];
+}
+
+/** 主动建议被接受时做什么 */
+export type SuggestionAction =
+  | { kind: 'none' }
+  | { kind: 'new_task'; projectPath: string; prompt: string }
+  | { kind: 'open_task'; taskId: string }
+  | { kind: 'run_job'; jobId: string };
+
+export interface Suggestion {
+  id: string;
+  /** 去重用：用户点了「不用」的，同一个 key 一段时间内不再提 */
+  key: string;
+  title: string;
+  detail: string;
+  action: SuggestionAction;
+  createdAt: number;
+  /** 从哪来：用户回来时看了一眼、定时任务要用户拿主意 */
+  source: 'back' | 'job';
 }
 /** 界面语言 */
 export const UI_LANGUAGES = ['en', 'zh'] as const;
@@ -349,6 +437,9 @@ export type UiEvent =
   | { t: 'context'; usage: ContextUsageInfo }
   | { t: 'memory_proposal'; id: string; text: string }
   | { t: 'memory_resolved'; id: string; accepted: boolean }
+  /** 班头提议建一个定时任务，等用户确认 */
+  | { t: 'job_proposal'; id: string; job: JobDraft }
+  | { t: 'job_resolved'; id: string; accepted: boolean; jobId?: string }
   /** 多任务改同一文件时的协调记录：等待、拦下、要求重读、跨 worktree 重叠提示 */
   | { t: 'file_coord'; kind: 'wait' | 'acquired' | 'blocked' | 'stale' | 'overlap' | 'busy-read' | 'takeover'; file: string; otherTaskId: string; otherTitle: string; text: string }
   | { t: 'merged'; commit: string; into: string }

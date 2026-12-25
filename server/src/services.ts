@@ -9,6 +9,8 @@ import type { ResolvedProxy } from './engine/network.js';
 import { Scheduler } from './engine/scheduler.js';
 import { WorkerPool } from './engine/workerPool.js';
 import { TaskManager } from './engine/taskManager.js';
+import { JobEngine } from './engine/proactive.js';
+import { JobStore } from './storage/jobStore.js';
 import { MemoryStore } from './storage/memoryStore.js';
 import { AttachmentStore } from './storage/attachmentStore.js';
 import { ProjectStore, projectKey } from './storage/projectStore.js';
@@ -31,8 +33,10 @@ export class Services {
   scheduler!: Scheduler;
   workerPool!: WorkerPool;
   manager!: TaskManager;
+  /** 定时任务和主动帮忙 */
+  jobs!: JobEngine;
 
-  static async create(): Promise<Services> {
+  static async create(opts: { timers?: boolean } = {}): Promise<Services> {
     const s = new Services();
     s.models = await ModelService.create();
     s.settings = await s.settingsStore.load({ reservedProviderIds: s.models.builtinProviderIds() });
@@ -53,6 +57,8 @@ export class Services {
       getSettings: () => s.settings,
     });
     await s.manager.init();
+    s.jobs = new JobEngine({ manager: s.manager, models: s.models, getSettings: () => s.settings, store: new JobStore(), ...(opts.timers === false ? { timers: false } : {}) });
+    await s.jobs.init();
     // 暂存目录里超过 24 小时没被领走的附件清掉：启动时一次，之后每小时一次
     await s.attachments.cleanupStaging().catch(() => 0);
     const timer = setInterval(() => void s.attachments.cleanupStaging().catch(() => 0), 60 * 60 * 1000);
@@ -161,6 +167,7 @@ export class Services {
   }
 
   async shutdown(): Promise<void> {
+    this.jobs?.stop();
     await this.manager.shutdown();
   }
 }

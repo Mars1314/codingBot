@@ -23,6 +23,8 @@ import { maskProxyUrl, publicSettings, resolveProxy, restoreProxyPassword, testC
 import { AttachmentError, MAX_ATTACHMENTS_PER_MESSAGE, MAX_OTHER_BYTES } from '../storage/attachmentStore.js';
 import { isValidAttachmentId } from '../paths.js';
 import type { Services } from '../services.js';
+import { JobError } from '../engine/proactive.js';
+import { JobDraftError } from '../engine/schedule.js';
 import { BROWSER_ACTION_KINDS } from '../types.js';
 import type { BrowserActionKind, StoredEvent } from '../types.js';
 
@@ -353,6 +355,78 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
       return { path: p, text };
     } catch (e) {
       throw toHttp(e);
+    }
+  });
+
+  // ------------------------------------------------------------ 定时任务、主动帮忙
+  const jobErr = (e: unknown) => (e instanceof JobError ? new HttpError(e.status, e.message) : e instanceof JobDraftError ? bad(e.message) : toHttp(e));
+  const jobIdOf = (req: { params: unknown }) => String((req.params as { id: string }).id);
+  app.get('/api/jobs', async () => svc.jobs.list());
+  app.post('/api/jobs', async (req) => {
+    const b = asObject(req.body);
+    try {
+      return await svc.jobs.create(b, String(b.projectPath ?? ''));
+    } catch (e) {
+      throw jobErr(e);
+    }
+  });
+  app.patch('/api/jobs/:id', async (req) => {
+    try {
+      return await svc.jobs.update(jobIdOf(req), asObject(req.body));
+    } catch (e) {
+      throw jobErr(e);
+    }
+  });
+  app.delete('/api/jobs/:id', async (req, reply) => {
+    try {
+      await svc.jobs.remove(jobIdOf(req));
+    } catch (e) {
+      throw jobErr(e);
+    }
+    return reply.code(204).send();
+  });
+  app.post('/api/jobs/:id/run', async (req) => {
+    try {
+      return await svc.jobs.runNow(jobIdOf(req));
+    } catch (e) {
+      throw jobErr(e);
+    }
+  });
+  // 班头提议的定时任务：用户在对话里确认（可以顺手改几项）或忽略
+  app.post('/api/tasks/:id/jobs/:proposalId', async (req) => {
+    const { id, proposalId } = req.params as { id: string; proposalId: string };
+    const r = runnerOf(id);
+    const b = asObject(req.body);
+    if (typeof b.accept !== 'boolean') throw bad(tr('accept 必须是 true 或 false'));
+    const edits = b.edits && typeof b.edits === 'object' ? asObject(b.edits) : {};
+    try {
+      const jobId = await r.resolveJobProposal(proposalId, b.accept, async (draft, projectPath) => (await svc.jobs.create(draft, projectPath)).id, edits);
+      return { ok: true, jobId };
+    } catch (e) {
+      throw jobErr(e);
+    }
+  });
+  // 桌面版报上来：用户回到电脑前了（开着「主动帮忙」时带截图和当前窗口标题），或者电脑睡醒了。截图只交给模型，不存盘
+  app.post('/api/proactive/presence', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+    const b = asObject(req.body);
+    const kind = b.kind === 'wake' ? 'wake' : b.kind === 'back' ? 'back' : null;
+    if (!kind) throw bad(tr('kind 只能是 back 或 wake'));
+    const shot = typeof b.screenshot === 'string' && /^[A-Za-z0-9+/]+=*$/.test(b.screenshot) ? b.screenshot : undefined;
+    return svc.jobs.presence({
+      kind,
+      awaySec: Math.max(0, Number(b.awaySec) || 0),
+      ...(typeof b.windowTitle === 'string' && b.windowTitle.trim() ? { windowTitle: b.windowTitle.slice(0, 300) } : {}),
+      ...(shot ? { screenshot: shot } : {}),
+    });
+  });
+  app.get('/api/suggestions', async () => svc.jobs.suggestions());
+  app.post('/api/suggestions/:id', async (req) => {
+    const act = asObject(req.body).act;
+    if (act !== 'accept' && act !== 'dismiss') throw bad(tr('act 只能是 accept 或 dismiss'));
+    try {
+      return await svc.jobs.actOnSuggestion(jobIdOf(req), act);
+    } catch (e) {
+      throw jobErr(e);
     }
   });
 

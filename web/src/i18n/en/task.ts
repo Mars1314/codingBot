@@ -92,4 +92,7 @@ export const task: Record<string, Entry> = {
   '打开浏览器（Ctrl+2）': 'Open browser (Ctrl+2)',
   '浏览器正在加载或被操作': 'The browser is loading or being used',
   '模型打开了网页': 'A model opened a page',
+  '想建一个定时任务': 'Wants to create a scheduled task',
+  '建好': 'Create',
+  '已建好，在「设置 → 定时与主动」里能改': 'Created. You can change it in Settings → Schedules & proactive',
 };

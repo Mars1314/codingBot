@@ -15,6 +15,13 @@ export interface DesktopApi {
   checkForUpdates?(): Promise<unknown>;
   installUpdate?(confirmed: boolean): Promise<{ ok: boolean; busy?: number; error?: string }>;
   onUpdateState?(cb: (s: unknown) => void): () => void;
+  /** 开机自启动（老版本主进程没有这些方法；开发版 supported=false） */
+  getAutoStart?(): Promise<{ supported: boolean; on: boolean }>;
+  setAutoStart?(on: boolean): Promise<{ ok: boolean; on?: boolean; error?: string }>;
+  /** 界面里改了主动帮忙的设置：托盘上的开关跟着变 */
+  proactiveChanged?(): Promise<void>;
+  /** 托盘上改了设置：界面重新读一遍 */
+  onSettingsChanged?(cb: () => void): () => void;
   /** 关闭确认：最小化到托盘 / 退出 / 取消 */
   quitDecision(decision: 'tray' | 'quit' | 'cancel'): Promise<void>;
   /** 主进程请求弹关闭确认框；busy 为正在运行的任务数 */

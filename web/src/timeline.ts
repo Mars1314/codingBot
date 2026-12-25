@@ -1,7 +1,7 @@
-import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, AuditCounts, AuditIssue, PlanItem, StoredEvent, UiEvent, WorkerRun } from './types';
+import type { ApprovalDecision, ApprovalInfo, AttachmentMeta, AuditCounts, AuditIssue, JobDraft, PlanItem, StoredEvent, UiEvent, WorkerRun } from './types';
 
 import { tr } from './i18n';
-const hiddenSupervisorTools = new Set(['dispatch_worker', 'dispatch_batch', 'wait_workers', 'run_check', 'inspect_page', 'propose_memory', 'update_plan', 'review_delivery']);
+const hiddenSupervisorTools = new Set(['dispatch_worker', 'dispatch_batch', 'wait_workers', 'run_check', 'inspect_page', 'propose_memory', 'propose_schedule', 'update_plan', 'review_delivery']);
 
 // 不同会话可能使用相同的调用编号。旧记录没有编号时，仍按会话内的同名调用倒序匹配。
 function toolKey(e: Extract<UiEvent, { t: 'tool_start' | 'tool_end' }>): string {
@@ -49,6 +49,8 @@ export type TimelineItem =
       trim?: { count: number; savedTokens: number; before: number; contextWindow: number };
     }
   | { kind: 'memory'; seq: number; id: string; text: string; accepted: boolean | null }
+  /** 班头提议的定时任务，等用户确认 */
+  | { kind: 'job'; seq: number; id: string; job: JobDraft; accepted: boolean | null; jobId?: string }
   | { kind: 'merged'; seq: number; commit: string; into: string }
   /** 多任务改同一文件时的协调记录（排队 / 轮到 / 拦下 / 重读 / 重叠 / 对方在改 / 接手） */
   | {
@@ -104,6 +106,7 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
   let openCompaction: Extract<TimelineItem, { kind: 'compaction' }> | null = null;
   const approvals = new Map<string, Extract<TimelineItem, { kind: 'approval' }>>();
   const memories = new Map<string, Extract<TimelineItem, { kind: 'memory' }>>();
+  const jobProposals = new Map<string, Extract<TimelineItem, { kind: 'job' }>>();
   /** 已出现的并行批次，按 batchId 找；后到的 worker_run 据此判断要不要单列 */
   const batches = new Map<string, Extract<TimelineItem, { kind: 'batch' }>>();
   /** 打工模型最近一条说明；下一条工具开始时就作为它的「目的」贴上去 */
@@ -337,6 +340,20 @@ export function buildTimeline(events: StoredEvent[]): { items: TimelineItem[]; r
       case 'memory_resolved': {
         const it = memories.get(e.id);
         if (it) it.accepted = e.accepted;
+        break;
+      }
+      case 'job_proposal': {
+        const it: Extract<TimelineItem, { kind: 'job' }> = { kind: 'job', seq, id: e.id, job: e.job, accepted: null };
+        jobProposals.set(e.id, it);
+        items.push(it);
+        break;
+      }
+      case 'job_resolved': {
+        const it = jobProposals.get(e.id);
+        if (it) {
+          it.accepted = e.accepted;
+          if (e.jobId) it.jobId = e.jobId;
+        }
         break;
       }
       case 'merged':

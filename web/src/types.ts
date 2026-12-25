@@ -31,4 +31,13 @@ export type {
   ThinkingLevel,
   UiEvent,
   WorkerRun,
+  JobCheck,
+  JobDecision,
+  JobDraft,
+  JobEventKind,
+  JobRecord,
+  JobSchedule,
+  ProactiveSettings,
+  Suggestion,
+  SuggestionAction,
 } from '../../server/src/types';

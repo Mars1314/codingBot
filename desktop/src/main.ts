@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, Notification, session, shell, Tray, utilityProcess } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, session, shell, Tray, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { createWriteStream, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { WriteStream } from 'node:fs';
@@ -11,6 +11,7 @@ import type { BridgeHandle } from './browserBridge.js';
 import { startBrowserBridge } from './browserBridge.js';
 import { SessionBrowserManager } from './sessionBrowser.js';
 import type { SessionBrowserEvent } from './sessionBrowser.js';
+import { PresenceTracker, foregroundTitle } from './presence.js';
 
 import { getLang, isLang, onLangChange, readSavedLang, setLang, tr } from './i18n.js';
 import { autoUpdater } from 'electron-updater';
@@ -42,6 +43,13 @@ const EMBED_SHOT = !app.isPackaged ? process.argv.find((a) => a.startsWith('--em
  * 配合 CODINGBOT_TEST_UPDATE_URL（本地起一个放了 latest.yml 和安装包的 http 服务）测打包后的程序。
  */
 const UPDATE_TEST_DIR = process.argv.find((a) => a.startsWith('--update-test='))?.slice('--update-test='.length);
+/** 开机自启动时带上它：只进托盘，不弹主窗口 */
+const LOGIN_ARGS = ['--hidden'];
+const START_HIDDEN = process.argv.includes('--hidden');
+/** Windows 登记启动项时带了 --hidden，查的时候也要带上同样的参数，不然认不出是自己登记的 */
+const loginItemOn = () => app.getLoginItemSettings(process.platform === 'win32' ? { args: LOGIN_ARGS } : undefined).openAtLogin;
+/** macOS 的登录项带不了参数：被登录项拉起来的也只进托盘（菜单栏） */
+const startHidden = () => START_HIDDEN || (process.platform === 'darwin' && app.isPackaged && app.getLoginItemSettings().wasOpenedAtLogin === true);
 
 const BG = '#0c1118';
 let win: BrowserWindow | null = null;
@@ -217,6 +225,7 @@ async function startServer(): Promise<void> {
         }
         port = m.port;
         void win?.loadURL(`http://127.0.0.1:${port}/`);
+        startPresence();
       } else if (m?.type === 'fatal') {
         if (startTimer) {
           clearTimeout(startTimer);
@@ -286,6 +295,94 @@ async function api<T>(urlPath: string): Promise<T | null> {
   }
 }
 
+async function apiSend<T>(method: 'POST' | 'PUT', urlPath: string, body: unknown): Promise<T | null> {
+  if (port === null) return null;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return res.ok ? ((await res.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+// ------------------------------------------------------------------ 主动帮忙：用户回来了
+// 只看系统多久没有鼠标键盘操作。开着「主动帮忙」时，回来那一下才截屏、读当前窗口标题，交给服务端转给模型。
+interface ProactiveCfg {
+  watch: boolean;
+  screenshot: boolean;
+  awayMinutes: number;
+  quietMinutes: number;
+}
+let proactive: ProactiveCfg = { watch: false, screenshot: true, awayMinutes: 15, quietMinutes: 120 };
+let presenceTimer: NodeJS.Timeout | null = null;
+
+/** 从服务端读一遍主动帮忙的设置；变了就重建托盘菜单（菜单上有开关） */
+async function refreshProactive(): Promise<ProactiveCfg> {
+  const s = await api<{ proactive?: Partial<ProactiveCfg> }>('/api/settings');
+  if (s?.proactive) {
+    const next = { ...proactive, ...s.proactive };
+    const changed = next.watch !== proactive.watch;
+    proactive = next;
+    if (changed) rebuildTray?.();
+  }
+  return proactive;
+}
+
+/** 鼠标所在那块屏幕的截图（JPEG，base64）；截不到就是 null */
+async function captureScreen(): Promise<string | null> {
+  try {
+    const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1600, height: 1000 } });
+    const src = sources.find((s) => s.display_id === String(d.id)) ?? sources[0];
+    if (!src || src.thumbnail.isEmpty()) return null;
+    return src.thumbnail.toJPEG(70).toString('base64');
+  } catch {
+    return null;
+  }
+}
+
+async function reportBack(awaySec: number): Promise<void> {
+  const cfg = await refreshProactive();
+  const body: Record<string, unknown> = { kind: 'back', awaySec };
+  if (cfg.watch && awaySec >= cfg.awayMinutes * 60) {
+    const [title, shot] = await Promise.all([foregroundTitle(), cfg.screenshot ? captureScreen() : Promise.resolve(null)]);
+    if (title) body.windowTitle = title;
+    if (shot) body.screenshot = shot;
+  }
+  await apiSend('POST', '/api/proactive/presence', body);
+}
+
+/** 服务起来以后开始看用户在不在（每 10 秒问一次系统空闲了多久） */
+function startPresence(): void {
+  if (presenceTimer || SELF_TEST || SHOTS_DIR || EMBED_SHOT || UPDATE_TEST_DIR) return;
+  // 托盘菜单在服务起来前建的，开关是灰的：读到设置后重建一次
+  void refreshProactive().then(() => rebuildTray?.());
+  const tracker = new PresenceTracker(() => proactive.awayMinutes);
+  presenceTimer = setInterval(() => {
+    // 锁着屏不算回来：在锁屏上输密码也会让空闲时间归零。解锁以后下一次轮询（10 秒内）才算
+    const locked = powerMonitor.getSystemIdleState(60) === 'locked';
+    const r = tracker.step(powerMonitor.getSystemIdleTime(), Date.now(), locked);
+    if (r) void reportBack(r.back);
+  }, 10_000);
+  presenceTimer.unref();
+  // 设置可能在界面里改了：隔一会儿同步一次（托盘开关跟着变）
+  setInterval(() => void refreshProactive(), 60_000).unref();
+  const leave = () => tracker.leave(Date.now());
+  powerMonitor.on('lock-screen', leave);
+  powerMonitor.on('suspend', leave);
+  // 电脑睡醒：错过的定时任务好补做。用户回没回来还是看轮询
+  powerMonitor.on('resume', () => void apiSend('POST', '/api/proactive/presence', { kind: 'wake' }));
+}
+
+/** 托盘上的开关：打开 / 关掉「主动帮忙」 */
+async function toggleWatch(): Promise<void> {
+  const cfg = await refreshProactive();
+  const saved = await apiSend<{ proactive?: ProactiveCfg }>('PUT', '/api/settings', { proactive: { ...cfg, watch: !cfg.watch } });
+  if (saved?.proactive) proactive = { ...proactive, ...saved.proactive };
+  rebuildTray?.();
+  win?.webContents.send('app:settingsChanged');
+}
+
 // ------------------------------------------------------------------ IPC
 function guard<A extends unknown[], R>(fn: (e: IpcMainInvokeEvent, ...args: A) => R) {
   return (e: IpcMainInvokeEvent, ...args: A): R => {
@@ -346,6 +443,21 @@ function registerIpc() {
       return getLang();
     }),
   );
+  // 开机自启动：只在装好的程序里能开（开发时开了会把仓库里的 electron.exe 登记进系统启动项）
+  ipcMain.handle(
+    'app:autoStart',
+    guard(() => ({ supported: app.isPackaged, on: app.isPackaged && loginItemOn() })),
+  );
+  ipcMain.handle(
+    'app:setAutoStart',
+    guard((_e, on: unknown) => {
+      if (!app.isPackaged) return { ok: false, error: tr('开发版不能设开机自启动，装好的码班才行') };
+      app.setLoginItemSettings({ openAtLogin: on === true, args: LOGIN_ARGS });
+      return { ok: true, on: loginItemOn() };
+    }),
+  );
+  // 界面里改了主动帮忙的设置：托盘上的开关跟着变
+  ipcMain.handle('app:proactiveChanged', guard(() => void refreshProactive()));
   ipcMain.handle('update:state', guard(() => updates?.getState() ?? null));
   ipcMain.handle(
     'update:check',
@@ -539,7 +651,7 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => {
-    if (!SELF_TEST) win?.show();
+    if (!SELF_TEST && !startHidden()) win?.show();
   });
 
   // 外部链接交给系统浏览器；页面本身不允许跳到别的地址
@@ -746,6 +858,7 @@ function createTray() {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: tr('显示主界面'), click: () => showMainWindow() },
+        { label: tr('主动帮忙（看我在做什么）'), type: 'checkbox', checked: proactive.watch, enabled: port !== null, click: () => void toggleWatch() },
         ...(updates?.canInstall()
           ? [{ label: tr('重启并更新到 {version}', { version: updates.getState().latest ?? '' }), click: () => void trayInstallUpdate() }]
           : []),

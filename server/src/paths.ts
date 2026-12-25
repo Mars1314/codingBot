@@ -47,6 +47,10 @@ export const paths = {
   attachmentBlob: (taskId: string, attId: string) => path.join(paths.taskDir(taskId), 'attachments', assertAttachmentId(attId)),
   /** 浏览器 upload 交给网页的附件副本（按原来的文件名），跟着任务目录一起删 */
   browserUploadsDir: (id: string) => path.join(paths.taskDir(id), 'browser-uploads'),
+  /** 定时任务 */
+  jobsFile: () => path.join(dataDir(), 'jobs.json'),
+  /** 主动建议（还没处理的）和用户说过「不用」的 */
+  suggestionsFile: () => path.join(dataDir(), 'suggestions.json'),
   /** 上传暂存目录，超过 24 小时清理 */
   stagingDir: () => path.join(dataDir(), 'attachments-staging'),
   worktreesDir: () => path.join(dataDir(), 'worktrees'),

@@ -72,7 +72,7 @@ import type { WorkspaceChoice } from './workspace.js';
 import type { AttachmentStore } from '../storage/attachmentStore.js';
 import { SUPERVISOR_ATTACHMENT_HINT } from './prompts.js';
 import { attachmentPayload, takeAttachments } from './attachmentPayload.js';
-import { createNoteProjectTool, createProposeMemoryTool, createUpdatePlanTool } from './supervisorTools.js';
+import { createNoteProjectTool, createProposeMemoryTool, createProposeScheduleTool, createUpdatePlanTool } from './supervisorTools.js';
 import { resolveToolPath } from './fileCoord.js';
 import type { CoordParticipant, FileCoordinator } from './fileCoord.js';
 
@@ -113,6 +113,7 @@ const SUPERVISOR_TOOLS = [
   'inspect_page',
   'review_delivery',
   'propose_memory',
+  'propose_schedule',
   'note_project',
   'update_plan',
 ];
@@ -139,6 +140,7 @@ const SUPERVISOR_SOLO_TOOLS = [
   'inspect_page',
   'review_delivery',
   'propose_memory',
+  'propose_schedule',
   'note_project',
   'update_plan',
 ];
@@ -264,6 +266,8 @@ export class TaskRunner {
     return composeResumeBrief({ title: this.task.title, progress: p, openSteps: open });
   }
   private readonly pending = new Map<string, PendingApproval>();
+  /** 正在处理的定时任务提议（防连点建出两个） */
+  private readonly resolvingJobs = new Set<string>();
   /** "本任务内同类操作都允许"，任务对象存在期间有效 */
   private readonly allowedKinds = new Set<'edit' | 'bash'>();
   /** pi 自带的那层重试：默认 5 次、2 秒起、单次最长 60 秒 */
@@ -706,6 +710,27 @@ export class TaskRunner {
       this.sessionStale = true;
     }
     await this.emit({ t: 'memory_resolved', id, accepted: accept });
+  }
+
+  /**
+   * 用户处理班头提议的定时任务：接受时用 create 建（建在这个任务的项目里），记下结果。
+   * 可以带上用户在卡片上改过的内容（edits），没改的沿用提议。
+   */
+  async resolveJobProposal(id: string, accept: boolean, create: (draft: Record<string, unknown>, projectPath: string) => Promise<string>, edits: Record<string, unknown> = {}): Promise<string | null> {
+    // 连点两下「建好」：第二下在第一下写完结果之前进来，也只建一个
+    if (this.resolvingJobs.has(id)) throw new Error(tr('这条定时任务提议已经处理过了'));
+    this.resolvingJobs.add(id);
+    try {
+      const events = await this.deps.store.readEvents(this.task.id, 0);
+      const proposal = events.find((e) => e.event.t === 'job_proposal' && e.event.id === id)?.event as Extract<UiEvent, { t: 'job_proposal' }> | undefined;
+      if (!proposal) throw new Error(tr('没有这条定时任务提议'));
+      if (events.some((e) => e.event.t === 'job_resolved' && e.event.id === id)) throw new Error(tr('这条定时任务提议已经处理过了'));
+      const jobId = accept ? await create({ ...proposal.job, ...edits }, this.task.projectPath) : null;
+      await this.emit({ t: 'job_resolved', id, accepted: accept, ...(jobId ? { jobId } : {}) });
+      return jobId;
+    } finally {
+      this.resolvingJobs.delete(id);
+    }
   }
 
   /** 项目记忆在别处被修改（例如设置页），下一轮重建会话以带上新内容 */
@@ -1249,6 +1274,7 @@ export class TaskRunner {
     });
     const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
     const noteProject = createNoteProjectTool({ projectPath: () => this.task.projectPath });
+    const proposeSchedule = createProposeScheduleTool({ propose: (job) => this.emit({ t: 'job_proposal', id: newId('jp_'), job }) });
     const updatePlan = createUpdatePlanTool({
       onPlan: async (items) => {
         this.plan = this.reflectLiveRuns(items);
@@ -1280,8 +1306,8 @@ export class TaskRunner {
       thinkingLevel: ref.thinkingLevel,
       tools: supervisorToolsFor(this.task.mode),
       customTools: (solo
-        ? [browser, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]
-        : [dispatch, dispatchBatch, waitWorkers, browser, runCheck, pageAudit, reviewTool, proposeMemory, noteProject, updatePlan]) as never,
+        ? [browser, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]
+        : [dispatch, dispatchBatch, waitWorkers, browser, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,

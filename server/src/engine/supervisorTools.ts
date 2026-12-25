@@ -10,7 +10,8 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { appendNote } from '../storage/projectNotes.js';
-import type { PlanItem } from '../types.js';
+import type { JobDraft, PlanItem } from '../types.js';
+import { describeSchedule, validateJobDraft } from './schedule.js';
 
 const MAX_PLAN_ITEMS = 12;
 const MAX_PLAN_TEXT = 120;
@@ -31,6 +32,48 @@ export function createProposeMemoryTool(ctx: { propose: (text: string) => Promis
       if (!text) return fail('内容为空，没有提交');
       await ctx.propose(text);
       return ok('已提交给用户确认。用户同意后会在以后的任务里生效，不需要再提。');
+    },
+  });
+}
+
+/** 提议定时任务：不直接生效，用户在对话里确认后才建 */
+export function createProposeScheduleTool(ctx: { propose: (draft: JobDraft) => Promise<void> }) {
+  return defineTool({
+    name: 'propose_schedule',
+    label: '提议定时任务',
+    description:
+      '用户想让一件事按时、定期或者在某个时间之前自动做（每天、每周几、每隔几小时、某个日期前）时，提议建一个定时任务，不要只是口头答应。' +
+      '不直接生效：用户在对话里确认后才建。建好以后，码班会在可以提前做的时间段里自己看要不要做、能不能提前做完（不是到点才做），' +
+      '做的时候用这个项目、完全访问权限，每次都在这件事自己的会话里接着做。一次提一个。',
+    parameters: Type.Object({
+      title: Type.String({ description: '一句话的名字，例如「每天的提交小结」' }),
+      instructions: Type.String({ description: '每次要做什么、做到什么程度、结果放在哪，写清楚（执行时原样交给码班）' }),
+      repeat: Type.Union([Type.Literal('daily'), Type.Literal('weekly'), Type.Literal('interval'), Type.Literal('once')], {
+        description: 'daily=每天，weekly=每周几，interval=每隔几小时，once=某个时间前做一次',
+      }),
+      time: Type.Optional(Type.String({ description: 'daily / weekly：最晚几点要好，HH:MM（本机时间）' })),
+      days: Type.Optional(Type.Array(Type.Number(), { description: 'weekly：星期几，0=周日、1=周一 … 6=周六' })),
+      hours: Type.Optional(Type.Number({ description: 'interval：每隔几小时' })),
+      at: Type.Optional(Type.String({ description: 'once：最晚什么时候要好，本机时间 YYYY-MM-DD HH:MM' })),
+      leadMinutes: Type.Optional(
+        Type.Number({ description: '最早能提前多少分钟开始做；不填按默认：每天的提前 6 小时、每周的提前 1 天、间隔的一半、一次性的提前 1 天' }),
+      ),
+      watch: Type.Optional(
+        Type.Array(Type.Union([Type.Literal('git'), Type.Literal('task'), Type.Literal('back'), Type.Literal('wake')]), {
+          description: '哪些事发生时要想起它、看看要不要做：git=项目有新提交或改动，task=这个项目里有任务做完或出错，back=用户回到电脑前，wake=开机或电脑睡醒',
+        }),
+      ),
+    }),
+    executionMode: 'parallel',
+    execute: async (_id, params) => {
+      let draft: JobDraft;
+      try {
+        draft = validateJobDraft({ ...params, events: params.watch ?? [] });
+      } catch (e) {
+        return fail(`没有提交：${e instanceof Error ? e.message : String(e)}`);
+      }
+      await ctx.propose(draft);
+      return ok(`已提交给用户确认（${describeSchedule(draft.schedule)}）。用户在对话里点确认后才会建，不需要再提。`);
     },
   });
 }

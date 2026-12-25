@@ -24,6 +24,17 @@ contextBridge.exposeInMainWorld('codingbot', {
     ipcRenderer.on('update:state', listener);
     return () => ipcRenderer.removeListener('update:state', listener);
   },
+  /** 开机自启动：现在开没开、这个版本能不能设（开发版不能） */
+  getAutoStart: (): Promise<{ supported: boolean; on: boolean }> => ipcRenderer.invoke('app:autoStart'),
+  setAutoStart: (on: boolean): Promise<{ ok: boolean; on?: boolean; error?: string }> => ipcRenderer.invoke('app:setAutoStart', on),
+  /** 界面里改了主动帮忙的设置：托盘上的开关跟着变 */
+  proactiveChanged: (): Promise<void> => ipcRenderer.invoke('app:proactiveChanged'),
+  /** 托盘上改了设置（主动帮忙的开关）：界面重新读一遍设置 */
+  onSettingsChanged: (cb: () => void): (() => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('app:settingsChanged', listener);
+    return () => ipcRenderer.removeListener('app:settingsChanged', listener);
+  },
   quitDecision: (decision: 'tray' | 'quit' | 'cancel'): Promise<void> => ipcRenderer.invoke('app:quitDecision', decision),
   onQuitPrompt: (cb: (info: { busy: number }) => void): (() => void) => {
     const listener = (_e: unknown, info: unknown) => {

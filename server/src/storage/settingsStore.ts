@@ -1,5 +1,5 @@
 import { CUSTOM_API_TYPES, PERMISSION_MODES, PROXY_MODES, TASK_MODES, THINKING_LEVELS, UI_LANGUAGES } from '../types.js';
-import type { CustomModel, CustomProvider, ModelRef, PermissionMode, ProxyMode, ProxySettings, Settings, TaskMode, ThinkingLevel, UiLanguage } from '../types.js';
+import type { CustomModel, CustomProvider, ModelRef, PermissionMode, ProactiveSettings, ProxyMode, ProxySettings, Settings, TaskMode, ThinkingLevel, UiLanguage } from '../types.js';
 import { paths } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
@@ -12,6 +12,9 @@ export class SettingsError extends Error {
 }
 
 export const DEFAULT_WORKER_LIMITS = { maxParallelWorkers: 6, maxTotalWorkers: 12 };
+
+/** 主动帮忙：总开关缺省关（不截屏、不读窗口标题、不提建议） */
+export const DEFAULT_PROACTIVE: ProactiveSettings = { watch: false, screenshot: true, awayMinutes: 15, quietMinutes: 120 };
 
 export const DEFAULT_SETTINGS: Settings = {
   supervisor: null,
@@ -27,6 +30,7 @@ export const DEFAULT_SETTINGS: Settings = {
   failover: true,
   proxy: { mode: 'system', url: null },
   language: 'en',
+  proactive: { ...DEFAULT_PROACTIVE },
 };
 
 /** 代理地址：只认 http / https（底层 undici 只支持这两种），可以带用户名密码 */
@@ -242,6 +246,20 @@ export function validateSettings(input: unknown, opts: ValidateOptions = {}): Se
     failover: bool(merged.failover, true, 'failover'),
     proxy: validateProxy(merged.proxy),
     language: validateLanguage(merged.language),
+    proactive: validateProactive(merged.proactive),
+  };
+}
+
+/** 主动帮忙：总开关缺省关；只改其中几项时其余沿用缺省 */
+export function validateProactive(v: unknown): ProactiveSettings {
+  const def = DEFAULT_PROACTIVE;
+  if (v === undefined || v === null) return { ...def };
+  if (!isObject(v)) throw new SettingsError(tr('主动帮忙的设置格式不对'));
+  return {
+    watch: bool(v.watch, def.watch, 'proactive.watch'),
+    screenshot: bool(v.screenshot, def.screenshot, 'proactive.screenshot'),
+    awayMinutes: v.awayMinutes === undefined ? def.awayMinutes : intInRange(v.awayMinutes, 1, 240, 'proactive.awayMinutes'),
+    quietMinutes: v.quietMinutes === undefined ? def.quietMinutes : intInRange(v.quietMinutes, 10, 1440, 'proactive.quietMinutes'),
   };
 }
 

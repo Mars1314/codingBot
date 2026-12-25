@@ -28,6 +28,8 @@ export const EN: Record<string, Entry> = {
   '退出会中止正在运行的任务。对话记录会保留，下次打开后可以继续。': 'Quitting stops running tasks. Their history is kept, and you can continue next time.',
   '显示主界面': 'Show Maban',
   '退出码班': 'Quit Maban',
+  '主动帮忙（看我在做什么）': 'Proactive help (watch what I am doing)',
+  '开发版不能设开机自启动，装好的码班才行': "The development build can't start at login; only the installed Maban can",
 
   // ---------- 自动更新 ----------
   '还没有下载好的更新': 'No update has been downloaded yet',

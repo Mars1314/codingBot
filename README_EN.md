@@ -55,6 +55,7 @@ Most coding agents burn expensive frontier-model tokens on every file read, typo
 - **Built-in Browser Panel (Desktop)**: Split-view Chromium panel per task (sign-ins on public websites are shared by all tasks; localhost and intranet addresses keep separate cookies per task; camera/mic/geo denied). Foreman and workers can open pages, click, type, scroll, and capture screenshots (`Ctrl+2` / `Ctrl+1`). A moving cursor on the page shows what each step is for; after every step the model checks what changed and undoes mistakes. The model picks files and folders for upload controls itself, without the system file dialog, including controls inside cross-origin iframes and sites that use showOpenFilePicker (files in the work folder, the project and your chat attachments; files elsewhere only in Full access mode). Click "Take over" at the bottom of the panel to sign in or solve a captcha yourself while the AI pauses, then "Hand back".
 - **Auto-Recovery on Network Drops**: Exponential backoff retry (`2s, 4s, 8s…` up to `30 min`) resumes inside the exact same session without re-dispatching finished workers.
 - **Human-in-the-Loop Permissions**: Three levels for worker edits & shell commands (`Ask every time`, `Auto-edit`, `Full access`).
+- **Scheduled Tasks & Proactive Help**: Create scheduled tasks under **Settings → Schedules & proactive**: what to do each time and when it must be done by. Maban checks ahead of the deadline whether the task needs doing and whether it can be finished early, also takes a look when something related happens (new commits, a task in the project finishing, you coming back to the computer), runs with Full access and always continues in the same conversation; a run missed while Maban was closed is made up once at the next start. Tell the Foreman "every day from now on…" and it proposes one. **Proactive help** is off by default: when on, coming back after a while makes Maban look at what you are doing (window title and a screenshot) and at your projects, and suggest one or two things on the home page that it only does when you click. Turn it off any time in Settings or the tray menu.
 - **Attachments, Notes & MCP**: Paste/drag images (sent only to vision-enabled models), auto-maintained `<project>/.maban/NOTES.md`, and external MCP / HTTP integration.
 
 ## Parallel Concurrency Controls
@@ -106,13 +107,14 @@ node server/scripts/dev-check.mjs
 
 ## Data Location
 
-Stored under `%USERPROFILE%\.codingbot\` (override with `CODINGBOT_HOME`): `settings.json`, `secrets.json`, `tasks/<id>/`, `worktrees/<id>/`, and `<project>/.maban/NOTES.md`.
+Stored under `%USERPROFILE%\.codingbot\` (override with `CODINGBOT_HOME`): `settings.json`, `secrets.json`, `tasks/<id>/`, `worktrees/<id>/`, `jobs.json` and `suggestions.json` (scheduled tasks and proactive suggestions), and `<project>/.maban/NOTES.md`.
 
 ## Known Limitations (Read First)
 
 - **No OS sandbox**: Worker commands run with your current user permissions. Git worktrees isolate files, not OS security boundaries.
 - **Plaintext API keys**: Saved in `secrets.json` (protected by OS file permissions). Do not use on shared machines.
 - **Auto-fallback switches providers**: When enabled, a failing foreman request falls back to your worker model provider. Toggle off in **Settings → Network** if undesired.
+- **Proactive help sends screenshots to your model provider** (when it is on and screenshots are enabled). Whatever is on the screen goes along, including chats and files in other apps. Turn off screenshots, or proactive help entirely, in **Settings → Schedules & proactive**.
 - **Proxy support**: HTTP/HTTPS proxies only (no SOCKS). Localhost always connects directly.
 - **Non-Git directories**: File locks only track `edit`/`write` tool calls in memory (shell commands like `sed -i` are not intercepted).
 - **Large-scale benchmarks**: [`docs/eval/RESULT.md`](docs/eval/RESULT.md) currently covers 6 real small tasks; larger repositories and systematic comparisons against Codex / Claude Code are still in progress.

@@ -14,6 +14,7 @@ import type {
   ProviderInfo,
   Settings,
   StoredEvent,
+  Suggestion,
   TaskMode,
   TaskRecord,
 } from './types';
@@ -37,6 +38,8 @@ interface State {
   draftProject: string;
   toast: string | null;
   online: boolean;
+  /** 码班主动提的建议（用户回来时看了一眼、定时任务要用户拿主意），新的在前 */
+  suggestions: Suggestion[];
 }
 
 type Action =
@@ -54,11 +57,12 @@ type Action =
   | { type: 'online'; online: boolean }
   | { type: 'browserPane'; id: string; open: boolean }
   | { type: 'browserAttention'; id: string; on: boolean }
-  | { type: 'removeTask'; id: string };
+  | { type: 'removeTask'; id: string }
+  | { type: 'suggestions'; list: Suggestion[] };
 
 const initial: State = {
   settings: null, models: [], providers: [], projects: [], tasks: [], currentId: 'new', browserPanes: {}, browserAttention: {}, events: {}, context: {},
-  settingsOpen: false, draftProject: '', toast: null, online: false,
+  settingsOpen: false, draftProject: '', toast: null, online: false, suggestions: [],
 };
 
 /** 事件到达时，顺手更新侧栏里的任务记录，不必等下一次轮询。 */
@@ -192,6 +196,8 @@ function reducer(s: State, a: Action): State {
       return { ...s, draftProject: a.path };
     case 'toast':
       return { ...s, toast: a.text };
+    case 'suggestions':
+      return { ...s, suggestions: a.list };
     case 'online':
       return { ...s, online: a.online };
     case 'removeTask': {
@@ -231,6 +237,10 @@ export interface Actions {
   removeTask: (id: string, removeWorktree: boolean) => Promise<void>;
   resolveApproval: (taskId: string, approvalId: string, decision: ApprovalDecision, feedback?: string) => Promise<void>;
   resolveMemory: (taskId: string, proposalId: string, accept: boolean) => Promise<void>;
+  /** 班头提议的定时任务：建（可以顺手改几项）或忽略 */
+  resolveJobProposal: (taskId: string, proposalId: string, accept: boolean, edits?: Record<string, unknown>) => Promise<void>;
+  /** 码班主动提的建议：照做（新建 / 打开任务、执行定时任务）或不用 */
+  actOnSuggestion: (id: string, act: 'accept' | 'dismiss') => Promise<void>;
   compact: () => Promise<void>;
   merge: () => Promise<void>;
   setDraftProject: (path: string) => void;
@@ -523,6 +533,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
           fail(e);
         }
       },
+      resolveJobProposal: async (taskId, proposalId, accept, edits) => {
+        try {
+          await api('POST', `/api/tasks/${taskId}/jobs/${proposalId}`, { accept, ...(edits ? { edits } : {}) });
+          if (accept) toast(tr('定时任务建好了，在「设置 → 定时与主动」里能看到和修改'));
+        } catch (e) {
+          fail(e);
+        }
+      },
+      actOnSuggestion: async (id, act) => {
+        try {
+          const r = await api<{ taskId?: string }>('POST', `/api/suggestions/${id}`, { act });
+          dispatch({ type: 'suggestions', list: stateRef.current.suggestions.filter((s) => s.id !== id) });
+          if (act === 'accept' && r?.taskId) {
+            const tasks = await getTasks();
+            dispatch({ type: 'tasks', tasks });
+            await select(r.taskId);
+          }
+        } catch (e) {
+          fail(e);
+        }
+      },
       compact: async () => {
         const id = stateRef.current.currentId;
         try {
@@ -558,6 +589,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }),
     [reload, select, fail, toast],
   );
+
+  // 码班主动提的建议：每 5 秒看一次；新来的、用户这会儿没看着码班时，桌面版发系统通知
+  const seenSuggestions = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    let stop = false;
+    const load = () =>
+      api<Suggestion[]>('GET', '/api/suggestions')
+        .then((list) => {
+          if (stop || !Array.isArray(list)) return;
+          const seen = seenSuggestions.current;
+          const away = document.hidden || !document.hasFocus();
+          if (seen && away) for (const s of list) if (!seen.has(s.id)) void desktop()?.notify({ title: tr('码班想帮你'), body: s.title });
+          seenSuggestions.current = new Set(list.map((s) => s.id));
+          // 没变就不更新状态：不然整个界面每 5 秒白白重画一次
+          const cur = stateRef.current.suggestions;
+          if (cur.length !== list.length || cur.some((s, i) => s.id !== list[i]?.id)) dispatch({ type: 'suggestions', list });
+        })
+        .catch(() => undefined);
+    void load();
+    const timer = setInterval(load, 5000);
+    // 托盘上开关了「主动帮忙」：重新读一遍设置
+    const off = desktop()?.onSettingsChanged?.(() => void reload().catch(() => undefined));
+    return () => {
+      stop = true;
+      clearInterval(timer);
+      off?.();
+    };
+  }, [reload]);
 
   const value = useMemo(() => ({ state, actions }), [state, actions]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

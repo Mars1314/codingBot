@@ -3,6 +3,7 @@ import { Composer } from './Composer';
 import { Icon } from './Icon';
 
 import { tr } from '../i18n';
+import { SuggestionCards } from './Suggestions';
 /** 与桌面端同一枚安全帽。两条独立的工作线各自推进，再交给班头验收。 */
 function CrewGraphic() {
   return (
@@ -51,6 +52,7 @@ export function Home() {
   return (
     <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-4 py-7 sm:px-8">
       <section className="m-auto w-full max-w-[800px] shrink-0">
+        <SuggestionCards />
         <div className="anim-rise mb-6 flex items-center justify-between gap-6">
           <div>
             <h1 className="text-[26px] font-semibold leading-tight tracking-tight sm:text-[30px]">{tr('开始一项新任务')}</h1>

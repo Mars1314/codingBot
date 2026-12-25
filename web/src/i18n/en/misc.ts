@@ -225,4 +225,11 @@ export const misc: Record<string, Entry> = {
   '已合并到 {into}（{files} 个文件）': (p) => `Merged into ${p.into} (${p.files} ${n(p.files) === 1 ? 'file' : 'files'})`,
   '只有桌面版能打开资源管理器': 'Only the desktop app can open the file manager',
   '无法打开': "Couldn't open it",
+  // 主动建议
+  '码班想帮你': 'Maban can help',
+  '交给码班做': 'Let Maban do it',
+  '去看看': 'Take a look',
+  '知道了': 'Got it',
+  '会在项目 {name} 里新建一个任务': 'Starts a new task in {name}',
+  '定时任务建好了，在「设置 → 定时与主动」里能看到和修改': 'Scheduled task created. You can see and change it in Settings → Schedules & proactive',
 };

@@ -12,6 +12,7 @@ const READ_TOOLS = new Set([
   'update_plan',
   'review_delivery',
   'propose_memory',
+  'propose_schedule',
   'note_project',
   'run_check',
   'inspect_page',

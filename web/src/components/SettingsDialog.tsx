@@ -5,18 +5,20 @@ import { useApp } from '../store';
 import type { CustomApiType, CustomModel, CustomProvider, MemoryItem, ModelRef, PermissionMode, ProviderInfo, ProxyMode } from '../types';
 import { ModelPicker } from './ModelPicker';
 import { Icon } from './Icon';
+import { ProactiveTab } from './ProactiveTab';
 
 import { LANGUAGES, N, getLang, setLang, tr, trx, useLang } from '../i18n';
 import type { Lang } from '../i18n';
 import { desktop, isDesktop } from '../platform';
 import { restartToUpdate, updateStatusText, useUpdateState } from '../update';
-type Tab = 'models' | 'keys' | 'custom' | 'network' | 'memory' | 'about';
+type Tab = 'models' | 'keys' | 'custom' | 'network' | 'memory' | 'proactive' | 'about';
 const TABS: Array<[Tab, string]> = [
   ['models', N('模型')],
   ['keys', N('密钥')],
   ['custom', N('自定义 provider')],
   ['network', N('网络')],
   ['memory', N('记忆')],
+  ['proactive', N('定时与主动')],
   ['about', N('关于')],
 ];
 
@@ -926,6 +928,8 @@ export function SettingsDialog() {
             <CustomTab />
           ) : tab === 'network' ? (
             <NetworkTab />
+          ) : tab === 'proactive' ? (
+            <ProactiveTab />
           ) : tab === 'about' ? (
             <AboutTab />
           ) : (

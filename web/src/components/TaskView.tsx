@@ -28,6 +28,7 @@ import { WorkerRunCard } from './WorkerRunCard';
 import { BrowserPane, useBrowserState } from './BrowserPane';
 import { BatchBoard } from './BatchBoard';
 import { useMediaQuery } from '../useMediaQuery';
+import { eventsText, leadText, scheduleText } from '../jobs';
 
 import { N, tr, trx } from '../i18n';
 const ChangesPanel = lazy(() => import('./ChangesPanel').then((m) => ({ default: m.ChangesPanel })));
@@ -427,6 +428,35 @@ function MemoryCard({ it }: { it: Extract<TimelineItem, { kind: 'memory' }> }) {
   );
 }
 
+/** 班头提议的定时任务：用户点「建好」才真的建 */
+function JobProposalCard({ it }: { it: Extract<TimelineItem, { kind: 'job' }> }) {
+  const { state, actions } = useApp();
+  const j = it.job;
+  return (
+    <div className="anim-pop my-2 rounded-xl border border-brand/40 bg-brand/5 px-3 py-2">
+      <div className="mb-1 text-[11px] text-brand">{tr('想建一个定时任务')}</div>
+      <div className="text-[13px] font-medium">{j.title}</div>
+      <div className="mt-0.5 text-[12px] text-fg-subtle">
+        {scheduleText(j.schedule)} · {leadText(j.leadMinutes)}
+      </div>
+      <div className="md-pre mt-1 text-[13px]">{j.instructions}</div>
+      {j.events.length > 0 && <div className="mt-1 text-[12px] text-fg-subtle">{eventsText(j.events)}</div>}
+      {it.accepted === null ? (
+        <div className="mt-2 flex gap-2">
+          <button className="rounded-lg bg-fg px-3 py-1 text-[12px] font-medium text-app" onClick={() => void actions.resolveJobProposal(state.currentId, it.id, true)}>
+            {tr('建好')}
+          </button>
+          <button className="rounded-lg border border-line-strong px-3 py-1 text-[12px] hover:bg-hover" onClick={() => void actions.resolveJobProposal(state.currentId, it.id, false)}>
+            {tr('不用了')}
+          </button>
+        </div>
+      ) : (
+        <div className={`mt-1 text-[12px] ${it.accepted ? 'text-ok' : 'text-fg-faint'}`}>{it.accepted ? tr('已建好，在「设置 → 定时与主动」里能改') : tr('已忽略')}</div>
+      )}
+    </div>
+  );
+}
+
 export function TaskView() {
   const { state, actions } = useApp();
   const task = state.tasks.find((t) => t.id === state.currentId);
@@ -631,6 +661,8 @@ export function TaskView() {
                       return <ReviewCard key={it.seq} it={it} />;
                     case 'memory':
                       return <MemoryCard key={it.seq} it={it} />;
+                    case 'job':
+                      return <JobProposalCard key={it.seq} it={it} />;
                     case 'merged':
                       return <div key={it.seq} className="my-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-2 text-[13px] text-ok">{trx('已合并到 {into}（{p}）', { into: it.into, p: it.commit.slice(0, 7) })}</div>;
                     case 'check':
