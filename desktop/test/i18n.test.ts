@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { getLang, onLangChange, readSavedLang, setLang, tr } from '../src/i18n.js';
 import { EN } from '../src/i18nEn.js';
 
@@ -111,6 +111,7 @@ describe('桌面版英文译文', () => {
 describe('语言切换', () => {
   it('设置文件里的语言：没有文件、没有字段、值不认识都按英文', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'maban-lang-'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     expect(readSavedLang(dir)).toBe('en');
     writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ language: 'zh' }));
     expect(readSavedLang(dir)).toBe('zh');

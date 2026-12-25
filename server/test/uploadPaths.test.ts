@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { resolveUploadPaths } from '../src/engine/uploadPaths.js';
 import type { UploadScope } from '../src/engine/uploadPaths.js';
 
@@ -11,6 +11,7 @@ import type { UploadScope } from '../src/engine/uploadPaths.js';
  */
 
 const base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'maban-upload-scope-')));
+afterAll(() => rmSync(base, { recursive: true, force: true }));
 const work = path.join(base, 'project');
 const outside = path.join(base, 'elsewhere');
 const data = path.join(base, 'data');

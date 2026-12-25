@@ -1,10 +1,10 @@
 // 会话浏览器：分区命名、网址校验，以及标签页归属、显示 / 隐藏、权限这些不靠真 Electron 也能钉住的规则。
 // 这里钉死几条底线：每个会话一个独立分区、不同会话绝不共用；只允许 http/https；
 // 并行的操作者各用各的标签页；不显示的标签页只设成不可见，绝不摘下来（摘下来以后截图和点击都会失效）。
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FRAME_PROBE_SCRIPT } from '../src/pageTools';
 import { isLocalAddress, normalizeAddressInput, normalizeHttpUrl, partitionName, SessionBrowserManager, SHARED_PARTITION } from '../src/sessionBrowser';
 import { checkUploadFits, checkUploadPaths } from '../src/tabDriver';
@@ -602,6 +602,7 @@ describe('选文件、选文件夹（upload）：不弹系统窗口，直接把�
   });
 
   const dir = mkdtempSync(path.join(os.tmpdir(), 'maban-upload-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const cover = path.join(dir, 'cover.png');
   const notes = path.join(dir, 'notes.txt');
   const photos = path.join(dir, 'photos');

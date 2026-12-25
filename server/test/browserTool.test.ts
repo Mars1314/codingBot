@@ -1,9 +1,9 @@
 import http from 'node:http';
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { createBrowserTool } from '../src/engine/browserTool.js';
 import type { AttachmentMeta, UiEvent } from '../src/types.js';
 
@@ -207,6 +207,7 @@ describe('内置浏览器工具 browser', () => {
 
   it('上传文件：路径先按工作目录换成绝对路径、核对能不能传，再交给桥；不能传的不发给桥', async () => {
     const work = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'maban-browser-upload-')));
+    onTestFinished(() => rmSync(work, { recursive: true, force: true }));
     writeFileSync(path.join(work, 'cover.png'), 'png');
     const bridge = await stubBridge({
       body: { ok: true, action: 'upload', url: 'http://127.0.0.1:9/', title: '发文章', message: '在 [3] button "上传封面" 里选了 1 个文件：cover.png', page: '页面：发文章' },
