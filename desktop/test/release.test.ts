@@ -84,18 +84,17 @@ describe('发布工具', () => {
     // 顶层的 appId、executableName 是 Windows 安装程序认已装版本用的（见 docs/RELEASING.md 第二节）
     expect(yml).toMatch(/^appId: com\.codingbot\.desktop$/m);
     expect(yml).toMatch(/^executableName: maban$/m);
-    // 打包时不自动上传，dmg 由 GitHub Actions 传
+    // 本地打包时不自动上传（Mac 版已经不在 GitHub Actions 里打包，见 docs/RELEASING.md 第五节）
     expect(JSON.parse(read('desktop/pack/package.json')).scripts['dist:mac']).toBe('node stage.mjs && node build-mac.mjs');
     expect(read('desktop/pack/build-mac.mjs')).toContain("publish: 'never'");
   });
 
-  it('GitHub Actions：Mac 版在 macOS 上打包、测试，等 Windows 建好 Release 再把 dmg 传上去', () => {
+  it('GitHub Actions：只打包、发布 Windows 版；Mac 版不在 CI 里打（在 Mac 上本地运行 npm run pack:mac）', () => {
     const wf = read('.github/workflows/release.yml');
-    expect(wf).toContain('runs-on: macos-latest');
-    expect(wf).toContain('npm --prefix desktop/pack run dist:mac');
-    expect(wf).toContain('release-tools.mjs assets mac');
-    expect(wf).toContain('needs: [windows, mac]');
-    expect(wf).toMatch(/gh release upload "\$\{GITHUB_REF_NAME\}" mac\/\*\.dmg --clobber/);
+    expect(wf).toContain('runs-on: windows-latest');
+    expect(wf).not.toContain('macos-latest');
+    expect(wf).not.toContain('dist:mac');
+    expect(wf).not.toContain('.dmg');
   });
 
   it('桌面版主进程的运行时依赖（electron-updater）会打进安装包', () => {
