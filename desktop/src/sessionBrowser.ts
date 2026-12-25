@@ -184,6 +184,8 @@ interface Tab {
   shown: boolean;
   /** 不显示时的视口尺寸 */
   size: { width: number; height: number };
+  /** 贴到面板上以后核对排版的定时器（见 checkLayoutSoon） */
+  layoutTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface TaskBrowser {
@@ -1234,6 +1236,21 @@ export class SessionBrowserManager {
     }
   }
 
+  /**
+   * 标签页刚贴到面板上、或者面板换了大小：过一会儿核对页面真的按面板的宽高排版，不对就再清一次视口模拟。
+   * Chromium 会在我们不知道的时候把清掉的模拟放回来（见 TabDriver.cdpShot），那样页面按旧宽度排，面板里只看得到一半。
+   */
+  private checkLayoutSoon(tab: Tab, bounds: Rectangle): void {
+    if (tab.layoutTimer) clearTimeout(tab.layoutTimer);
+    const { width, height } = bounds;
+    tab.layoutTimer = setTimeout(() => {
+      tab.layoutTimer = undefined;
+      if (tab.destroyed || !tab.shown) return;
+      void tab.driver.checkShownLayout(width, height).catch(() => undefined);
+    }, 600);
+    tab.layoutTimer.unref?.();
+  }
+
   /** 按当前场景显示 / 隐藏各标签页。任何一步出错都降级为「不显示」，不让界面崩。 */
   private applyScene(): void {
     const main = this.mainWindowGetter();
@@ -1263,6 +1280,7 @@ export class SessionBrowserManager {
           tab.shown = true;
           // 先贴好真实尺寸再清掉视口模拟，避免页面先按 0 宽度排一遍把滚动位置弄丢
           void tab.driver.setEmulation(null).catch(() => undefined);
+          this.checkLayoutSoon(tab, bounds);
         } else {
           if (tab.shown) {
             try {

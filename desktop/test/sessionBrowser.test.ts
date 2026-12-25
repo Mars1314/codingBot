@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FRAME_PROBE_SCRIPT } from '../src/pageTools';
 import { isLocalAddress, normalizeAddressInput, normalizeHttpUrl, partitionName, SessionBrowserManager, SHARED_PARTITION } from '../src/sessionBrowser';
-import { checkUploadFits, checkUploadPaths } from '../src/tabDriver';
+import { checkUploadFits, checkUploadPaths, TabDriver } from '../src/tabDriver';
 
 // 最小的 Electron 替身：只实现会话浏览器用到的接口，记录窗口尺寸、脚本在哪个 webContents 上跑、视图挂在哪。
 const h = vi.hoisted(() => {
@@ -1037,5 +1037,76 @@ describe('外网网站的登录状态各会话共用，本机和内网地址各�
     await manager.inspect('t_share04', { url: 'http://127.0.0.1:5173/', waitMs: 0, script: 'AUDIT_SCRIPT' });
     const auditWin = h.wins.find((w) => w.webContents._scripts.includes('AUDIT_SCRIPT'));
     expect((auditWin?.opts.webPreferences as { partition?: string } | undefined)?.partition).toBe(partitionName('t_share04'));
+  });
+});
+
+describe('页面按面板的大小排版（不会只显示一半）', () => {
+  beforeEach(() => {
+    h.wins.length = 0;
+    h.views.length = 0;
+    h.page.fn = null;
+    h.cdp.fn = null;
+  });
+  const emulation = (wc: { _cdp: Array<{ method: string; params: unknown }> }) =>
+    wc._cdp
+      .filter((c) => c.method.startsWith('Emulation.'))
+      .map((c) => (c.method === 'Emulation.clearDeviceMetricsOverride' ? 'clear' : `${(c.params as { width: number }).width}x${(c.params as { height: number }).height}`));
+
+  it('截图等不到画面、我们早就不等了，它后来才截完：截完以后按现在该有的样子把视口模拟再设一遍', async () => {
+    const wc = new h.WebContentsView().webContents;
+    const driver = new TabDriver(wc as never);
+    let answer: (v: unknown) => void = () => undefined;
+    h.cdp.fn = (method) =>
+      method === 'Page.captureScreenshot'
+        ? new Promise((r) => {
+            answer = r;
+          })
+        : undefined;
+    // 面板显示着，模型要一张 1280 宽的图；截图期间面板被收起（或被浮层盖住），截图一直等不到画面
+    const shot = driver.captureCdp({ width: 1280, height: 900 }, 50).then(
+      () => 'ok',
+      () => 'timeout',
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await driver.setEmulation({ width: 640, height: 600 });
+    expect(await shot).toBe('timeout');
+    // 收着的时候按面板最后的大小排版，不是截图前的「不模拟」
+    expect(emulation(wc).at(-1)).toBe('640x600');
+    // 面板又打开了
+    await driver.setEmulation(null);
+    expect(emulation(wc).at(-1)).toBe('clear');
+    const before = wc._cdp.length;
+    // 迟到的截图这时才截完：Chromium 会把开始截图时 1280 宽的模拟放回来，我们紧接着再清一次
+    answer({ data: '' });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(wc._cdp.slice(before).map((c) => c.method)).toEqual(['Emulation.clearDeviceMetricsOverride']);
+  });
+
+  it('面板上显示着，页面却没按面板的宽度排版：清掉视口模拟；对得上就什么都不发', async () => {
+    const wc = new h.WebContentsView().webContents;
+    const driver = new TabDriver(wc as never);
+    h.page.fn = (code) => (code === '[innerWidth, innerHeight]' ? [1280, 600] : undefined);
+    expect(await driver.checkShownLayout(640, 600)).toBe(false);
+    expect(wc._cdp.map((c) => c.method)).toContain('Emulation.clearDeviceMetricsOverride');
+    await new Promise((r) => setTimeout(r, 10));
+    h.page.fn = (code) => (code === '[innerWidth, innerHeight]' ? [640, 600] : undefined);
+    const n = wc._cdp.length;
+    expect(await driver.checkShownLayout(640, 600)).toBe(true);
+    expect(wc._cdp.length).toBe(n);
+  });
+
+  it('标签页贴到面板上、面板换了大小以后都核对一次排版，不对就修', async () => {
+    const main = new h.BrowserWindow();
+    const manager = new SessionBrowserManager({ onEvent: () => undefined });
+    manager.bindMainWindow(() => main as never);
+    manager.setScene({ taskId: 't_layout01', visible: true, bounds: { x: 300, y: 60, width: 640, height: 600 } });
+    await manager.act({ taskId: 't_layout01', action: 'open', url: 'http://127.0.0.1:1/', actor: { scope: 'supervisor' } });
+    const wc = h.views[0].webContents;
+    // 页面还按 1280 宽排着（比如被放回了旧的视口模拟）
+    h.page.fn = (code) => (code === '[innerWidth, innerHeight]' ? [1280, 900] : undefined);
+    const n = wc._cdp.length;
+    manager.setScene({ bounds: { x: 280, y: 60, width: 660, height: 600 } });
+    await new Promise((r) => setTimeout(r, 900));
+    expect(wc._cdp.slice(n).map((c) => c.method)).toContain('Emulation.clearDeviceMetricsOverride');
   });
 });

@@ -299,6 +299,8 @@ function parseFsaList(v: unknown): FsaRequest[] {
 export class TabDriver {
   /** 当前的视口模拟（null = 用视图真实尺寸） */
   private emulation: { width: number; height: number } | null = null;
+  /** 正在按指定尺寸截图：截图期间临时用这个尺寸，优先于 emulation */
+  private shotSize: { width: number; height: number } | null = null;
   /** 模型操作期间拦下的选择文件窗口（不让系统窗口弹出来，模型操作不了它） */
   private choosers: FileChooser[] = [];
   private listening = false;
@@ -335,7 +337,8 @@ export class TabDriver {
       }
       this.prepared = false;
       // 重新连上后要把视口模拟补回去
-      if (this.emulation) void this.applyEmulation(this.emulation).catch(() => undefined);
+      const want = this.wantedEmulation();
+      if (want) void this.applyEmulation(want).catch(() => undefined);
     }
     if (!this.prepared) {
       this.prepared = true;
@@ -550,13 +553,37 @@ export class TabDriver {
     if (same) return;
     this.emulation = size ? { ...size } : null;
     if (this.wc.isDestroyed()) return;
-    if (size) await this.applyEmulation(size);
-    else await this.cdp('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+    await this.syncEmulation();
   }
 
   /** 按记下的尺寸再发一次视口模拟（跨站跳转换了渲染进程之后用） */
   async reapplyEmulation(): Promise<void> {
-    if (this.emulation && !this.wc.isDestroyed()) await this.applyEmulation(this.emulation);
+    const want = this.wantedEmulation();
+    if (want && !this.wc.isDestroyed()) await this.applyEmulation(want);
+  }
+
+  /** 页面现在应该按什么尺寸排版：按指定尺寸截图期间用截图的尺寸，否则用记下的模拟（null = 视图真实尺寸） */
+  private wantedEmulation(): { width: number; height: number } | null {
+    return this.shotSize ?? this.emulation;
+  }
+
+  /** 把页面的视口模拟设成现在想要的样子 */
+  private syncEmulation(): Promise<unknown> {
+    const want = this.wantedEmulation();
+    return want ? this.applyEmulation(want) : this.cdp('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+  }
+
+  /**
+   * 显示在面板上时，页面应该正好按视图的宽高排版。对不上（被放回了旧的视口模拟）就清掉模拟，返回 false。
+   * 正在按指定尺寸截图、或者本来就在模拟（没显示）时不管。
+   */
+  async checkShownLayout(width: number, height: number): Promise<boolean> {
+    if (this.wantedEmulation() || this.wc.isDestroyed()) return true;
+    const v = await this.iso<[number, number]>('[innerWidth, innerHeight]', 2000).catch(() => null);
+    if (!Array.isArray(v) || !(v[0] > 0) || !(v[1] > 0)) return true;
+    if (Math.abs(v[0] - width) <= 2 && Math.abs(v[1] - height) <= 2) return true;
+    await this.cdp('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+    return false;
   }
 
   private applyEmulation(size: { width: number; height: number }): Promise<unknown> {
@@ -1156,25 +1183,32 @@ export class TabDriver {
         await this.restorePointer();
       }
     }
-    const prev = this.emulation;
+    const mine = { width: Math.round(Math.max(320, Math.min(2400, size.width))), height: Math.round(Math.max(240, Math.min(2400, size.height))) };
+    this.shotSize = mine;
     try {
-      await this.cdp('Emulation.setDeviceMetricsOverride', {
-        width: Math.round(Math.max(320, Math.min(2400, size.width))),
-        height: Math.round(Math.max(240, Math.min(2400, size.height))),
-        deviceScaleFactor: 1,
-        mobile: false,
-      });
+      await this.syncEmulation();
       await sleep(450);
       return await this.cdpShot(timeoutMs);
     } finally {
-      if (prev) await this.applyEmulation(prev).catch(() => undefined);
-      else await this.cdp('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+      // 截完（或等不到）回到现在该有的样子：截图期间面板可能收起、又打开过，不能按开始截图前的样子还原
+      if (this.shotSize === mine) this.shotSize = null;
+      await this.syncEmulation().catch(() => undefined);
       await this.restorePointer();
     }
   }
 
   private async cdpShot(timeoutMs: number): Promise<Shot> {
-    const r = await this.cdp<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 72 }, timeoutMs);
+    this.ensureDebugger();
+    const sent = this.wc.debugger.sendCommand('Page.captureScreenshot', { format: 'jpeg', quality: 72 }) as Promise<{ data: string }>;
+    // Chromium 截完图会把「开始截图那一刻」的视口模拟原样放回去。面板收起、被浮层盖住时截图一直等不到画面，
+    // 我们早就不等了；等面板再打开、它终于截完，中途清掉的模拟又被放了回来，页面按截图时的宽度排版，
+    // 面板里只看得到一半（实测：清掉 1280 宽的模拟以后，迟到的截图一完成，页面又回到 1280 宽）。
+    // 所以截图不管什么时候回来，回来以后都把模拟按现在想要的样子再设一遍。
+    const resync = () => {
+      if (!this.wc.isDestroyed()) void this.syncEmulation().catch(() => undefined);
+    };
+    sent.then(resync, resync);
+    const r = await withTimeout(sent, timeoutMs, tr('页面调用 {method} ', { method: 'Page.captureScreenshot' }));
     const img = nativeImage.createFromBuffer(Buffer.from(r.data, 'base64'));
     if (img.isEmpty()) throw new BrowserActionError(tr('截图失败：拿到的是空图'), 502);
     const { width, height } = img.getSize();
