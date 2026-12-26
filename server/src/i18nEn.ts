@@ -141,6 +141,7 @@ export const EN: Record<string, Entry> = {
   // ---------- 审批卡片 ----------
   '{s}\n…（共 {n} 个字符，已截断）': '{s}\n… ({n} characters in total, truncated)',
   '运行命令：{p}': 'Run command: {p}',
+  '操控电脑：{what}': 'Computer use: {what}',
   '写入文件 {p}': 'Write file {p}',
   '--- 原文\n{p}\n+++ 改为\n{p1}': '--- before\n{p}\n+++ after\n{p1}',
   '修改文件 {p}（{n} 处）': (p) => `Edit file ${p.p} (${p.n} ${n(p.n) === 1 ? 'change' : 'changes'})`,
@@ -288,6 +289,7 @@ export const EN: Record<string, Entry> = {
   '{label} 必须是 true 或 false': '{label} must be true or false',
   '设置文件 {paths} 内容不合法：{message}': 'The settings file {paths} is invalid: {message}',
   '主动帮忙的设置格式不对': 'The proactive-help settings are malformed',
+  '操控电脑的设置格式不对': 'Computer use settings are malformed',
 
   // ---------- 定时任务、主动帮忙 ----------
   '定时任务要有名字': 'The scheduled task needs a name',

@@ -1,5 +1,5 @@
 import { CUSTOM_API_TYPES, PERMISSION_MODES, PROXY_MODES, TASK_MODES, THINKING_LEVELS, UI_LANGUAGES } from '../types.js';
-import type { CustomModel, CustomProvider, ModelRef, PermissionMode, ProactiveSettings, ProxyMode, ProxySettings, Settings, TaskMode, ThinkingLevel, UiLanguage } from '../types.js';
+import type { ComputerUseSettings, CustomModel, CustomProvider, ModelRef, PermissionMode, ProactiveSettings, ProxyMode, ProxySettings, Settings, TaskMode, ThinkingLevel, UiLanguage } from '../types.js';
 import { paths } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
@@ -31,6 +31,7 @@ export const DEFAULT_SETTINGS: Settings = {
   proxy: { mode: 'system', url: null },
   language: 'en',
   proactive: { ...DEFAULT_PROACTIVE },
+  computerUse: { enabled: false },
 };
 
 /** 代理地址：只认 http / https（底层 undici 只支持这两种），可以带用户名密码 */
@@ -247,7 +248,15 @@ export function validateSettings(input: unknown, opts: ValidateOptions = {}): Se
     proxy: validateProxy(merged.proxy),
     language: validateLanguage(merged.language),
     proactive: validateProactive(merged.proactive),
+    computerUse: validateComputerUse(merged.computerUse),
   };
+}
+
+/** 操控电脑：缺省关 */
+export function validateComputerUse(v: unknown): ComputerUseSettings {
+  if (v === undefined || v === null) return { enabled: false };
+  if (!isObject(v)) throw new SettingsError(tr('操控电脑的设置格式不对'));
+  return { enabled: bool(v.enabled, false, 'computerUse.enabled') };
 }
 
 /** 主动帮忙：总开关缺省关；只改其中几项时其余沿用缺省 */

@@ -16,7 +16,22 @@ const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '../src');
 const CJK = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
 const SKIP_FILES = new Set(['i18n.ts', 'i18nEn.ts']);
 /** 这些函数里的中文本来就不翻译 */
-const SKIP_FNS = new Set(['seedEmbedTask', 'runEmbedShot', 'formatSnapshot', 'itemLine', 'diffSnapshots', 'formatChanges', 'snapshotScript', 'locateScript']);
+const SKIP_FNS = new Set([
+  'seedEmbedTask',
+  'runEmbedShot',
+  'formatSnapshot',
+  'itemLine',
+  'diffSnapshots',
+  'formatChanges',
+  'snapshotScript',
+  'locateScript',
+  // 操控电脑给模型看的窗口列表、控件列表、变化（帮手程序写的那部分本来就是中文）
+  'windowLine',
+  'formatWindows',
+  'snapshotText',
+  'methodNote',
+  'formatOutcome',
+]);
 const LOG_CALLS = new Set(['log', 'logLine', 'writeLog']);
 const LOG_METHODS = new Set(['write', 'warn', 'error', 'info', 'debug', 'log']);
 

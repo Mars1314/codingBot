@@ -45,12 +45,14 @@ export class TaskManager {
     mode?: TaskMode;
     workspace?: WorkspaceChoice;
     external?: boolean;
+    /** 不是用户发的（定时任务到点建的任务） */
+    auto?: boolean;
   }): Promise<TaskRunner> {
     const runner = await TaskRunner.create(this.deps, { ...input, permissionMode: input.permissionMode ?? 'auto-edit' });
     this.runners.set(runner.task.id, runner);
     try {
       if (input.external) await runner.initExternal(input.prompt);
-      else await runner.send(input.prompt, input.attachmentIds ?? []);
+      else await runner.send(input.prompt, input.attachmentIds ?? [], { auto: input.auto === true });
     } catch (e) {
       this.runners.delete(runner.task.id);
       await this.deps.store.delete(runner.task.id);
@@ -60,6 +62,10 @@ export class TaskManager {
     return runner;
   }
 
+  /** 设置里改了会影响工具列表的开关（操控电脑）：所有任务下一轮重建会话 */
+  toolsChanged(): void {
+    for (const r of this.runners.values()) r.markMemoryDirty();
+  }
   /** 项目记忆改了，让这个项目下的任务在下一轮带上新内容 */
   memoryChanged(projectPath: string): void {
     const k = projectKey(projectPath);

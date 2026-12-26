@@ -6,12 +6,13 @@ import type { CustomApiType, CustomModel, CustomProvider, MemoryItem, ModelRef, 
 import { ModelPicker } from './ModelPicker';
 import { Icon } from './Icon';
 import { ProactiveTab } from './ProactiveTab';
+import { ComputerTab } from './ComputerTab';
 
 import { LANGUAGES, N, getLang, setLang, tr, trx, useLang } from '../i18n';
 import type { Lang } from '../i18n';
 import { desktop, isDesktop } from '../platform';
 import { restartToUpdate, updateStatusText, useUpdateState } from '../update';
-type Tab = 'models' | 'keys' | 'custom' | 'network' | 'memory' | 'proactive' | 'about';
+type Tab = 'models' | 'keys' | 'custom' | 'network' | 'memory' | 'proactive' | 'computer' | 'about';
 const TABS: Array<[Tab, string]> = [
   ['models', N('模型')],
   ['keys', N('密钥')],
@@ -19,6 +20,7 @@ const TABS: Array<[Tab, string]> = [
   ['network', N('网络')],
   ['memory', N('记忆')],
   ['proactive', N('定时与主动')],
+  ['computer', N('操控电脑')],
   ['about', N('关于')],
 ];
 
@@ -928,6 +930,8 @@ export function SettingsDialog() {
             <CustomTab />
           ) : tab === 'network' ? (
             <NetworkTab />
+          ) : tab === 'computer' ? (
+            <ComputerTab />
           ) : tab === 'proactive' ? (
             <ProactiveTab />
           ) : tab === 'about' ? (

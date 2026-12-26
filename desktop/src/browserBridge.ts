@@ -35,6 +35,8 @@ interface ShotBody {
 interface BridgeOptions {
   /** 会话浏览器管理器；不传时桥只能做无状态的打开和审计（测试/降级用） */
   browsers?: SessionBrowserManager;
+  /** 操控电脑（Windows）：不传就没有 /computer */
+  computer?: { handle(body: unknown): Promise<{ status: number; body: Record<string, unknown> }> };
 }
 
 /** 输入的文字可能比较长（一段文案、一份 JSON），放宽到 64KB */
@@ -624,7 +626,7 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
       res.end(text);
     };
 
-    const ROUTES = ['/shot', '/act', '/audit', '/state', '/close', '/actions'];
+    const ROUTES = ['/shot', '/act', '/audit', '/state', '/close', '/actions', '/computer'];
     if (req.method !== 'POST' || !ROUTES.includes(String(req.url))) return send(404, { error: tr('没有这个接口') });
     if (req.headers['x-bridge-token'] !== token) return send(403, { error: tr('令牌不对') });
 
@@ -636,6 +638,11 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
           parsed = JSON.parse(raw) as ShotBody;
         } catch {
           return send(400, { error: tr('请求体不是合法 JSON') });
+        }
+        if (req.url === '/computer') {
+          if (!opts.computer) return send(503, { error: tr('这个版本没有操控电脑') });
+          const out = await opts.computer.handle(parsed);
+          return send(out.status, out.body);
         }
         const browsers = opts.browsers;
         if (req.url === '/actions') {

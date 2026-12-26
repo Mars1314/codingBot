@@ -125,6 +125,22 @@ export const settings: Record<string, Entry> = {
   '界面语言': 'Language',
   '设置': 'Settings',
   '关闭设置': 'Close settings',
+  // 操控电脑
+  '操控电脑': 'Computer use',
+  '让码班操控这台电脑上的软件': 'Let Maban use the programs on this computer',
+  '打开后，班头和工人能读桌面软件窗口里的控件、点按钮、填表、按快捷键、截图，在几个软件之间搬数据（Office、WPS、记事本、资源管理器、各种客户端）。网页仍然用内置浏览器，文件和命令仍然走原来的工具。':
+    'When on, the lead and workers can read the controls in desktop program windows, click buttons, fill in forms, press shortcuts, take screenshots and move data between programs (Office, WPS, Notepad, File Explorer and other apps). Web pages still go through the built-in browser, and files and commands still use their own tools.',
+  '只有 Windows 上的码班桌面版能用。': 'Only available in the Maban desktop app on Windows.',
+  '先用控件自己的接口：不动鼠标，窗口在后面也能点；有些老式程序会因此被切到前台，你正在用电脑时码班会马上把前台还给你。不行才用真鼠标键盘；要用真鼠标键盘时，你正在用电脑就先等一下。':
+    "It uses each control's own interface first: no mouse movement, and it works on windows behind others. Some older programs come to the front when this happens; if you are using the computer, Maban gives the foreground back right away. Only when that fails does it use the real mouse and keyboard, and then it waits if you are using the computer.",
+  '列窗口、读控件、截图不用审批；别的操作按任务的权限模式：「每次询问」和「自动编辑」下会先问你，点「本任务内都允许」后这个任务里不再问。':
+    'Listing windows, reading controls and taking screenshots need no approval. Other actions follow the task\'s permission mode: with "Ask every time" or "Auto-edit" it asks you first, and after "Allow for this task" it stops asking in that task.',
+  '发送、删除、付款、提交这类撤不回的操作，每次都会在对话里请你点「允许」，不管任务是什么权限模式。': 'Anything that can\'t be undone, such as sending, deleting, paying or submitting, asks you to click "Allow" in the conversation every time, whatever the task\'s permission mode.',
+  '码班自己的窗口、命令行、密码管理器、系统安全设置不让操作。': "Maban's own windows, command lines, password managers and system security settings are off limits.",
+  '操作时屏幕上方有一条提示，要点的地方会亮一圈。按 Ctrl+Alt+Esc 或点提示上的「停止」随时停下，你在对话里回复以后才会继续。':
+    'While it works, a bar at the top of the screen says so, and the spot it is about to click lights up. Press Ctrl+Alt+Esc or click "Stop" on the bar to stop at any time; it continues only after you reply in the conversation.',
+  '截图只截被操作的那个窗口，只在任务用的模型能看图时才发给模型服务商；读到的控件文字一样会发给模型。':
+    "Screenshots show only the window being operated and go to the model provider only when the task's model can see images. The control text it reads goes to the model as well.",
   // 定时与主动
   '定时与主动': 'Schedules & proactive',
   '主动帮忙': 'Proactive help',

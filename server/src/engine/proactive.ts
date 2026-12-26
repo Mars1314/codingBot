@@ -557,8 +557,9 @@ export class JobEngine {
     if (runner && (isBusy(runner.task.status) || runner.isBusy())) return busyLater();
     try {
       const prompt = runPrompt(j, why, now);
+      // auto：到点替用户发的话不算用户说话（用户叫停了操控电脑，定时任务不能替用户解除）
       if (runner) {
-        await runner.send(prompt);
+        await runner.send(prompt, [], { auto: true });
       } else {
         if (!settings.supervisor || !settings.worker) throw new Error(tr('还没选默认的班头和工人模型'));
         const created = await this.deps.manager.create({
@@ -568,6 +569,7 @@ export class JobEngine {
           worker: settings.worker,
           permissionMode: 'full',
           mode: settings.mode ?? 'crew',
+          auto: true,
         });
         j.taskId = created.task.id;
       }

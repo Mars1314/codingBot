@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const out = path.resolve(process.argv[2] ?? path.join(root, 'desktop', 'pack', 'stage'));
-for (const p of ['server/dist/index.js', 'web/dist/index.html', 'desktop/dist/main.js']) {
+// Windows 版还要有「操控电脑」的帮手（desktop/native/build.mjs 编译）：编译机上缺 csc.exe 时它只警告、不报错，在这里拦下，免得发出去的版本用不了操控电脑
+const required = ['server/dist/index.js', 'web/dist/index.html', 'desktop/dist/main.js', ...(process.platform === 'win32' ? ['desktop/dist/native/maban-uia.exe'] : [])];
+for (const p of required) {
   if (!existsSync(path.join(root, p))) throw new Error(`缺少 ${p}，请先 npm run build`);
 }
 rmSync(out, { recursive: true, force: true });

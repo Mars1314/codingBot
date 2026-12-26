@@ -12,6 +12,7 @@ import { startBrowserBridge } from './browserBridge.js';
 import { SessionBrowserManager } from './sessionBrowser.js';
 import type { SessionBrowserEvent } from './sessionBrowser.js';
 import { PresenceTracker, foregroundTitle } from './presence.js';
+import { ComputerOverlay, ComputerUse, UiaHelper, helperPath } from './computer.js';
 
 import { getLang, isLang, onLangChange, readSavedLang, setLang, tr } from './i18n.js';
 import { autoUpdater } from 'electron-updater';
@@ -128,6 +129,17 @@ function showError(message: string) {
 let browserBridge: BridgeHandle | null = null;
 /** 会话浏览器：每个任务一个可见窗口，切会话跟着切 */
 let browsers: SessionBrowserManager | null = null;
+/** 操控电脑（Windows）：设置里打开以后，班头和工人能操作桌面上的软件 */
+let computer: ComputerUse | null = null;
+let computerEnabled: { at: number; on: boolean } = { at: 0, on: false };
+
+/** 设置里有没有打开「操控电脑」：每次操作前问一下服务端（3 秒内的结果直接用） */
+async function computerUseEnabled(): Promise<boolean> {
+  if (Date.now() - computerEnabled.at < 3000) return computerEnabled.on;
+  const s = await api<{ computerUse?: { enabled?: boolean } }>('/api/settings');
+  computerEnabled = { at: Date.now(), on: s?.computerUse?.enabled === true };
+  return computerEnabled.on;
+}
 
 /** 把浏览器的一步操作记进任务：浏览器面板的操作记录按它显示，刷新页面、重启后也看得到 */
 async function reportBrowserAction(ev: SessionBrowserEvent): Promise<void> {
@@ -165,7 +177,14 @@ async function ensureBrowserBridge(): Promise<void> {
     });
     browsers.bindMainWindow(() => win);
     // 操作记录统一由会话浏览器管理器的 onEvent 上报（单一来源，避免同一动作记录两遍）
-    browserBridge = await startBrowserBridge({ browsers });
+    const overlay = new ComputerOverlay((how) => computer?.stop(how));
+    computer = new ComputerUse(new UiaHelper(helperPath(__dirname)), {
+      enabled: computerUseEnabled,
+      // 码班自己的窗口（主窗口、浏览器面板、提示条）都属于这些进程
+      ownPids: () => [process.pid, ...app.getAppMetrics().map((m) => m.pid)],
+      overlay,
+    });
+    browserBridge = await startBrowserBridge({ browsers, computer });
     mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(
       path.join(DATA_DIR, 'browser-bridge.json'),
@@ -1316,6 +1335,7 @@ if (gotSingleLock) {
 
   // 退出时收掉内置浏览器桥，并删掉发现文件，避免留下能连的端口
   app.on('will-quit', () => {
+    computer?.dispose();
     cleanupSyncAndHandles();
   });
 

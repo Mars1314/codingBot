@@ -76,12 +76,17 @@ export interface Settings {
   language?: UiLanguage;
   /** 主动帮忙：看用户在做什么、回来时主动提建议。缺省关（老设置里没有这个字段） */
   proactive?: ProactiveSettings;
+  /** 操控电脑（Windows 桌面版）：班头和工人能操作这台电脑上的桌面软件。缺省关 */
+  computerUse?: ComputerUseSettings;
 }
 
 /**
  * 主动帮忙的开关和节奏。watch 是总开关：关着时不截屏、不读窗口标题、用户回来时不提建议（定时任务照常跑）。
  * screenshot：开着 watch 时附上屏幕截图（发给模型服务商）；awayMinutes：多久没碰鼠标键盘算离开；quietMinutes：两次主动建议至少隔多久。
  */
+export interface ComputerUseSettings {
+  enabled: boolean;
+}
 export interface ProactiveSettings {
   watch: boolean;
   screenshot: boolean;
@@ -313,7 +318,8 @@ export interface ApprovalInfo {
   id: string;
   runId: string;
   tool: string;
-  kind: 'edit' | 'bash' | 'other';
+  /** confirm：操控电脑时撤不回的一步（发送、删除、付款），每次都要用户点 */
+  kind: 'edit' | 'bash' | 'other' | 'confirm';
   summary: string;
   detail: string;
   createdAt: number;

@@ -38,6 +38,7 @@ export type {
   JobRecord,
   JobSchedule,
   ProactiveSettings,
+  ComputerUseSettings,
   Suggestion,
   SuggestionAction,
 } from '../../server/src/types';

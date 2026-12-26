@@ -68,6 +68,7 @@ export class Services {
 
   async saveSettings(input: unknown): Promise<Settings> {
     const prevProxy = JSON.stringify(this.settings?.proxy ?? null);
+    const prevComputer = this.settings?.computerUse?.enabled === true;
     const saved = await this.settingsStore.save(restoreProxyPassword(input, this.settings), {
       reservedProviderIds: this.models.builtinProviderIds(),
       current: this.settings,
@@ -78,6 +79,8 @@ export class Services {
     this.scheduler.refresh();
     this.workerPool.refresh();
     if (this.networkManaged && JSON.stringify(saved.proxy ?? null) !== prevProxy) await this.applyNetwork();
+    // 操控电脑开关变了：各任务下一轮重建会话，工具列表跟着变
+    if ((saved.computerUse?.enabled === true) !== prevComputer) this.manager?.toolsChanged();
     return saved;
   }
 

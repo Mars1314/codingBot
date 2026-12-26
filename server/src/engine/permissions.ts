@@ -20,8 +20,18 @@ const READ_TOOLS = new Set([
 const EDIT_TOOLS = new Set(['edit', 'write']);
 const BASH_TOOLS = new Set(['bash', 'powershell']);
 
-export function toolKind(name: string): ToolKind {
+/** 操控电脑里只看不动的动作（列窗口、读控件、截图、等待）按读文件处理，不弹审批 */
+const COMPUTER_READ = new Set(['windows', 'snapshot', 'screenshot', 'wait']);
+/** 操控电脑 launch 一个 .exe 等于运行程序：按命令审批（「本任务内都允许」操控电脑不包括它） */
+const RUNS_PROGRAM = /\.(exe|com|scr|pif)\s*$/i;
+
+export function toolKind(name: string, input?: unknown): ToolKind {
   if (READ_TOOLS.has(name)) return 'read';
+  if (name === 'computer' && input && typeof input === 'object') {
+    const a = input as Record<string, unknown>;
+    if (COMPUTER_READ.has(String(a.action))) return 'read';
+    if (a.action === 'launch' && typeof a.app === 'string' && RUNS_PROGRAM.test(a.app)) return 'bash';
+  }
   if (EDIT_TOOLS.has(name)) return 'edit';
   if (BASH_TOOLS.has(name)) return 'bash';
   return 'other';
@@ -38,6 +48,14 @@ export function needsApproval(mode: PermissionMode, kind: ToolKind): boolean {
   if (mode === 'full' || kind === 'read') return false;
   if (mode === 'auto-edit') return kind !== 'edit';
   return true;
+}
+
+/**
+ * 「本任务内都允许」放行的是哪一类：改文件、运行命令各算一类；别的工具按工具名各算一类
+ * （在浏览器、操控电脑的审批上点了它，不会连运行命令也一起放行）。
+ */
+export function approvalBucket(kind: ToolKind | ApprovalInfo['kind'], tool: string): string {
+  return kind === 'edit' ? 'edit' : kind === 'bash' ? 'bash' : `tool:${tool}`;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? tr('{s}\n…（共 {n} 个字符，已截断）', { s: s.slice(0, n), n: s.length }) : s);
@@ -64,6 +82,14 @@ export function describeToolCall(name: string, input: unknown): Pick<ApprovalInf
       summary: tr('在浏览器里上传 {names}{more}', { names, more: list.length > 3 ? tr('等 {n} 个', { n: list.length }) : '' }),
       detail: clip([...list, '', str(input)].join('\n'), 3000),
     };
+  }
+  if (name === 'computer') {
+    // 撤不回的一步：桌面版写好了一句话说明和详情
+    if (typeof a.confirmSummary === 'string') return { summary: a.confirmSummary, detail: clip(str(a.confirmDetail), 3000) };
+    const what = [a.action, typeof a.ref === 'number' ? `[${a.ref}]` : '', typeof a.keys === 'string' ? a.keys : '', typeof a.app === 'string' ? a.app : '']
+      .filter(Boolean)
+      .join(' ');
+    return { summary: tr('操控电脑：{what}', { what: String(a.intent ?? '') || what }), detail: clip(str(input), 3000) };
   }
   if (name === 'edit') {
     const edits = Array.isArray(a.edits) ? a.edits : [a];

@@ -39,7 +39,9 @@ function memoryStore(initial: JobRecord[] = []) {
 interface FakeRunner {
   task: { id: string; title: string; status: string; projectPath: string; updatedAt: number };
   sent: string[];
-  send: (p: string) => Promise<void>;
+  /** send 的第三个参数：定时任务替用户发的要标成 auto */
+  sendOpts: unknown[];
+  send: (p: string, ids?: string[], opts?: unknown) => Promise<void>;
   /** 状态已经是空闲、这一轮还在收尾 */
   finishing: Promise<void> | null;
   isBusy: () => boolean;
@@ -53,9 +55,11 @@ function fakeManager(clock: () => number) {
     const r: FakeRunner = {
       task: { id, title, status, projectPath, updatedAt: clock() },
       sent: [],
-      send: async (p) => {
+      sendOpts: [],
+      send: async (p, _ids, opts) => {
         if (r.finishing) throw new TaskBusyError('还在收尾');
         r.sent.push(p);
+        r.sendOpts.push(opts);
         r.task.status = 'running';
       },
       finishing: null,
@@ -209,7 +213,8 @@ describe('定时任务：什么时候看、怎么做', () => {
     t.engine.tick();
     await t.engine.idle();
     expect(t.m.created).toHaveLength(1);
-    expect(t.m.created[0]).toMatchObject({ projectPath: project, permissionMode: 'full', mode: 'solo' });
+    // auto：到点替用户发的话不算用户说话（用户叫停了操控电脑，定时任务不能替用户解除）
+    expect(t.m.created[0]).toMatchObject({ projectPath: project, permissionMode: 'full', mode: 'solo', auto: true });
     expect(String(t.m.created[0].prompt)).toContain('【定时任务】昨天的提交小结');
     const running = t.engine.get(j.id)!;
     expect(running.state).toBe('running');
@@ -229,6 +234,7 @@ describe('定时任务：什么时候看、怎么做', () => {
     expect(t.m.created).toHaveLength(1);
     expect(runner.sent).toHaveLength(2);
     expect(runner.sent[1]).toContain('上一次');
+    expect(runner.sendOpts.at(-1)).toEqual({ auto: true });
   });
 
   it('会话状态已经是空闲、这一轮还在收尾：等它收完再发；发的时候说正在忙就过会儿再看，不算出错', async () => {

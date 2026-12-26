@@ -33,6 +33,7 @@ import type { WorkOrderInput } from './dispatchWorker.js';
 import { describeActualChanges } from './dispatchWorker.js';
 import { resolveProxy, testConnectivity } from './network.js';
 import { createBrowserTool } from './browserTool.js';
+import { createComputerTool } from './computerTool.js';
 import type { UploadScope } from './uploadPaths.js';
 import { closePlan } from './planClose.js';
 import { workerBudgetHint } from './promptsWorker.js';
@@ -46,7 +47,7 @@ import { appendNote, ensureProjectNotes, listTools, notesSection, readProjectNot
 import { checksSection, readCheckStore, recordCheckRun } from '../storage/checkCommands.js';
 import type { CheckRun } from '../storage/checkCommands.js';
 import type { ModelService } from './modelService.js';
-import { denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
+import { approvalBucket, denyReason, describeToolCall, needsApproval, toolKind } from './permissions.js';
 import { DEFAULT_PI_RETRY, assistantText, bashExitCode, lastAssistantError, makeLoader, makeSettingsManager, progressMark, toolPreview, toolResultText } from './pi.js';
 import type { InlineExtensions, PiSession } from './pi.js';
 import {
@@ -109,6 +110,7 @@ const SUPERVISOR_TOOLS = [
   'wait_workers',
   // 验收用：打开页面、点一遍流程、看截图。浏览器不改项目文件，和 inspect_page 一样属于验收工具
   'browser',
+  'computer',
   'run_check',
   'inspect_page',
   'review_delivery',
@@ -136,6 +138,7 @@ const SUPERVISOR_SOLO_TOOLS = [
   'find',
   'ls',
   'browser',
+  'computer',
   'run_check',
   'inspect_page',
   'review_delivery',
@@ -152,6 +155,8 @@ const SUPERVISOR_SOLO_TOOLS = [
 export function supervisorToolsFor(mode: 'crew' | 'solo' | undefined): string[] {
   return mode === 'solo' ? SUPERVISOR_SOLO_TOOLS : SUPERVISOR_TOOLS;
 }
+/** 带队的班头也要按权限模式审批的工具：操控电脑会改别的软件里的东西，和工人、单干班头一样问 */
+const CREW_GATED_TOOLS: ReadonlySet<string> = new Set(['computer']);
 
 import { briefArgs, composeResumeBrief } from './resumeBrief.js';
 import { tr } from '../i18n.js';
@@ -161,7 +166,7 @@ export { composeResumeBrief };
  * 打工模型的工具白名单：browser / inspect_page 是 customTools 挂的自定义工具，
  * 名字也必须写在这里，否则 pi 会把它们过滤掉，工人就以为没有浏览器。
  */
-const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'browser', 'inspect_page'];
+const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'browser', 'computer', 'inspect_page'];
 const ABORT_WAIT_MS = 15000;
 /**
  * 上游因为「思考参数格式」拒绝后的补做提示。
@@ -266,10 +271,12 @@ export class TaskRunner {
     return composeResumeBrief({ title: this.task.title, progress: p, openSteps: open });
   }
   private readonly pending = new Map<string, PendingApproval>();
+  /** 用户最近一次在这个任务里发消息（或点继续）的时间：操控电脑被叫停后，用户再说话才能继续。定时任务替用户发的不算 */
+  private lastUserMessageAt = 0;
   /** 正在处理的定时任务提议（防连点建出两个） */
   private readonly resolvingJobs = new Set<string>();
-  /** "本任务内同类操作都允许"，任务对象存在期间有效 */
-  private readonly allowedKinds = new Set<'edit' | 'bash'>();
+  /** "本任务内同类操作都允许"（edit / bash / tool:工具名，见 approvalBucket），任务对象存在期间有效 */
+  private readonly allowedKinds = new Set<string>();
   /** pi 自带的那层重试：默认 5 次、2 秒起、单次最长 60 秒 */
   private readonly piSettings: ReturnType<typeof makeSettingsManager>;
   /** 主模型的重试上报器：pi 自带重试和我们的续做共用，保证 recovered / gave_up 只发一次 */
@@ -449,6 +456,8 @@ export class TaskRunner {
     // 和 send() 走同一套登记：不登记的话这一轮点不了中止、还能被再发一条消息并行跑第二轮，
     // HTTP 请求也会一直挂到整轮跑完
     if (this.isBusy()) throw new TaskBusyError(tr('这一轮还在跑，等它结束再点继续'));
+    // 用户点了「继续」也算用户发了话：叫停的操控电脑可以接着用
+    this.lastUserMessageAt = Date.now();
     const where = this.progressSnapshot().orderTitle ?? this.openSteps()[0] ?? tr('上次的位置');
     this.current = this.run(this.buildResumeBrief(), [], { displayText: tr('继续（接着做：{where}）', { where }) }).finally(() => {
       this.current = null;
@@ -578,17 +587,20 @@ export class TaskRunner {
     }
   }
 
-  async send(text: string, attachmentIds: string[] = []): Promise<void> {
+  /** opts.auto：不是用户发的（定时任务到点替用户发的），不算用户说了话 */
+  async send(text: string, attachmentIds: string[] = [], opts: { auto?: boolean } = {}): Promise<void> {
     const t = this.task;
     const attached = attachmentIds.length > 0 ? await this.takeAttachments(attachmentIds) : [];
     if (this.aborting) throw new TaskBusyError(tr('正在中止本轮任务'));
     if (this.current) {
       if ((t.status !== 'running' && t.status !== 'waiting') || !this.session) throw new TaskBusyError(tr('任务正在排队或启动，暂时不能发送消息'));
+      if (!opts.auto) this.lastUserMessageAt = Date.now();
       await this.emit({ t: 'user', text, ...(attached.length > 0 ? { attachments: attached } : {}) });
       const payload = await this.attachmentPayload(attached, text);
       await this.session.steer(payload.text, payload.images);
       return;
     }
+    if (!opts.auto) this.lastUserMessageAt = Date.now();
     this.current = this.run(text, attached).finally(() => {
       this.current = null;
     });
@@ -688,12 +700,13 @@ export class TaskRunner {
     const fb = feedback?.trim().slice(0, 1000) || undefined;
     void this.emit({ t: 'approval_resolved', id, decision, ...(fb ? { feedback: fb } : {}) });
     p.resolve({ decision, feedback: fb });
-    if (decision === 'allow_task') {
-      const kind = p.info.kind === 'edit' ? 'edit' : 'bash';
-      this.allowedKinds.add(kind);
+    // 操控电脑里撤不回的一步每次都要用户点，「本任务内都允许」也只算这一次
+    if (decision === 'allow_task' && p.info.kind !== 'confirm') {
+      const bucket = approvalBucket(p.info.kind, p.info.tool);
+      this.allowedKinds.add(bucket);
       // 同类的其它待审批请求一并放行
       for (const [otherId, o] of [...this.pending]) {
-        if ((o.info.kind === 'edit' ? 'edit' : 'bash') === kind) this.resolveApproval(otherId, 'allow');
+        if (o.info.kind !== 'confirm' && approvalBucket(o.info.kind, o.info.tool) === bucket) this.resolveApproval(otherId, 'allow');
       }
     }
     if (this.pending.size === 0 && this.task.status === 'waiting') void this.setStatus('running');
@@ -1272,6 +1285,8 @@ export class TaskRunner {
       imagesOk: () => this.toolImagesOk('supervisor'),
       uploadScope: () => this.uploadScope(),
     });
+    // 操控电脑：用户在设置里打开了才给（开关变了会重建会话）
+    const computer = this.computerTool('supervisor', () => tr('班头'));
     const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
     const noteProject = createNoteProjectTool({ projectPath: () => this.task.projectPath });
     const proposeSchedule = createProposeScheduleTool({ propose: (job) => this.emit({ t: 'job_proposal', id: newId('jp_'), job }) });
@@ -1306,15 +1321,23 @@ export class TaskRunner {
       thinkingLevel: ref.thinkingLevel,
       tools: supervisorToolsFor(this.task.mode),
       customTools: (solo
-        ? [browser, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]
-        : [dispatch, dispatchBatch, waitWorkers, browser, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]) as never,
+        ? [browser, ...computer, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]
+        : [dispatch, dispatchBatch, waitWorkers, browser, ...computer, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
         await this.systemPrompt(basePrompt, SUPERVISOR_MEMORY_HINT),
         solo
           ? [this.secretGuard(), this.permissionGate('supervisor'), this.fileCoordGate(), this.thinkingCompat('supervisor'), this.toolImageCompat('supervisor'), this.contextTrim()]
-          : [this.secretGuard(), this.deliveryGate(), this.fileCoordGate(), this.thinkingCompat('supervisor'), this.toolImageCompat('supervisor'), this.contextTrim()],
+          : [
+              this.secretGuard(),
+              this.deliveryGate(),
+              this.permissionGate('supervisor', CREW_GATED_TOOLS),
+              this.fileCoordGate(),
+              this.thinkingCompat('supervisor'),
+              this.toolImageCompat('supervisor'),
+              this.contextTrim(),
+            ],
       ),
       settingsManager: this.piSettings,
       sessionManager,
@@ -1556,16 +1579,20 @@ export class TaskRunner {
     };
   }
 
-  /** 权限审批：在打工模型和单干班头的工具执行前拦截，按任务当前的权限模式决定放行还是问用户 */
-  private permissionGate(runId: string): InlineExtensions[number] {
+  /**
+   * 权限审批：在打工模型和单干班头的工具执行前拦截，按任务当前的权限模式决定放行还是问用户。
+   * only：只管这几个工具（带队的班头只给操控电脑把关，它别的工具本来就不改东西）。
+   */
+  private permissionGate(runId: string, only?: ReadonlySet<string>): InlineExtensions[number] {
     return {
       name: 'codingbot-permissions',
       hidden: true,
       factory: (pi) => {
         pi.on('tool_call', async (event) => {
-          const kind = toolKind(event.toolName);
+          if (only && !only.has(event.toolName)) return undefined;
+          const kind = toolKind(event.toolName, event.input);
           if (!needsApproval(this.task.permissionMode, kind)) return undefined;
-          if (this.allowedKinds.has(kind === 'edit' ? 'edit' : 'bash')) return undefined;
+          if (this.allowedKinds.has(approvalBucket(kind, event.toolName))) return undefined;
           const r = await this.requestApproval(runId, event.toolName, kind === 'read' ? 'other' : kind, event.input);
           return r.decision === 'deny' ? { block: true, reason: denyReason(r.feedback) } : undefined;
         });
@@ -1788,6 +1815,31 @@ export class TaskRunner {
     return result;
   }
 
+  /**
+   * 操控电脑的工具：设置里打开了才给（返回空数组就是没有）。
+   * 撤不回的一步（发送、删除、付款）不管什么权限模式都请用户在对话里点一下。
+   */
+  private computerTool(scope: 'supervisor' | 'worker', actorLabel: () => string, runId?: string): unknown[] {
+    if (this.deps.getSettings().computerUse?.enabled !== true) return [];
+    const t = this.task;
+    const approvalRun = runId ?? 'supervisor';
+    return [
+      createComputerTool({
+        taskId: () => t.id,
+        scope: () => (runId ? { scope, runId } : { scope }),
+        actorLabel,
+        saveShot: (taskId, png, name) => this.saveBrowserShot(taskId, png, name),
+        onEvent: (e: UiEvent) => void this.emit(e),
+        imagesOk: () => this.toolImagesOk(scope),
+        userMessageAt: () => this.lastUserMessageAt,
+        confirm: async (summary, detail) => {
+          const r = await this.requestApproval(approvalRun, 'computer', 'confirm', { confirmSummary: summary, confirmDetail: detail });
+          return { allowed: r.decision !== 'deny', ...(r.feedback ? { feedback: r.feedback } : {}) };
+        },
+      }),
+    ];
+  }
+
   /** 内置浏览器的截图存成任务附件；工人和单干班头共用 */
   private async saveBrowserShot(taskId: string, png: Buffer, name: string): Promise<AttachmentMeta> {
     const staged = await this.deps.attachments.saveToStaging(png, name);
@@ -1817,6 +1869,7 @@ export class TaskRunner {
           imagesOk: () => this.toolImagesOk('worker'),
           uploadScope: () => this.uploadScope(),
         }),
+        ...this.computerTool('worker', actorLabel, runId),
         // 打工自己也要能测：改完先自检，别把毛坯交上去
         createPageAuditTool({
           taskId: () => t.id,

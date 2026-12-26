@@ -46,9 +46,10 @@ if (existsSync(localesDir)) {
 rmSync(path.join(out, 'resources', 'default_app.asar'), { force: true });
 
 // app.asar：整个 stage（dist / static / web / server / node_modules / package.json）
+// .exe 放在 app.asar.unpacked：asar 里面的程序启动不了（「操控电脑」的帮手 dist/native/maban-uia.exe 要从这里启动）
 const asarPath = path.join(out, 'resources', 'app.asar');
 rmSync(asarPath, { force: true });
-await asar.createPackageWithOptions(stage, asarPath, { unpack: '**/*.{node,wasm}' });
+await asar.createPackageWithOptions(stage, asarPath, { unpack: '**/*.{node,wasm,exe}' });
 // 自动更新的配置：electron-updater 从 resources/app-update.yml 知道去哪个仓库查新版本。
 // 平时由 electron-builder 的 packing 阶段写，我们跳过了那一步，所以自己按 electron-builder.yml 的 publish 写一份。
 const publish = readPublishConfig(readFileSync(path.join(here, 'electron-builder.yml'), 'utf8'));

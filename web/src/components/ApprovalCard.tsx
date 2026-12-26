@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ApprovalDecision, ApprovalInfo } from '../types';
 
 import { N, tr } from '../i18n';
-const KIND_TEXT: Record<string, string> = { edit: N('修改文件'), bash: N('运行命令'), other: N('调用工具') };
+const KIND_TEXT: Record<string, string> = { edit: N('修改文件'), bash: N('运行命令'), other: N('调用工具'), confirm: N('操控电脑') };
 const DECISION_TEXT: Record<ApprovalDecision, string> = { allow: N('已允许'), allow_task: N('已允许（本任务内同类操作都允许）'), deny: N('已拒绝') };
 
 /** 打工模型要执行需要批准的操作时，在会话里出现的卡片。 */
@@ -14,7 +14,7 @@ export function ApprovalCard(props: {
   onResolve: (decision: ApprovalDecision, feedback?: string) => void;
 }) {
   const { approval, decision, feedback, onResolve } = props;
-  const [showDetail, setShowDetail] = useState(approval.kind === 'bash');
+  const [showDetail, setShowDetail] = useState(approval.kind === 'bash' || approval.kind === 'confirm');
   const [denying, setDenying] = useState(false);
   const [note, setNote] = useState('');
   const pending = decision === null;
@@ -58,9 +58,12 @@ export function ApprovalCard(props: {
           <button type="button" className="rounded-lg bg-fg px-3 py-1 text-[12px] font-medium text-app hover:opacity-90" onClick={() => onResolve('allow')}>
             {tr('允许')}
           </button>
-          <button type="button" className="rounded-lg border border-line-strong px-3 py-1 text-[12px] hover:bg-hover" onClick={() => onResolve('allow_task')} title={tr('这个任务里同类操作不再询问')}>
-            {tr('本任务内都允许')}
-          </button>
+          {/* 操控电脑里撤不回的一步每次都要点：不给「本任务内都允许」 */}
+          {approval.kind !== 'confirm' && (
+            <button type="button" className="rounded-lg border border-line-strong px-3 py-1 text-[12px] hover:bg-hover" onClick={() => onResolve('allow_task')} title={tr('这个任务里同类操作不再询问')}>
+              {tr('本任务内都允许')}
+            </button>
+          )}
           <button type="button" className="rounded-lg border border-line-strong px-3 py-1 text-[12px] hover:bg-hover" onClick={() => setDenying(true)}>
             {tr('拒绝…')}
           </button>

@@ -43,6 +43,8 @@ export function toolSummary(t: Pick<WorkerTool, 'name' | 'args'>, history = fals
       return prefix + tr('查找文件');
     case 'browser':
       return prefix + browserToolText(t.args);
+    case 'computer':
+      return prefix + computerToolText(t.args);
     default:
       return tr('{prefix}执行 {name}', { prefix, name: t.name });
   }
@@ -74,6 +76,41 @@ export function browserToolText(args: unknown): string {
   const intent = typeof a.intent === 'string' ? a.intent.replace(/\s+/g, ' ').trim() : '';
   if (!intent) return base;
   return tr('{intent} · {base}', { intent: intent.length > 60 ? `${intent.slice(0, 60)}…` : intent, base });
+}
+
+const COMPUTER_VERB: Record<string, string> = {
+  windows: N('列出窗口'),
+  snapshot: N('读窗口'),
+  click: N('点击'),
+  type: N('输入'),
+  select: N('选择'),
+  press: N('按键'),
+  scroll: N('滚动'),
+  focus: N('切到前台'),
+  launch: N('打开程序'),
+  close: N('关窗口'),
+  screenshot: N('截图'),
+  wait: N('等待'),
+  batch: N('批量操作'),
+};
+
+/** computer 工具的一句话说明：「电脑点击 [12]」「电脑按键 Ctrl+S」「电脑打开程序 notepad」；写了 intent 就放在前面 */
+export function computerToolText(args: unknown): string {
+  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+  const action = typeof a.action === 'string' ? a.action : 'snapshot';
+  const verb = tr(COMPUTER_VERB[action] ?? action);
+  const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  const parts: string[] = [];
+  if (typeof a.ref === 'number') parts.push(`[${a.ref}]`);
+  else if (typeof a.window === 'number') parts.push(`{w${a.window}}`);
+  if (action === 'press' && typeof a.keys === 'string') parts.push(a.keys);
+  if (action === 'launch' && typeof a.app === 'string') parts.push(short(a.app, 40));
+  if (action === 'type' && typeof a.text === 'string') parts.push(tr('「{p}」', { p: short(a.text, 24) }));
+  if (action === 'select' && typeof a.value === 'string') parts.push(tr('「{p}」', { p: short(a.value, 24) }));
+  if (action === 'batch' && Array.isArray(a.steps)) parts.push(tr('{n} 步', { n: a.steps.length }));
+  const base = tr('电脑{verb}{p}', { verb, p: parts.length ? ` ${parts.join(' ')}` : '' });
+  const intent = typeof a.intent === 'string' ? a.intent.replace(/\s+/g, ' ').trim() : '';
+  return intent ? tr('{intent} · {base}', { intent: short(intent, 60), base }) : base;
 }
 
 function browserActionText(a: Record<string, unknown>): string {
