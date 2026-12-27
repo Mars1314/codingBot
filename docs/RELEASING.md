@@ -107,7 +107,7 @@ Mac 版没有自动更新，上面这些只管 Windows。Mac 只有一条：`ele
 
 ## 五、Mac 版
 
-Release 里的 `Maban-<版本>-arm64.dmg`：Apple 芯片（arm64），macOS 13 及以上。没有 Apple 开发者证书，所以是 ad-hoc 签名、没有公证，也没有自动更新（`desktop/src/main.ts` 只在 Windows 安装版里打开自动更新）。用户第一次打开要在「系统设置 → 隐私与安全性」里点「仍要打开」，见 README 的「桌面版」。没打 Intel（x64）版：`electronDist` 用的是 node_modules 里本机架构的 Electron，要加的话得另外准备 x64 的 Electron，并在 `mac.target` 里加上这个 arch。
+本地打出来的 `Maban-<版本>-arm64.dmg`（Release 里不放）：Apple 芯片（arm64），macOS 13 及以上。没有 Apple 开发者证书，所以是 ad-hoc 签名、没有公证，也没有自动更新（`desktop/src/main.ts` 只在 Windows 安装版里打开自动更新）。拷到别的 Mac 上第一次打开，要在「系统设置 → 隐私与安全性」里点「仍要打开」。没打 Intel（x64）版：`electronDist` 用的是 node_modules 里本机架构的 Electron，要加的话得另外准备 x64 的 Electron，并在 `mac.target` 里加上这个 arch。
 
 ### 在 Mac 上打包
 

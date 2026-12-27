@@ -1,6 +1,6 @@
 # 版本日志
 
-码班（Maban）的版本变更记录。每个版本都对应 GitHub 上同名的 [Release](https://github.com/Mars1314/codingBot/releases)，安装包命名为 `Maban-Setup-<版本>.exe`；0.9.1 之后的版本还有 Mac 版 `Maban-<版本>-arm64.dmg`。
+码班（Maban）的版本变更记录。每个版本都对应 GitHub 上同名的 [Release](https://github.com/Mars1314/codingBot/releases)，安装包命名为 `Maban-Setup-<版本>.exe`。
 
 版本号采用语义化版本「主.次.修订」：修 bug / 小改动进「次版本」，不兼容的破坏性变更才升「主版本」。
 
