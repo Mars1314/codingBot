@@ -13,6 +13,7 @@ import { SessionBrowserManager } from './sessionBrowser.js';
 import type { SessionBrowserEvent } from './sessionBrowser.js';
 import { PresenceTracker, foregroundTitle } from './presence.js';
 import { ComputerOverlay, ComputerUse, UiaHelper, helperPath } from './computer.js';
+import { OfficeDocs, PdfRenderer } from './office.js';
 
 import { getLang, isLang, onLangChange, readSavedLang, setLang, tr } from './i18n.js';
 import { autoUpdater } from 'electron-updater';
@@ -132,6 +133,8 @@ let browsers: SessionBrowserManager | null = null;
 /** 操控电脑（Windows）：设置里打开以后，班头和工人能操作桌面上的软件 */
 let computer: ComputerUse | null = null;
 let computerEnabled: { at: number; on: boolean } = { at: 0, on: false };
+/** 看文档：把 Office / WPS 文档和 PDF 画成图片给模型和用户看 */
+let office: OfficeDocs | null = null;
 
 /** 设置里有没有打开「操控电脑」：每次操作前问一下服务端（3 秒内的结果直接用） */
 async function computerUseEnabled(): Promise<boolean> {
@@ -184,7 +187,8 @@ async function ensureBrowserBridge(): Promise<void> {
       ownPids: () => [process.pid, ...app.getAppMetrics().map((m) => m.pid)],
       overlay,
     });
-    browserBridge = await startBrowserBridge({ browsers, computer });
+    office = new OfficeDocs(helperPath(__dirname), new PdfRenderer(STATIC_DIR));
+    browserBridge = await startBrowserBridge({ browsers, computer, office });
     mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(
       path.join(DATA_DIR, 'browser-bridge.json'),
@@ -1336,6 +1340,7 @@ if (gotSingleLock) {
   // 退出时收掉内置浏览器桥，并删掉发现文件，避免留下能连的端口
   app.on('will-quit', () => {
     computer?.dispose();
+    office?.dispose();
     cleanupSyncAndHandles();
   });
 

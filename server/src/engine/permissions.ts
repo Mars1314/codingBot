@@ -24,6 +24,7 @@ const BASH_TOOLS = new Set(['bash', 'powershell']);
 const COMPUTER_READ = new Set(['windows', 'snapshot', 'screenshot', 'wait']);
 /** 操控电脑 launch 一个 .exe 等于运行程序：按命令审批（「本任务内都允许」操控电脑不包括它） */
 const RUNS_PROGRAM = /\.(exe|com|scr|pif)\s*$/i;
+const OFFICE_READ = new Set(['guide', 'inspect', 'render']);
 
 export function toolKind(name: string, input?: unknown): ToolKind {
   if (READ_TOOLS.has(name)) return 'read';
@@ -32,6 +33,8 @@ export function toolKind(name: string, input?: unknown): ToolKind {
     if (COMPUTER_READ.has(String(a.action))) return 'read';
     if (a.action === 'launch' && typeof a.app === 'string' && RUNS_PROGRAM.test(a.app)) return 'bash';
   }
+  // 文档：看用法、读文档、画成图片都只是看；跑脚本要问（脚本被关在工作目录里，但能连网）
+  if (name === 'office' && input && typeof input === 'object' && OFFICE_READ.has(String((input as Record<string, unknown>).action))) return 'read';
   if (EDIT_TOOLS.has(name)) return 'edit';
   if (BASH_TOOLS.has(name)) return 'bash';
   return 'other';
@@ -81,6 +84,19 @@ export function describeToolCall(name: string, input: unknown): Pick<ApprovalInf
     return {
       summary: tr('在浏览器里上传 {names}{more}', { names, more: list.length > 3 ? tr('等 {n} 个', { n: list.length }) : '' }),
       detail: clip([...list, '', str(input)].join('\n'), 3000),
+    };
+  }
+  if (name === 'office' && a.action === 'script') {
+    // 文档脚本：卡片上写这一步要做什么，详情里是完整的脚本和它要读写的别处的文件
+    const code = str(a.code);
+    const firstLine = code.split('\n').find((l) => l.trim() && !l.trim().startsWith('//')) ?? '';
+    const extra = [
+      ...(Array.isArray(a.inputs) && a.inputs.length ? [tr('要读：{list}', { list: a.inputs.map(String).join(tr('、')) })] : []),
+      ...(Array.isArray(a.outputs) && a.outputs.length ? [tr('要写：{list}', { list: a.outputs.map(String).join(tr('、')) })] : []),
+    ];
+    return {
+      summary: tr('运行文档脚本：{what}', { what: (typeof a.intent === 'string' && a.intent.trim()) || firstLine.trim().slice(0, 80) }),
+      detail: clip([...extra, ...(extra.length ? [''] : []), code].join('\n'), 4000),
     };
   }
   if (name === 'computer') {

@@ -46,4 +46,12 @@ function pruneNodeModules(dir) {
   }
 }
 pruneNodeModules(path.join(out, 'node_modules'));
+
+// 文档脚本只在 Node 里 require 这几个库：给浏览器用的打包文件不用带（exceljs/dist 约 6 MB；docx 的 umd / iife / mjs 约 14 MB，
+// Node 按 package.json 的 exports 走 dist/*.cjs）
+rmSync(path.join(out, 'node_modules', 'exceljs', 'dist'), { recursive: true, force: true });
+const docxDist = path.join(out, 'node_modules', 'docx', 'dist');
+if (existsSync(docxDist)) {
+  for (const f of readdirSync(docxDist)) if (/\.(umd\.cjs|iife\.js|mjs)$/.test(f)) rmSync(path.join(docxDist, f), { force: true });
+}
 console.log('staged ->', out);

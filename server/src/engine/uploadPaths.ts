@@ -45,14 +45,15 @@ function realOr(p: string): string {
   }
 }
 
-const outside = (p: string) =>
-  `不能上传 ${p}：当前权限模式下只能上传工作目录、项目目录里的文件和用户在对话里附上的文件。请用户把文件在对话里附上（或者放进项目目录），再用附件的路径上传。`;
+const outside = (p: string, verb: string) =>
+  `不能${verb} ${p}：当前权限模式下只能${verb}工作目录、项目目录里的文件和用户在对话里附上的文件。请用户把文件在对话里附上（或者放进项目目录），再用附件的路径${verb}。`;
 
 /**
  * 模型给的路径 → 交给桌面版的本机绝对路径：核对过范围，附件换成原来的文件名。
  * 不能传就抛 UploadPathError。在不在、是文件还是文件夹、和网页的上传控件对不对得上由桌面版核对。
+ * verb：报错里怎么说（office 工具读文档时用「读」，规矩和上传一样）。
  */
-export function resolveUploadPaths(raw: unknown, scope: UploadScope): string[] {
+export function resolveUploadPaths(raw: unknown, scope: UploadScope, verb = '上传'): string[] {
   const list: unknown[] = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : [];
   if (list.length === 0) throw new UploadPathError('upload 要传 paths：要选的文件或文件夹的路径（数组；绝对路径，或者相对工作目录的路径）');
   if (list.length > MAX_UPLOAD_PATHS) throw new UploadPathError(`一次最多选 ${MAX_UPLOAD_PATHS} 个文件或文件夹`);
@@ -68,22 +69,22 @@ export function resolveUploadPaths(raw: unknown, scope: UploadScope): string[] {
     const abs = resolveToolPath(named, scope.cwd);
     // 先按字面核对，再碰文件系统：网络路径一碰就会去连那台机器
     if (!inside(abs, roots)) {
-      if (isNetworkPath(abs)) throw new UploadPathError(`不能上传网络共享上的文件：${named}`);
-      if (!scope.allowOutside) throw new UploadPathError(outside(named));
+      if (isNetworkPath(abs)) throw new UploadPathError(`不能${verb}网络共享上的文件：${named}`);
+      if (!scope.allowOutside) throw new UploadPathError(outside(named, verb));
     }
     let real: string;
     try {
       real = realpathSync.native(abs);
     } catch {
-      throw new UploadPathError(`找不到要上传的文件或文件夹：${abs}`);
+      throw new UploadPathError(`找不到要${verb}的文件或文件夹：${abs}`);
     }
     // 符号链接指到了外面
     if (!inside(real, realRoots) && !inside(real, roots)) {
-      if (isNetworkPath(real)) throw new UploadPathError(`不能上传网络共享上的文件：${named}`);
-      if (!scope.allowOutside) throw new UploadPathError(outside(named));
+      if (isNetworkPath(real)) throw new UploadPathError(`不能${verb}网络共享上的文件：${named}`);
+      if (!scope.allowOutside) throw new UploadPathError(outside(named, verb));
     }
     if ((isUnder(real, realData) || isUnder(abs, dataDir)) && !inside(real, realAllow) && !inside(real, allow)) {
-      throw new UploadPathError(`不能上传应用数据目录里的文件（里面有密钥和设置）：${named}`);
+      throw new UploadPathError(`不能${verb}应用数据目录里的文件（里面有密钥和设置）：${named}`);
     }
     return stageAttachment(real, scope.attachments) ?? real;
   });

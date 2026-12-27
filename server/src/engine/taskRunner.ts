@@ -34,6 +34,7 @@ import { describeActualChanges } from './dispatchWorker.js';
 import { resolveProxy, testConnectivity } from './network.js';
 import { createBrowserTool } from './browserTool.js';
 import { createComputerTool } from './computerTool.js';
+import { createOfficeTool } from './officeTool.js';
 import type { UploadScope } from './uploadPaths.js';
 import { closePlan } from './planClose.js';
 import { workerBudgetHint } from './promptsWorker.js';
@@ -111,6 +112,8 @@ const SUPERVISOR_TOOLS = [
   // 验收用：打开页面、点一遍流程、看截图。浏览器不改项目文件，和 inspect_page 一样属于验收工具
   'browser',
   'computer',
+  // 文档：带队时只能 inspect / render 验收，单干时也能跑脚本生成
+  'office',
   'run_check',
   'inspect_page',
   'review_delivery',
@@ -139,6 +142,8 @@ const SUPERVISOR_SOLO_TOOLS = [
   'ls',
   'browser',
   'computer',
+  // 文档：带队时只能 inspect / render 验收，单干时也能跑脚本生成
+  'office',
   'run_check',
   'inspect_page',
   'review_delivery',
@@ -166,7 +171,7 @@ export { composeResumeBrief };
  * 打工模型的工具白名单：browser / inspect_page 是 customTools 挂的自定义工具，
  * 名字也必须写在这里，否则 pi 会把它们过滤掉，工人就以为没有浏览器。
  */
-const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'browser', 'computer', 'inspect_page'];
+const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'browser', 'computer', 'office', 'inspect_page'];
 const ABORT_WAIT_MS = 15000;
 /**
  * 上游因为「思考参数格式」拒绝后的补做提示。
@@ -1287,6 +1292,8 @@ export class TaskRunner {
     });
     // 操控电脑：用户在设置里打开了才给（开关变了会重建会话）
     const computer = this.computerTool('supervisor', () => tr('班头'));
+    // 文档：单干时自己生成、修改；带队时只能 inspect / render 验收（切模式会重建会话）
+    const office = this.officeTool('supervisor', () => tr('班头'), undefined, this.task.mode !== 'solo');
     const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
     const noteProject = createNoteProjectTool({ projectPath: () => this.task.projectPath });
     const proposeSchedule = createProposeScheduleTool({ propose: (job) => this.emit({ t: 'job_proposal', id: newId('jp_'), job }) });
@@ -1321,8 +1328,8 @@ export class TaskRunner {
       thinkingLevel: ref.thinkingLevel,
       tools: supervisorToolsFor(this.task.mode),
       customTools: (solo
-        ? [browser, ...computer, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]
-        : [dispatch, dispatchBatch, waitWorkers, browser, ...computer, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]) as never,
+        ? [browser, ...computer, office, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]
+        : [dispatch, dispatchBatch, waitWorkers, browser, ...computer, office, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
@@ -1840,6 +1847,24 @@ export class TaskRunner {
     ];
   }
 
+  /**
+   * 文档工具：工人和单干班头能跑脚本生成、修改文档；带队的班头只能看（inspect / render）。
+   * 能读哪些文件和浏览器上传同一套规矩（uploadScope）。
+   */
+  private officeTool(scope: 'supervisor' | 'worker', actorLabel: () => string, runId: string | undefined, readOnly: boolean): unknown {
+    const t = this.task;
+    return createOfficeTool({
+      taskId: () => t.id,
+      scope: () => (runId ? { scope, runId } : { scope }),
+      actorLabel,
+      pathScope: () => this.uploadScope(),
+      saveShot: (taskId, png, name) => this.saveBrowserShot(taskId, png, name),
+      onEvent: (e: UiEvent) => void this.emit(e),
+      imagesOk: () => this.toolImagesOk(scope),
+      readOnly,
+    });
+  }
+
   /** 内置浏览器的截图存成任务附件；工人和单干班头共用 */
   private async saveBrowserShot(taskId: string, png: Buffer, name: string): Promise<AttachmentMeta> {
     const staged = await this.deps.attachments.saveToStaging(png, name);
@@ -1870,6 +1895,7 @@ export class TaskRunner {
           uploadScope: () => this.uploadScope(),
         }),
         ...this.computerTool('worker', actorLabel, runId),
+        this.officeTool('worker', actorLabel, runId, false),
         // 打工自己也要能测：改完先自检，别把毛坯交上去
         createPageAuditTool({
           taskId: () => t.id,

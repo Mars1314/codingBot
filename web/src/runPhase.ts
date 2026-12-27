@@ -45,9 +45,32 @@ export function toolSummary(t: Pick<WorkerTool, 'name' | 'args'>, history = fals
       return prefix + browserToolText(t.args);
     case 'computer':
       return prefix + computerToolText(t.args);
+    case 'office':
+      return prefix + officeToolText(t.args);
     default:
       return tr('{prefix}执行 {name}', { prefix, name: t.name });
   }
+}
+
+const OFFICE_VERB: Record<string, string> = {
+  guide: N('看文档的做法'),
+  script: N('生成文档'),
+  inspect: N('读文档'),
+  render: N('看文档'),
+};
+
+/** office 工具的一句话说明：「生成文档」「读文档 汇报.pptx」「看文档 汇报.pptx 第 1-3 页」；写了 intent 就放在前面 */
+export function officeToolText(args: unknown): string {
+  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+  const action = typeof a.action === 'string' ? a.action : 'inspect';
+  const verb = tr(OFFICE_VERB[action] ?? action);
+  const file = typeof a.path === 'string' ? (a.path.split(/[\\/]/).filter(Boolean).pop() ?? '') : '';
+  const pages = action === 'render' && typeof a.pages === 'string' && a.pages.trim() ? tr('第 {p} 页', { p: a.pages.trim().slice(0, 20) }) : '';
+  const topic = action === 'guide' && typeof a.topic === 'string' ? a.topic : '';
+  const parts = [file, pages, topic].filter(Boolean);
+  const base = parts.length ? `${verb} ${parts.join(' ')}` : verb;
+  const intent = typeof a.intent === 'string' ? a.intent.replace(/\s+/g, ' ').trim() : '';
+  return intent ? tr('{intent} · {base}', { intent: intent.length > 60 ? `${intent.slice(0, 60)}…` : intent, base }) : base;
 }
 
 const BROWSER_VERB: Record<string, string> = {

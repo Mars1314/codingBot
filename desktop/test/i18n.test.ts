@@ -31,6 +31,8 @@ const SKIP_FNS = new Set([
   'snapshotText',
   'methodNote',
   'formatOutcome',
+  // 看文档：给模型看的一句话
+  'pagesNote',
 ]);
 const LOG_CALLS = new Set(['log', 'logLine', 'writeLog']);
 const LOG_METHODS = new Set(['write', 'warn', 'error', 'info', 'debug', 'log']);

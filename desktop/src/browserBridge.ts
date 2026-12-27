@@ -37,6 +37,8 @@ interface BridgeOptions {
   browsers?: SessionBrowserManager;
   /** 操控电脑（Windows）：不传就没有 /computer */
   computer?: { handle(body: unknown): Promise<{ status: number; body: Record<string, unknown> }> };
+  /** 看文档：把 Office / WPS 文档和 PDF 画成图片、取 PDF 文字；不传就没有 /office */
+  office?: { handle(body: unknown): Promise<{ status: number; body: Record<string, unknown> }> };
 }
 
 /** 输入的文字可能比较长（一段文案、一份 JSON），放宽到 64KB */
@@ -626,7 +628,7 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
       res.end(text);
     };
 
-    const ROUTES = ['/shot', '/act', '/audit', '/state', '/close', '/actions', '/computer'];
+    const ROUTES = ['/shot', '/act', '/audit', '/state', '/close', '/actions', '/computer', '/office'];
     if (req.method !== 'POST' || !ROUTES.includes(String(req.url))) return send(404, { error: tr('没有这个接口') });
     if (req.headers['x-bridge-token'] !== token) return send(403, { error: tr('令牌不对') });
 
@@ -642,6 +644,11 @@ export async function startBrowserBridge(opts: BridgeOptions = {}): Promise<Brid
         if (req.url === '/computer') {
           if (!opts.computer) return send(503, { error: tr('这个版本没有操控电脑') });
           const out = await opts.computer.handle(parsed);
+          return send(out.status, out.body);
+        }
+        if (req.url === '/office') {
+          if (!opts.office) return send(503, { error: tr('这个版本渲染不了文档') });
+          const out = await opts.office.handle(parsed);
           return send(out.status, out.body);
         }
         const browsers = opts.browsers;

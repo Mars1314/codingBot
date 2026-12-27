@@ -1,0 +1,12 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <!-- 隐藏窗口：只给主进程用 pdf.js 画 PDF、取文字（见 src/office.ts），不加载任何网上的东西 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self' data:; img-src 'self' data: blob:; font-src 'self' data:; style-src 'unsafe-inline'" />
+    <title>pdf</title>
+  </head>
+  <body>
+    <script type="module" src="./pdf-render.mjs"></script>
+  </body>
+</html>

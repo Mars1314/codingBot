@@ -26,7 +26,7 @@ if (!csc || !existsSync(typeLib)) {
   process.exit(0);
 }
 
-const sources = ['uia/MabanUia.cs', 'uia/TlbImport.cs'].map((f) => path.join(here, f));
+const sources = ['uia/MabanUia.cs', 'uia/TlbImport.cs', 'uia/OfficeExport.cs'].map((f) => path.join(here, f));
 const hash = createHash('sha256');
 for (const f of [...sources, fileURLToPath(import.meta.url)]) hash.update(readFileSync(f));
 const lib = statSync(typeLib);
@@ -53,7 +53,11 @@ try {
     `/link:${path.join(tmp, 'Interop.UIAutomationClient.dll')}`,
     '/r:System.Web.Extensions.dll',
     '/r:System.Drawing.dll',
+    // OfficeExport.cs 用 dynamic 调 Office / WPS 的自动化接口
+    '/r:System.Core.dll',
+    '/r:Microsoft.CSharp.dll',
     sources[0],
+    sources[2],
   ]);
   writeFileSync(stamp, digest);
   console.log(`[native] maban-uia.exe 编译好了（${Date.now() - t0} ms）`);

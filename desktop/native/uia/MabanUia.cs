@@ -137,6 +137,8 @@ namespace Maban
         [MTAThread]
         static int Main(string[] args)
         {
+            // 「看文档」的导出走另一条路：一次一个进程，做完就退（见 OfficeExport.cs）
+            if (args.Length > 0 && args[0] == "--office") return OfficeExport.Run(args);
             try { if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetProcessDPIAware(); } catch { try { Native.SetProcessDPIAware(); } catch { } }
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
