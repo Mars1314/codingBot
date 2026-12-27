@@ -646,7 +646,7 @@ export class SessionBrowserManager {
 
     const d = tab.driver;
     // 面板显示着这个标签页、页面也真在出画面（两帧内有回音）时，鼠标事件用协议发真实的，页面上画指针和这一步要干什么；
-    // 否则（面板收起、在看别的任务、窗口缩到托盘）真实鼠标事件送不进去，改用页面脚本模拟，指针也不画
+    // 否则（面板收起、在看别的任务、窗口最小化或缩到托盘）真实鼠标事件送不进去，改用页面脚本模拟，指针也不画
     const live = tab.shown && POINTER_ACTIONS.has(req.action) ? await d.rendering() : false;
     const show: ShowOptions = { animate: live, caption: intent ?? what, input: live ? 'cdp' : 'script' };
     try {
@@ -1256,7 +1256,7 @@ export class SessionBrowserManager {
     const main = this.mainWindowGetter();
     if (!main || main.isDestroyed()) return;
     this.wireMain(main);
-    const mainVisible = main.isVisible();
+    const mainVisible = main.isVisible() && !main.isMinimized();
     const sceneTask = this.scene.taskId ? this.tasks.get(this.scene.taskId) : undefined;
     const bounds = this.scene.bounds;
     const want = mainVisible && this.scene.visible && bounds && sceneTask?.activeTabId ? sceneTask.tabs.get(sceneTask.activeTabId) : undefined;
@@ -1298,13 +1298,14 @@ export class SessionBrowserManager {
     for (const id of changed) this.sendState(id);
   }
 
-  /** 主窗口隐藏到托盘 / 恢复时重新安排：隐藏期间标签页不显示，用视口模拟保持可操作 */
+  /** 主窗口最小化、隐藏到托盘 / 恢复时重新安排：这期间标签页不显示，用视口模拟保持可操作 */
   private wireMain(main: BrowserWindow): void {
     if (this.wired.has(main)) return;
     this.wired.add(main);
     const again = () => this.applyScene();
     main.on('show', again);
     main.on('hide', again);
+    main.on('minimize', again);
     main.on('restore', again);
   }
 

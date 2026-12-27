@@ -30,6 +30,14 @@ export const EN: Record<string, Entry> = {
   '退出码班': 'Quit Maban',
   '主动帮忙（看我在做什么）': 'Proactive help (watch what I am doing)',
   '开发版不能设开机自启动，装好的码班才行': "The development build can't start at login; only the installed Maban can",
+  '重新加载界面': 'Reload window',
+  '再等等': 'Wait',
+  '界面没有响应': 'Maban is not responding',
+  '码班的界面卡住了': "Maban's window is stuck",
+  '重新加载界面不影响正在跑的任务，对话记录也都在；输入框里没发出去的字会丢。':
+    "Reloading the window doesn't affect running tasks, and the conversation is kept. Text you haven't sent yet will be lost.",
+  '码班还在后台运行': 'Maban is still running',
+  '点任务栏右下角的码班图标就能打开（图标可能收在「^」里）。': 'Click the Maban icon at the right end of the taskbar to open it (it may be hidden under "^").',
 
   // ---------- 自动更新 ----------
   '还没有下载好的更新': 'No update has been downloaded yet',

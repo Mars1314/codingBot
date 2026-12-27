@@ -173,12 +173,15 @@ const h = vi.hoisted(() => {
     contentSize: [number, number] | null;
     destroyed: boolean;
     visible: boolean;
+    minimized: boolean;
     contentView: { children: unknown[]; addChildView: (v: unknown) => void; removeChildView: (v: unknown) => void; removed: unknown[] };
     setContentSize: (width: number, height: number) => void;
     isDestroyed: () => boolean;
     isVisible: () => boolean;
+    isMinimized: () => boolean;
     destroy: () => void;
-    on: () => void;
+    on: (event: string, fn: () => void) => void;
+    emit: (event: string) => void;
   }
 
   class BrowserWindow implements FakeWin {
@@ -187,6 +190,8 @@ const h = vi.hoisted(() => {
     contentSize: [number, number] | null = null;
     destroyed = false;
     visible = true;
+    minimized = false;
+    private listeners = new Map<string, Array<() => void>>();
     contentView = {
       children: [] as unknown[],
       removed: [] as unknown[],
@@ -215,14 +220,21 @@ const h = vi.hoisted(() => {
     isVisible(): boolean {
       return this.visible;
     }
+    isMinimized(): boolean {
+      return this.minimized;
+    }
     destroy(): void {
       this.destroyed = true;
     }
     loadURL(url: string): Promise<void> {
       return this.webContents.loadURL(url);
     }
-    on(): void {
-      /* 主窗口事件用不到 */
+    /** 主窗口的显示、隐藏、最小化、恢复事件：会话浏览器据此把标签页收起来或贴回面板 */
+    on(event: string, fn: () => void): void {
+      this.listeners.set(event, [...(this.listeners.get(event) ?? []), fn]);
+    }
+    emit(event: string): void {
+      for (const fn of this.listeners.get(event) ?? []) fn();
     }
   }
 
@@ -424,6 +436,28 @@ describe('标签页按操作者分开', () => {
     // 不显示期间用视口模拟保住尺寸（沿用最后一次的面板大小），页面照常排版、能点能截图
     const emu = view.webContents._cdp.filter((c) => c.method === 'Emulation.setDeviceMetricsOverride').pop();
     expect(emu?.params).toMatchObject({ width: 800, height: 600 });
+  });
+
+  it('主窗口最小化时标签页收起来（改用视口模拟），恢复后贴回面板', async () => {
+    const { main, manager } = setup();
+    manager.setScene({ taskId: 't_tabs07', visible: true, bounds: { x: 300, y: 60, width: 800, height: 600 } });
+    await manager.act({ taskId: 't_tabs07', action: 'open', url: 'http://127.0.0.1:1/', actor: { scope: 'supervisor' } });
+    const view = h.views[0];
+    expect(view.visible).toBe(true);
+
+    // 最小化不再把窗口藏进托盘（issue #1），窗口还算「显示着」，但网页不出画面了
+    main.minimized = true;
+    main.emit('minimize');
+    expect(view.visible).toBe(false);
+    expect(manager.getState('t_tabs07').shown).toBe(false);
+    const emu = view.webContents._cdp.filter((c) => c.method === 'Emulation.setDeviceMetricsOverride').pop();
+    expect(emu?.params).toMatchObject({ width: 800, height: 600 });
+
+    main.minimized = false;
+    main.emit('restore');
+    expect(view.visible).toBe(true);
+    expect(view.bounds).toEqual({ x: 300, y: 60, width: 800, height: 600 });
+    expect(manager.getState('t_tabs07').shown).toBe(true);
   });
 
   it('网页申请摄像头、定位等权限一律拒绝', async () => {

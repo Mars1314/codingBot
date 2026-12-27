@@ -14,6 +14,7 @@ import type { SessionBrowserEvent } from './sessionBrowser.js';
 import { PresenceTracker, foregroundTitle } from './presence.js';
 import { ComputerOverlay, ComputerUse, UiaHelper, helperPath } from './computer.js';
 import { OfficeDocs, PdfRenderer } from './office.js';
+import { UiVisibilityGuard, quitPromptKind } from './uiHealth.js';
 
 import { getLang, isLang, onLangChange, readSavedLang, setLang, tr } from './i18n.js';
 import { autoUpdater } from 'electron-updater';
@@ -68,6 +69,12 @@ let logBytes = 0;
 let startTimer: NodeJS.Timeout | null = null;
 let startInFlight: Promise<void> | null = null;
 let tray: Tray | null = null;
+/** 应用内的退出确认发出去了还没答复（见 requestQuitConfirm） */
+let quitPromptPending = false;
+/** 界面卡住时弹的系统对话框；界面缓过来就关掉它 */
+let uiHungDialog: AbortController | null = null;
+/** 第一次藏到托盘时提示一次图标在哪 */
+let trayHintShown = false;
 
 // 更新自检用自己的 userData：单实例锁跟着它走，不会撞上正在用的码班（撞上的话自检直接退出，还会把那边的窗口叫出来）
 if (UPDATE_TEST_DIR) app.setPath('userData', path.join(path.resolve(UPDATE_TEST_DIR), 'user-data'));
@@ -507,8 +514,10 @@ function registerIpc() {
   ipcMain.handle(
     'app:quitDecision',
     guard(async (_e, decision: unknown) => {
+      quitPromptPending = false;
       if (decision === 'tray') {
         win?.hide();
+        showTrayHint();
       } else if (decision === 'quit') {
         await doQuit();
       }
@@ -691,22 +700,100 @@ function createWindow() {
 
   win.webContents.on('render-process-gone', (_e, details) => {
     log(`主界面渲染进程异常退出：${details.reason}\n`);
+    quitPromptPending = false;
+    uiHungDialog?.abort();
     if (quitting || !win || win.isDestroyed()) return;
     if (port !== null) void win.loadURL(`http://127.0.0.1:${port}/`);
     else showError(tr('界面渲染进程意外退出（{reason}）', { reason: details.reason }));
   });
+  win.webContents.on('did-finish-load', () => {
+    quitPromptPending = false;
+  });
+  // 界面真的卡住（Chromium 约 15 秒收不到界面对输入的回应）：问用户要不要重新加载界面
+  win.on('unresponsive', () => void onUiUnresponsive());
+  win.on('responsive', () => uiHungDialog?.abort());
   win.on('close', (e) => {
     if (quitting) return;
     e.preventDefault();
     void requestQuitConfirm();
   });
-  win.on('minimize', () => {
-    if (quitting || process.platform === 'darwin') return;
-    win?.hide();
-  });
+  // 最小化就是普通的最小化（留在任务栏上）。以前这里把窗口藏进托盘：任务栏上找不到（issue #1），
+  // 被系统直接恢复显示时界面还会卡住不动（issue #3，见 uiHealth.ts）。想放到托盘就点关闭，在确认弹窗里选。
+  // 窗口刚恢复、刚拿到焦点时界面网页可能还没变回可见（实测从任务栏正常恢复也会先报一下 hidden），等一下再看
+  const checkSoon = (why: string) => {
+    if (uiGuard) setTimeout(() => void uiGuard.check(why), 800).unref();
+  };
+  win.on('restore', () => checkSoon('restore'));
+  win.on('focus', () => checkSoon('focus'));
   win.on('closed', () => {
     win = null;
   });
+}
+
+/** 问界面网页的 document.visibilityState；卡住了（或者正在加载）在 ms 毫秒内答不上来，给 null */
+function pageVisibility(ms: number): Promise<string | null> {
+  const w = win;
+  if (!w || w.isDestroyed()) return Promise.resolve(null);
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    w.webContents.executeJavaScript('document.visibilityState', false).then((v: unknown) => String(v)),
+    new Promise<null>((r) => {
+      timer = setTimeout(() => r(null), ms);
+    }),
+  ])
+    .catch(() => null)
+    .finally(() => clearTimeout(timer));
+}
+
+/** 窗口显示着、界面网页却「看不见」时把它救回来（issue #3）。Windows 才需要：别的系统上窗口被挡住时界面本来就该停画 */
+const uiGuard: UiVisibilityGuard | null =
+  process.platform === 'win32' ? new UiVisibilityGuard({ window: () => win, probe: pageVisibility, log: (line) => log(`${line}\n`) }) : null;
+
+function startUiWatch(): void {
+  if (!uiGuard || SELF_TEST || SHOTS_DIR || EMBED_SHOT || UPDATE_TEST_DIR) return;
+  // 藏到托盘后被别的程序直接显示出来时连窗口事件都没有，只能隔一会儿看一眼
+  setInterval(() => void uiGuard.check('timer'), 3000).unref();
+}
+
+async function onUiUnresponsive(): Promise<void> {
+  if (!win || win.isDestroyed() || quitting || uiHungDialog || SELF_TEST || SHOTS_DIR || EMBED_SHOT || UPDATE_TEST_DIR) return;
+  log('主界面没有响应\n');
+  const ctl = new AbortController();
+  uiHungDialog = ctl;
+  try {
+    const r = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: [tr('重新加载界面'), tr('再等等'), tr('退出码班')],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+      title: tr('界面没有响应'),
+      message: tr('码班的界面卡住了'),
+      detail: tr('重新加载界面不影响正在跑的任务，对话记录也都在；输入框里没发出去的字会丢。'),
+      signal: ctl.signal,
+    });
+    if (ctl.signal.aborted || !win || win.isDestroyed()) return;
+    if (r.response === 0) {
+      log('重新加载卡住的界面\n');
+      // 卡住的渲染进程自己刷新不了：先结束它，render-process-gone 里会重新加载界面
+      win.webContents.forcefullyCrashRenderer();
+    } else if (r.response === 2) {
+      await doQuit();
+    }
+  } finally {
+    if (uiHungDialog === ctl) uiHungDialog = null;
+  }
+}
+
+/** 第一次藏到托盘时，从托盘图标弹一条提示：Windows 常把新图标收进「^」里，不说的话不好找 */
+function showTrayHint(): void {
+  if (trayHintShown || !tray || process.platform !== 'win32') return;
+  trayHintShown = true;
+  try {
+    tray.displayBalloon({ iconType: 'info', title: tr('码班还在后台运行'), content: tr('点任务栏右下角的码班图标就能打开（图标可能收在「^」里）。') });
+  } catch {
+    /* 提示不出来不影响藏到托盘 */
+  }
 }
 
 async function busyTaskCount(): Promise<number> {
@@ -726,13 +813,22 @@ async function requestQuitConfirm() {
   if (!win) return;
   showMainWindow();
   // 先把网页设成不可见，避免挡住应用内退出确认弹窗（弹窗关掉后界面会重新报告布局）
+  const browserWasVisible = browsers?.getScene().visible ?? false;
   browsers?.setScene({ visible: false });
   const busy = await busyTaskCount();
+  if (!win || win.isDestroyed()) return;
   const url = win.webContents.getURL();
-  if (port !== null && url.startsWith(`http://127.0.0.1:${port}/`)) {
+  const onAppPage = port !== null && url.startsWith(`http://127.0.0.1:${port}/`);
+  // 应用内弹窗要界面答话才出得来：界面卡住、或者上次的弹窗没答复又点了关闭（多半是没显示出来），改用系统对话框，保证关得掉（issue #3）
+  const answered = onAppPage && (await pageVisibility(1500)) !== null;
+  if (!win || win.isDestroyed()) return;
+  if (quitPromptKind({ onAppPage, answered, pending: quitPromptPending }) === 'in-app') {
+    quitPromptPending = true;
     win.webContents.send('app:quitPrompt', { busy });
     return;
   }
+  if (onAppPage) log(answered ? '上一次的退出确认没答复，改用系统对话框\n' : '界面没有答话，退出确认改用系统对话框\n');
+  quitPromptPending = false;
   const r = await dialog.showMessageBox(win, {
     type: 'warning',
     buttons: [tr('退出'), tr('取消')],
@@ -743,6 +839,8 @@ async function requestQuitConfirm() {
     detail: tr('退出会中止正在运行的任务。对话记录会保留，下次打开后可以继续。'),
   });
   if (r.response === 0) void doQuit();
+  // 取消了：界面不知道有过这个对话框，不会重新报告布局，这里把浏览器面板放回去
+  else if (browserWasVisible) browsers?.setScene({ visible: true });
 }
 
 function cleanupSyncAndHandles(): void {
@@ -869,7 +967,7 @@ async function doQuit() {
   app.quit();
 }
 
-/** 系统托盘：关闭/最小化后从托盘恢复，右键可退出。 */
+/** 系统托盘：关闭时选了「最小化到托盘」（或开机自启动只进托盘）后从这里恢复，右键可退出。 */
 function createTray() {
   if (tray) return;
   const img = nativeImage.createFromPath(path.join(STATIC_DIR, 'icon.png'));
@@ -1329,6 +1427,7 @@ if (gotSingleLock) {
     setupUpdates();
     createWindow();
     createTray();
+    startUiWatch();
     if (EMBED_SHOT) seedEmbedTask();
     void startServer();
     if (SELF_TEST) void runSelfTest(SELF_TEST);
