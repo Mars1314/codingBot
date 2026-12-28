@@ -204,3 +204,7 @@ node server/scripts/dev-check.mjs    # 开发模式自检：演示后端 + vite 
 ## Windows 上安装失败时
 
 `npm test` 或 `vite build` 报 `Cannot find native binding`、找不到 `*.win32-x64-msvc.node` 时，请先确认 Node.js 版本和架构，再在仓库根目录执行 `npm ci --include=optional`，按锁文件安装当前平台的原生依赖。
+
+## 社区与致谢
+
+- 感谢 [LINUX DO](https://linux.do/) 社区（真诚、友善、团结、专业），欢迎交流使用反馈与改进建议。

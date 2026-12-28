@@ -124,3 +124,7 @@ Stored under `%USERPROFILE%\.codingbot\` (override with `CODINGBOT_HOME`): `sett
 
 - Open-source under **[GNU AGPL-3.0](LICENSE)**. Free to use, study, modify, and self-host; modifications and network services built on Maban must also be released under AGPL-3.0.
 - **Commercial License / Enterprise On-Premise**: If you need closed-source commercial embedding, white-labeling, or custom internal deployment without AGPL-3.0 obligations, email `1344096385@qq.com`.
+
+## Community & Acknowledgments
+
+- Thanks to the [LINUX DO](https://linux.do/) community for open technical exchange and feedback.
