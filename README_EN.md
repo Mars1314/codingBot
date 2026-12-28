@@ -12,6 +12,7 @@
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.19-339933.svg)](package.json)
 [![Community](https://img.shields.io/badge/Community-opengg.site%2Fgroup-4f46e5.svg)](https://opengg.site/group/)
 [![Discord](https://img.shields.io/badge/Discord-MarsTools-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/yjANWRfWHu)
+[![LINUX DO](https://img.shields.io/badge/LINUX-DO-FFB003.svg)](https://linux.do/)
 
 [Website](https://maban.opengg.site/) · [Download Windows Installer (`v1.2.0`)](https://github.com/Mars1314/codingBot/releases/latest) · [Try Demo (No API Key)](#try-parallel-dispatch-locally-no-api-key) · [Docs](docs/README.md) · [MCP Guide](docs/mcp-guide.md) · [Community](https://opengg.site/group/) · [Discord](https://discord.gg/yjANWRfWHu)
 
