@@ -404,6 +404,29 @@ interface ModelRow {
   cacheRead: string;
   cacheWrite: string;
   compat: string;
+  /** 是否展开完整参数编辑卡片（手动单行默认展开，批量同步默认收起成紧凑行） */
+  expanded?: boolean;
+}
+
+interface FetchedModelDto {
+  id: string;
+  name: string;
+  reasoning: boolean;
+  image: boolean;
+  contextWindow: number;
+  maxTokens: number;
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+}
+
+function slugFromBaseUrl(raw: string): string {
+  try {
+    const host = new URL(raw.trim()).hostname.toLowerCase().replace(/^www\./, '').replace(/^api\./, '');
+    const first = host.split('.')[0] || 'relay';
+    const clean = first.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
+    return /^[a-z0-9]/.test(clean) ? clean : `relay-${clean || '1'}`;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -433,6 +456,7 @@ const emptyRow = (): ModelRow => ({
   cacheRead: '0',
   cacheWrite: '0',
   compat: '',
+  expanded: true,
 });
 
 function CustomTab() {
@@ -447,13 +471,16 @@ function CustomTab() {
   const [apiKey, setApiKey] = useState('');
   /** 正在编辑哪个已有的 provider（null = 新增） */
   const [editing, setEditing] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [modelFilter, setModelFilter] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const setRow = (i: number, patch: Partial<ModelRow>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const removeRow = (i: number) => setRows((rs) => (rs.length <= 1 ? [emptyRow()] : rs.filter((_, j) => j !== i)));
 
   const providerKey = (pid: string) => state.providers.find((p) => p.id === pid);
   const reset = () => {
     setEditing(null);
-    setId(''); setName(''); setBaseUrl(''); setApiType('openai-completions'); setRows([emptyRow()]); setApiKey('');
+    setId(''); setName(''); setBaseUrl(''); setApiType('openai-completions'); setRows([emptyRow()]); setApiKey(''); setModelFilter('');
   };
   /** 把已有 provider 载入表单，连同它的模型一起改 */
   const startEdit = (pid: string) => {
@@ -464,6 +491,7 @@ function CustomTab() {
     setName(p.name);
     setBaseUrl(p.baseUrl);
     setApiType(p.api);
+    setModelFilter('');
     setRows(
       p.models.map((m) => ({
         id: m.id,
@@ -477,10 +505,66 @@ function CustomTab() {
         cacheRead: String(m.cost.cacheRead),
         cacheWrite: String(m.cost.cacheWrite),
         compat: m.compat ? JSON.stringify(m.compat) : '',
+        expanded: p.models.length === 1,
       })),
     );
     setApiKey('');
     setErr(null);
+  };
+
+  const syncModels = async () => {
+    const url = baseUrl.trim();
+    if (!url) {
+      setErr(tr('请先填写 baseUrl'));
+      return;
+    }
+    setErr(null);
+    setSyncing(true);
+    try {
+      const res = await api<{ models: FetchedModelDto[] }>('POST', '/api/custom-providers/fetch-models', {
+        baseUrl: url,
+        api: apiType,
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(editing ? { providerId: editing } : {}),
+      });
+      const fetched = Array.isArray(res.models) ? res.models : [];
+      if (!editing && !id.trim()) {
+        const slug = slugFromBaseUrl(url);
+        if (slug) {
+          setId(slug);
+          if (!name.trim()) setName(slug);
+        }
+      }
+      const existingNonEmpty = rows.filter((r) => r.id.trim() !== '');
+      const existingIds = new Set(existingNonEmpty.map((r) => r.id.trim()));
+      const additions: ModelRow[] = fetched
+        .filter((m) => !existingIds.has(m.id))
+        .map((m) => ({
+          id: m.id,
+          name: m.name || m.id,
+          reasoning: m.reasoning,
+          image: m.image,
+          contextWindow: String(m.contextWindow),
+          maxTokens: String(m.maxTokens),
+          input: String(m.cost?.input ?? 0),
+          output: String(m.cost?.output ?? 0),
+          cacheRead: String(m.cost?.cacheRead ?? 0),
+          cacheWrite: String(m.cost?.cacheWrite ?? 0),
+          compat: '',
+          expanded: false,
+        }));
+      const merged = [...existingNonEmpty, ...additions];
+      setRows(merged.length ? merged : [emptyRow()]);
+      actions.toast(
+        existingNonEmpty.length > 0
+          ? tr('已同步 {total} 个模型（新增 {added} 个）', { total: fetched.length, added: additions.length })
+          : tr('已同步 {total} 个模型', { total: fetched.length }),
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const submit = async () => {
@@ -503,7 +587,12 @@ function CustomTab() {
           input: (r.image ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
           contextWindow: Number(r.contextWindow),
           maxTokens: Number(r.maxTokens),
-          cost: { input: Number(r.input), output: Number(r.output), cacheRead: Number(r.cacheRead || 0), cacheWrite: Number(r.cacheWrite || 0) },
+          cost: {
+            input: Number(r.input || 0),
+            output: Number(r.output || 0),
+            cacheRead: Number(r.cacheRead || 0),
+            cacheWrite: Number(r.cacheWrite || 0),
+          },
           ...(compat ? { compat } : {}),
         };
       });
@@ -525,6 +614,11 @@ function CustomTab() {
     }
   };
 
+  const filterText = modelFilter.trim().toLowerCase();
+  const visibleRows = rows
+    .map((r, index) => ({ r, index }))
+    .filter(({ r }) => !filterText || `${r.id} ${r.name}`.toLowerCase().includes(filterText));
+
   return (
     <div>
       <div className="mb-3 text-[12px] text-fg-subtle">
@@ -541,7 +635,9 @@ function CustomTab() {
         <div key={p.id} className="mb-2 flex items-center gap-3 rounded-lg border border-line px-3 py-2 text-[13px]">
           <div className="min-w-0 flex-1">
             <div className="truncate">{p.name} <span className="text-[11px] text-fg-faint">{p.id}</span></div>
-            <div className="truncate text-[11px] text-fg-faint">{p.baseUrl} · {p.api} · {p.models.map((m) => m.id).join(', ')}</div>
+            <div className="truncate text-[11px] text-fg-faint">
+              {p.baseUrl} · {p.api} · {tr('{n} 个模型', { n: p.models.length })}
+            </div>
             <div className="truncate text-[11px]">
               {providerKey(p.id)?.hasKey ? (
                 <span className="font-mono text-ok">{providerKey(p.id)!.keyMask}</span>
@@ -578,109 +674,166 @@ function CustomTab() {
               <option value="openai-responses">openai-responses</option>
             </select>
           </Field>
-          <Field
-            label={tr('API Key（和 baseUrl 一起保存）')}
-            hint={
-              editing
-                ? tr('留空 = 不改动已有密钥。填新值会直接替换。')
-                : tr('可以现在就填，也可以先留空、之后再回来改。')
-            }
-          >
-            <input
-              type="password"
-              autoComplete="off"
-              className={`${inputCls} font-mono`}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder={editing && providerKey(id)?.hasKey ? tr('已配置 {keyMask}，留空不改', { keyMask: providerKey(id)!.keyMask }) : 'sk-…'}
-            />
-          </Field>
-        </div>
-        {rows.map((r, i) => (
-          <div key={i} className="mt-2 rounded-lg bg-surface p-2.5">
-            <div className="grid grid-cols-3 gap-2">
-              <input className={inputCls} placeholder={tr('模型 id')} value={r.id} onChange={(e) => setRow(i, { id: e.target.value })} />
-              <input className={inputCls} placeholder={tr('显示名（可空）')} value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} />
-              <div className="flex flex-col justify-center gap-1">
-                <label className="flex items-center gap-2 text-[12px] text-fg-subtle">
-                  <input
-                    type="checkbox"
-                    checked={r.reasoning}
-                    onChange={(e) => {
-                      const reasoning = e.target.checked;
-                      // 后端校验要求 maxTokens >= 1，勾选思考时顺手给个够用的默认值
-                      setRow(i, { reasoning });
-                    }}
-                  />
-                  {tr('支持思考')}
-                </label>
-                <label className="flex items-center gap-2 text-[12px] text-fg-subtle">
-                  <input type="checkbox" checked={r.image} onChange={(e) => setRow(i, { image: e.target.checked })} />
-                  {tr('支持看图')}
-                </label>
-              </div>
-              <div className="col-span-3">
-                <div className="mb-1 text-[11px] text-fg-faint">{tr('上下文长度（点一下自动填好上下文和最大输出）')}</div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {CTX_PRESETS.map((p) => {
-                    const active = presetOf(r.contextWindow) === p.key;
-                    return (
-                      <button
-                        key={p.key}
-                        type="button"
-                        title={tr('上下文 {p}，最大输出 {p1}', { p: p.contextWindow.toLocaleString(), p1: (r.reasoning ? p.reasoningMaxTokens : p.maxTokens).toLocaleString() })}
-                        className={
-                          'rounded-md border px-2.5 py-1 text-[12px] ' +
-                          (active ? 'border-brand bg-brand/10 text-brand' : 'border-line text-fg-subtle hover:bg-hover')
-                        }
-                        onClick={() =>
-                          setRow(i, {
-                            contextWindow: String(p.contextWindow),
-                            maxTokens: String(r.reasoning ? p.reasoningMaxTokens : p.maxTokens),
-                          })
-                        }
-                      >
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                  <span className={'text-[11px] ' + (presetOf(r.contextWindow) === 'custom' ? 'text-warn' : 'text-fg-faint')}>
-                    {presetOf(r.contextWindow) === 'custom' ? tr('自定义（可手填下面两个数字）') : ''}
-                  </span>
-                </div>
-              </div>
+          <div className="col-span-2 flex flex-wrap items-end gap-2 py-2">
+            <label className="min-w-[220px] flex-1">
+              <div className="mb-1 text-[12px] text-fg-subtle">{tr('API Key（和 baseUrl 一起保存）')}</div>
               <input
-                className={inputCls}
-                placeholder={tr('上下文长度')}
-                value={r.contextWindow}
-                onChange={(e) => setRow(i, { contextWindow: e.target.value })}
-                inputMode="numeric"
+                type="password"
+                autoComplete="off"
+                className={`${inputCls} font-mono`}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={editing && providerKey(id)?.hasKey ? tr('已配置 {keyMask}，留空不改', { keyMask: providerKey(id)!.keyMask }) : 'sk-…'}
               />
-              <input
-                className={inputCls}
-                placeholder={tr('最大输出')}
-                value={r.maxTokens}
-                onChange={(e) => setRow(i, { maxTokens: e.target.value })}
-                inputMode="numeric"
-              />
-              <span className="self-center text-[11px] text-fg-faint">
-                {r.reasoning && Number(r.maxTokens) <= 8192 ? tr('思考模型建议 ≥32768，否则容易被思考用光') : ''}
-              </span>
-              <input className={inputCls} placeholder={tr('输入单价 $/M')} value={r.input} onChange={(e) => setRow(i, { input: e.target.value })} />
-              <input className={inputCls} placeholder={tr('输出单价 $/M')} value={r.output} onChange={(e) => setRow(i, { output: e.target.value })} />
-              <span />
-              <input className={inputCls} placeholder={tr('缓存读 $/M（可空）')} value={r.cacheRead} onChange={(e) => setRow(i, { cacheRead: e.target.value })} />
-              <input className={inputCls} placeholder={tr('缓存写 $/M（可空）')} value={r.cacheWrite} onChange={(e) => setRow(i, { cacheWrite: e.target.value })} />
-              <span />
-            </div>
-            <input className={`${inputCls} mt-2 font-mono`} placeholder={tr('compat（可空，JSON，例如 {"requiresReasoningContentOnAssistantMessages":true}）')} value={r.compat} onChange={(e) => setRow(i, { compat: e.target.value })} />
-            {rows.length > 1 && (
-              <button className="mt-1 rounded-md px-1 py-1 text-[11px] text-fg-subtle underline hover:bg-hover" onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
-                {tr('移除这个模型')}
-              </button>
-            )}
+            </label>
+            <button
+              type="button"
+              className={`${btnCls} h-[34px] shrink-0`}
+              disabled={!baseUrl.trim() || syncing}
+              onClick={() => void syncModels()}
+            >
+              {syncing ? tr('正在同步…') : tr('同步模型列表')}
+            </button>
           </div>
-        ))}
+          <div className="col-span-2 -mt-1 mb-1 text-[11px] text-fg-faint">
+            {editing
+              ? tr('留空 = 不改动已有密钥。填新值会直接替换。')
+              : tr('可以现在就填，也可以先留空、之后再回来改。')}
+          </div>
+        </div>
+
+        {rows.length > 1 && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
+            <span className="text-[12px] font-medium text-fg-subtle">{tr('模型列表（{n}）', { n: rows.length })}</span>
+            {rows.length > 4 && (
+              <input
+                className="w-[180px] rounded-md border border-line bg-app px-2 py-1 text-[12px] placeholder:text-fg-faint focus:border-brand"
+                placeholder={tr('搜索模型 id…')}
+                value={modelFilter}
+                onChange={(e) => setModelFilter(e.target.value)}
+              />
+            )}
+            <button
+              type="button"
+              className="ml-auto rounded-md px-2 py-1 text-[11.5px] text-err hover:bg-err/10"
+              onClick={() => {
+                setRows([emptyRow()]);
+                setModelFilter('');
+              }}
+            >
+              {tr('清空全部')}
+            </button>
+          </div>
+        )}
+
+        <div className={rows.length > 5 ? 'mt-2 max-h-[300px] space-y-1.5 overflow-y-auto pr-1' : 'mt-2 space-y-1.5'}>
+          {visibleRows.map(({ r, index: i }) => {
+            const expanded = r.expanded || rows.length === 1;
+            if (!expanded) {
+              const ctxK = Math.round(Number(r.contextWindow || 0) / 1000);
+              return (
+                <div key={`${r.id}-${i}`} className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[12.5px]">
+                  <span className="min-w-0 flex-1 truncate font-mono text-fg" title={r.id}>{r.id}</span>
+                  {r.reasoning && <span className="shrink-0 rounded bg-brand/15 px-1.5 py-0.5 text-[10.5px] text-brand">{tr('思考')}</span>}
+                  {r.image && <span className="shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-fg-subtle">{tr('看图')}</span>}
+                  {ctxK > 0 && <span className="shrink-0 text-[11px] tabular-nums text-fg-faint">{ctxK}K</span>}
+                  <button type="button" className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-fg-subtle hover:bg-hover hover:text-fg" onClick={() => setRow(i, { expanded: true })}>
+                    {tr('展开')}
+                  </button>
+                  <button type="button" className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-err hover:bg-err/10" onClick={() => removeRow(i)}>
+                    {tr('删除')}
+                  </button>
+                </div>
+              );
+            }
+            return (
+              <div key={i} className="rounded-lg border border-line bg-surface p-2.5">
+                <div className="grid grid-cols-3 gap-2">
+                  <input className={inputCls} placeholder={tr('模型 id')} value={r.id} onChange={(e) => setRow(i, { id: e.target.value })} />
+                  <input className={inputCls} placeholder={tr('显示名（可空）')} value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} />
+                  <div className="flex flex-col justify-center gap-1">
+                    <label className="flex items-center gap-2 text-[12px] text-fg-subtle">
+                      <input
+                        type="checkbox"
+                        checked={r.reasoning}
+                        onChange={(e) => setRow(i, { reasoning: e.target.checked })}
+                      />
+                      {tr('支持思考')}
+                    </label>
+                    <label className="flex items-center gap-2 text-[12px] text-fg-subtle">
+                      <input type="checkbox" checked={r.image} onChange={(e) => setRow(i, { image: e.target.checked })} />
+                      {tr('支持看图')}
+                    </label>
+                  </div>
+                  <div className="col-span-3">
+                    <div className="mb-1 text-[11px] text-fg-faint">{tr('上下文长度（点一下自动填好上下文和最大输出）')}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {CTX_PRESETS.map((p) => {
+                        const active = presetOf(r.contextWindow) === p.key;
+                        return (
+                          <button
+                            key={p.key}
+                            type="button"
+                            title={tr('上下文 {p}，最大输出 {p1}', { p: p.contextWindow.toLocaleString(), p1: (r.reasoning ? p.reasoningMaxTokens : p.maxTokens).toLocaleString() })}
+                            className={
+                              'rounded-md border px-2.5 py-1 text-[12px] ' +
+                              (active ? 'border-brand bg-brand/10 text-brand' : 'border-line text-fg-subtle hover:bg-hover')
+                            }
+                            onClick={() =>
+                              setRow(i, {
+                                contextWindow: String(p.contextWindow),
+                                maxTokens: String(r.reasoning ? p.reasoningMaxTokens : p.maxTokens),
+                              })
+                            }
+                          >
+                            {p.label}
+                          </button>
+                        );
+                      })}
+                      <span className={'text-[11px] ' + (presetOf(r.contextWindow) === 'custom' ? 'text-warn' : 'text-fg-faint')}>
+                        {presetOf(r.contextWindow) === 'custom' ? tr('自定义（可手填下面两个数字）') : ''}
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    className={inputCls}
+                    placeholder={tr('上下文长度')}
+                    value={r.contextWindow}
+                    onChange={(e) => setRow(i, { contextWindow: e.target.value })}
+                    inputMode="numeric"
+                  />
+                  <input
+                    className={inputCls}
+                    placeholder={tr('最大输出')}
+                    value={r.maxTokens}
+                    onChange={(e) => setRow(i, { maxTokens: e.target.value })}
+                    inputMode="numeric"
+                  />
+                  <span className="self-center text-[11px] text-fg-faint">
+                    {r.reasoning && Number(r.maxTokens) <= 8192 ? tr('思考模型建议 ≥32768，否则容易被思考用光') : ''}
+                  </span>
+                  <input className={inputCls} placeholder={tr('输入单价 $/M')} value={r.input} onChange={(e) => setRow(i, { input: e.target.value })} />
+                  <input className={inputCls} placeholder={tr('输出单价 $/M')} value={r.output} onChange={(e) => setRow(i, { output: e.target.value })} />
+                  <span />
+                  <input className={inputCls} placeholder={tr('缓存读 $/M（可空）')} value={r.cacheRead} onChange={(e) => setRow(i, { cacheRead: e.target.value })} />
+                  <input className={inputCls} placeholder={tr('缓存写 $/M（可空）')} value={r.cacheWrite} onChange={(e) => setRow(i, { cacheWrite: e.target.value })} />
+                  <span />
+                </div>
+                <input className={`${inputCls} mt-2 font-mono`} placeholder={tr('compat（可空，JSON，例如 {"requiresReasoningContentOnAssistantMessages":true}）')} value={r.compat} onChange={(e) => setRow(i, { compat: e.target.value })} />
+                {rows.length > 1 && (
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <button type="button" className="rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-subtle hover:bg-hover hover:text-fg" onClick={() => setRow(i, { expanded: false })}>
+                      {tr('收起')}
+                    </button>
+                    <button type="button" className="rounded-md px-1.5 py-0.5 text-[11.5px] text-err hover:bg-err/10" onClick={() => removeRow(i)}>
+                      {tr('删除')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
         <button className="mt-2 inline-flex items-center rounded-md px-2 py-1.5 text-[12px] text-brand underline hover:bg-hover" onClick={() => setRows((rs) => [...rs, emptyRow()])}>
           {tr('＋ 再加一个模型')}
         </button>

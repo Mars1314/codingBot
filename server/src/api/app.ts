@@ -25,8 +25,9 @@ import { isValidAttachmentId } from '../paths.js';
 import type { Services } from '../services.js';
 import { JobError } from '../engine/proactive.js';
 import { JobDraftError } from '../engine/schedule.js';
-import { BROWSER_ACTION_KINDS } from '../types.js';
-import type { BrowserActionKind, StoredEvent } from '../types.js';
+import { FetchModelsError, fetchRemoteModels } from '../engine/fetchCustomModels.js';
+import { BROWSER_ACTION_KINDS, CUSTOM_API_TYPES } from '../types.js';
+import type { BrowserActionKind, CustomApiType, StoredEvent } from '../types.js';
 
 import { tr } from '../i18n.js';
 class HttpError extends Error {
@@ -281,6 +282,25 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   });
 
   app.get('/api/custom-providers', async () => svc.settings.customProviders);
+  app.post('/api/custom-providers/fetch-models', async (req) => {
+    const body = asObject(req.body);
+    const baseUrl = reqString(body.baseUrl, 'baseUrl', 500);
+    const apiType = typeof body.api === 'string' && (CUSTOM_API_TYPES as readonly string[]).includes(body.api)
+      ? (body.api as CustomApiType)
+      : 'openai-completions';
+    let apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const providerId = typeof body.providerId === 'string' ? body.providerId.trim() : '';
+    if (!apiKey && providerId) {
+      apiKey = (await svc.secrets.get(providerId)) ?? '';
+    }
+    try {
+      const models = await fetchRemoteModels({ baseUrl, api: apiType, apiKey });
+      return { models };
+    } catch (e) {
+      const status = e instanceof FetchModelsError ? e.status : 502;
+      throw new HttpError(status, e instanceof Error ? e.message : String(e));
+    }
+  });
   app.post('/api/custom-providers', async (req, reply) => {
     const body = asObject(req.body);
     const cp = validateCustomProvider(body, svc.models.builtinProviderIds());
