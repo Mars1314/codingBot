@@ -1,4 +1,5 @@
 import type { ApprovalInfo, PermissionMode } from '../types.js';
+import { launchRefusal } from './computerLaunch.js';
 
 import { tr } from '../i18n.js';
 export type ToolKind = 'read' | 'edit' | 'bash' | 'other';
@@ -8,6 +9,7 @@ const READ_TOOLS = new Set([
   'grep',
   'find',
   'ls',
+  'file_info',
   // 班头内部只读/记录类安全工具，在 solo 模式下也无需弹审批
   'update_plan',
   'review_delivery',
@@ -31,6 +33,8 @@ export function toolKind(name: string, input?: unknown): ToolKind {
   if (name === 'computer' && input && typeof input === 'object') {
     const a = input as Record<string, unknown>;
     if (COMPUTER_READ.has(String(a.action))) return 'read';
+    // 会被拦下的 launch（打开文件夹、用记事本看文本文件）什么都不做，只回一句该用哪个工具：不用问用户
+    if (a.action === 'launch' && launchRefusal(a.app, a.forUser)) return 'read';
     if (a.action === 'launch' && typeof a.app === 'string' && RUNS_PROGRAM.test(a.app)) return 'bash';
   }
   // 文档：看用法、读文档、画成图片都只是看；跑脚本要问（脚本被关在工作目录里，但能连网）

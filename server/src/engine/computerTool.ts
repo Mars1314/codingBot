@@ -7,6 +7,7 @@ import { Type } from 'typebox';
 import type { AttachmentMeta, Scope, UiEvent } from '../types.js';
 import { findBrowserBridge } from './browserTool.js';
 import type { BrowserBridge } from './browserTool.js';
+import { launchRefusal } from './computerLaunch.js';
 
 export const COMPUTER_TOOL_ACTIONS = ['windows', 'snapshot', 'click', 'type', 'select', 'press', 'scroll', 'focus', 'launch', 'close', 'screenshot', 'wait', 'batch'] as const;
 type Action = (typeof COMPUTER_TOOL_ACTIONS)[number];
@@ -45,7 +46,11 @@ const ACTION_TEXT: Record<Action, string> = {
 };
 
 const DESCRIPTION = `操作这台电脑上的桌面软件（Windows）：读窗口里的控件、点击、输入、选择、按快捷键、截图，在几个软件之间搬数据。
-网页用 browser，文件用 read / edit / write，命令用 bash；只有桌面软件里的事（Office / WPS、记事本、资源管理器、聊天和各种客户端）才用它。
+先想清楚是不是非点界面不可：操作界面慢、容易点错，还占着用户的电脑。别的工具能做的事不要用它：
+- 看文件夹里有哪些文件、文件的大小和创建 / 修改时间 → file_info；读文件内容 → read；找文件 → find；改文件 → edit / write
+- 运行程序和命令，查磁盘空间、进程、系统信息 → bash（自己没有 bash 就写进工单派给工人）
+- Word、Excel、PPT、PDF 里的内容 → office；网页 → browser
+只有这些事才用它：没有命令行、文件或接口能做到的桌面软件操作（微信、QQ、钉钉这类聊天软件，各种客户端、ERP），只能在软件界面里点的设置和对话框，或者用户明确要你在屏幕上打开、做给他看。
 用法：
 1. windows 列出打开着的窗口，{w编号} 填在 window 参数上；没开的程序用 launch 打开（程序名如 notepad、excel、wps，或程序 / 文件的完整路径）。
 2. snapshot 读窗口里的控件：每行前面的 [编号] 就是 ref。同一个控件再读一遍还是原来的号，界面变了才有新号。
@@ -125,7 +130,8 @@ export function createComputerTool(ctx: ComputerToolCtx) {
       amount: Type.Optional(Type.Number({ description: 'scroll：滚几屏，默认 1；press：按几次，默认 1' })),
       ms: Type.Optional(Type.Number({ description: 'wait：只等这么多毫秒（最多 15000）' })),
       timeoutMs: Type.Optional(Type.Number({ description: 'wait：最多等多久，默认 10000；launch：等新窗口最多多久，默认 15000' })),
-      app: Type.Optional(Type.String({ description: 'launch：程序名（notepad、calc、excel、word、powerpoint、wps、explorer）、.exe 的完整路径，或者要打开的文件的完整路径' })),
+      app: Type.Optional(Type.String({ description: 'launch：程序名（notepad、calc、excel、word、powerpoint、wps、explorer）、.exe 的完整路径，或者要打开的文件的完整路径。只是要看文件夹里有什么、文件的时间、文件内容就不用打开：用 file_info / read' })),
+      forUser: Type.Optional(Type.Boolean({ description: 'launch：用户明确要你在屏幕上打开这个文件夹或文本文件（给他看，或者要在它的界面里做事）时写 true；不写的话打开文件夹、记事本看文件会被拦下，告诉你该用哪个工具' })),
       steps: Type.Optional(Type.Array(stepSchema, { description: 'batch：按顺序做的步骤，最多 20 步，每步的写法和单独调用一样' })),
       intent: Type.Optional(Type.String({ description: '这一步要达到什么，一句话（不超过 40 字），用户在屏幕上看得到' })),
     }),
@@ -135,6 +141,11 @@ export function createComputerTool(ctx: ComputerToolCtx) {
       const p = params as Record<string, unknown>;
       const action = String(p.action ?? '') as Action;
       if (!(COMPUTER_TOOL_ACTIONS as readonly string[]).includes(action)) return fail(`action 只能是 ${COMPUTER_TOOL_ACTIONS.join(' / ')}`);
+      // 打开文件夹、用记事本看文本文件：一个只读工具就够了，先不做（用户要在屏幕上看时 forUser: true）
+      if (action === 'launch') {
+        const refusal = launchRefusal(p.app, p.forUser);
+        if (refusal) return fail(refusal);
+      }
       const bridge = ctx.bridge ? ctx.bridge() : findBrowserBridge();
       if (!bridge) return fail('这台机器上没有桌面版在运行，操控电脑用不了（它由码班桌面版提供）。');
 

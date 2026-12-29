@@ -200,7 +200,17 @@ export function CheckMissingCard({ it }: { it: Extract<TimelineItem, { kind: 'ch
   );
 }
 
-const TOOL_LABEL: Record<string, string> = { read: N('读取'), grep: N('搜索'), find: N('查找'), ls: N('列目录'), edit: N('修改'), write: N('写入'), bash: N('运行命令'), browser: N('浏览器') };
+const TOOL_LABEL: Record<string, string> = {
+  read: N('读取'),
+  grep: N('搜索'),
+  find: N('查找'),
+  ls: N('列目录'),
+  file_info: N('看文件信息'),
+  edit: N('修改'),
+  write: N('写入'),
+  bash: N('运行命令'),
+  browser: N('浏览器'),
+};
 
 function briefArgs(args: unknown, name?: string): string {
   if (!args || typeof args !== 'object') return '';

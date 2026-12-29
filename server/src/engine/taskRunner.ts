@@ -34,6 +34,7 @@ import { describeActualChanges } from './dispatchWorker.js';
 import { resolveProxy, testConnectivity } from './network.js';
 import { createBrowserTool } from './browserTool.js';
 import { createComputerTool } from './computerTool.js';
+import { createFileInfoTool } from './fileInfoTool.js';
 import { createOfficeTool } from './officeTool.js';
 import type { UploadScope } from './uploadPaths.js';
 import { closePlan } from './planClose.js';
@@ -72,7 +73,7 @@ import type { Scheduler } from './scheduler.js';
 import { createWorkspace } from './workspace.js';
 import type { WorkspaceChoice } from './workspace.js';
 import type { AttachmentStore } from '../storage/attachmentStore.js';
-import { SUPERVISOR_ATTACHMENT_HINT } from './prompts.js';
+import { SUPERVISOR_ATTACHMENT_HINT, computerOnHint } from './prompts.js';
 import { attachmentPayload, takeAttachments } from './attachmentPayload.js';
 import { createNoteProjectTool, createProposeMemoryTool, createProposeScheduleTool, createUpdatePlanTool } from './supervisorTools.js';
 import { resolveToolPath } from './fileCoord.js';
@@ -106,6 +107,8 @@ const SUPERVISOR_TOOLS = [
   'grep',
   'find',
   'ls',
+  // 文件的大小、修改和创建时间：带队的班头没有命令行，没有它就会去开资源管理器截图看
+  'file_info',
   'dispatch_worker',
   'dispatch_batch',
   'wait_workers',
@@ -140,6 +143,7 @@ const SUPERVISOR_SOLO_TOOLS = [
   'grep',
   'find',
   'ls',
+  'file_info',
   'browser',
   'computer',
   // 文档：带队时只能 inspect / render 验收，单干时也能跑脚本生成
@@ -171,7 +175,7 @@ export { composeResumeBrief };
  * 打工模型的工具白名单：browser / inspect_page 是 customTools 挂的自定义工具，
  * 名字也必须写在这里，否则 pi 会把它们过滤掉，工人就以为没有浏览器。
  */
-const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'browser', 'computer', 'office', 'inspect_page'];
+const WORKER_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'file_info', 'browser', 'computer', 'office', 'inspect_page'];
 const ABORT_WAIT_MS = 15000;
 /**
  * 上游因为「思考参数格式」拒绝后的补做提示。
@@ -1292,6 +1296,8 @@ export class TaskRunner {
     });
     // 操控电脑：用户在设置里打开了才给（开关变了会重建会话）
     const computer = this.computerTool('supervisor', () => tr('班头'));
+    // 看文件的大小和时间：只读，两种模式都给（带队时没有命令行）
+    const fileInfo = createFileInfoTool({ workDir: () => this.task.workDir });
     // 文档：单干时自己生成、修改；带队时只能 inspect / render 验收（切模式会重建会话）
     const office = this.officeTool('supervisor', () => tr('班头'), undefined, this.task.mode !== 'solo');
     const proposeMemory = createProposeMemoryTool({ propose: (text) => this.emit({ t: 'memory_proposal', id: newId('m_'), text }) });
@@ -1317,9 +1323,10 @@ export class TaskRunner {
     // 干活模式：带队（班头派工）还是单干（班头自己带全工具动手）。
     // 两种模式的工具不同，系统提示也必须不同：单干拿着 edit/write 却被告知「你不直接修改文件、要派工」会自相矛盾。
     const solo = this.task.mode === 'solo';
-    const basePrompt = solo
-      ? `${SUPERVISOR_SOLO_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}`
-      : `${SUPERVISOR_PROMPT}\n\n${CREW_RULES}\n${SUPERVISOR_ATTACHMENT_HINT}\n${workerBudgetHint(this.workerContextWindow())}`;
+    const basePrompt =
+      (solo
+        ? `${SUPERVISOR_SOLO_PROMPT}\n${SUPERVISOR_ATTACHMENT_HINT}`
+        : `${SUPERVISOR_PROMPT}\n\n${CREW_RULES}\n${SUPERVISOR_ATTACHMENT_HINT}\n${workerBudgetHint(this.workerContextWindow())}`) + this.computerHint(solo);
     const { session } = await createAgentSession({
       cwd: t.workDir,
       agentDir: paths.piAgentDir(),
@@ -1328,8 +1335,8 @@ export class TaskRunner {
       thinkingLevel: ref.thinkingLevel,
       tools: supervisorToolsFor(this.task.mode),
       customTools: (solo
-        ? [browser, ...computer, office, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]
-        : [dispatch, dispatchBatch, waitWorkers, browser, ...computer, office, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]) as never,
+        ? [fileInfo, browser, ...computer, office, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]
+        : [fileInfo, dispatch, dispatchBatch, waitWorkers, browser, ...computer, office, runCheck, pageAudit, reviewTool, proposeMemory, proposeSchedule, noteProject, updatePlan]) as never,
       resourceLoader: await makeLoader(
         t.workDir,
         this.piSettings,
@@ -1572,7 +1579,7 @@ export class TaskRunner {
       hidden: true,
       factory: (pi) => {
         pi.on('tool_call', async (event) => {
-          if (!['read', 'edit', 'write', 'grep', 'find', 'ls'].includes(event.toolName)) return undefined;
+          if (!['read', 'edit', 'write', 'grep', 'find', 'ls', 'file_info'].includes(event.toolName)) return undefined;
           const raw = (event.input as { path?: unknown }).path;
           if (typeof raw !== 'string' || !raw.trim()) return undefined;
           const expanded = raw.startsWith('~') ? path.join(process.env.USERPROFILE ?? process.env.HOME ?? '', raw.slice(1)) : raw;
@@ -1848,6 +1855,15 @@ export class TaskRunner {
   }
 
   /**
+   * 打开了操控电脑时，系统提示里讲什么时候用它的一段：只在非点界面不可时用，看文件信息、读文件、跑命令都有更快的工具
+   * （hasShell：这个角色有没有 bash，带队的班头没有）。没打开就没有这个工具，也不加这段。
+   * 开关一变所有任务下一轮重建会话（TaskManager.toolsChanged），这段跟着变。
+   */
+  private computerHint(hasShell: boolean): string {
+    return this.deps.getSettings().computerUse?.enabled === true ? computerOnHint(hasShell) : '';
+  }
+
+  /**
    * 文档工具：工人和单干班头能跑脚本生成、修改文档；带队的班头只能看（inspect / render）。
    * 能读哪些文件和浏览器上传同一套规矩（uploadScope）。
    */
@@ -1894,6 +1910,7 @@ export class TaskRunner {
           imagesOk: () => this.toolImagesOk('worker'),
           uploadScope: () => this.uploadScope(),
         }),
+        createFileInfoTool({ workDir: () => t.workDir }),
         ...this.computerTool('worker', actorLabel, runId),
         this.officeTool('worker', actorLabel, runId, false),
         // 打工自己也要能测：改完先自检，别把毛坯交上去
@@ -1904,7 +1921,7 @@ export class TaskRunner {
           actorLabel,
         }),
       ] as never,
-      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT, WORKER_PERMISSION_HINT, { compact: true }), [
+      resourceLoader: await makeLoader(t.workDir, this.piSettings, await this.systemPrompt(WORKER_PROMPT + this.computerHint(true), WORKER_PERMISSION_HINT, { compact: true }), [
         this.secretGuard(),
         this.permissionGate(runId),
         this.fileCoordGate(runId),

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { supervisorToolsFor } from '../src/engine/taskRunner.js';
 import { DEFAULT_SETTINGS, validateTaskMode } from '../src/storage/settingsStore.js';
@@ -40,6 +43,16 @@ describe('班头的工具按模式分配（程序强制，不靠自觉）', () =
 
   it('没写模式（老任务）：一律按带队处理', () => {
     expect(supervisorToolsFor(undefined)).toEqual(supervisorToolsFor('crew'));
+  });
+
+  it('各个角色都能看文件的大小和时间（file_info）：带队的班头没有命令行，没有它就会去开资源管理器截图', () => {
+    expect(supervisorToolsFor('crew')).toContain('file_info');
+    expect(supervisorToolsFor('crew')).not.toContain('bash');
+    expect(supervisorToolsFor('solo')).toContain('file_info');
+    // 工人的白名单没导出：核对源码（白名单写漏不会编译报错，只会在运行时「模型没有这个工具」）
+    const src = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/engine/taskRunner.ts'), 'utf8');
+    expect(src.match(/const WORKER_TOOLS = \[([^\]]*)\]/)?.[1]).toContain("'file_info'");
+    expect(src).toContain('createFileInfoTool({ workDir: () => t.workDir })');
   });
 });
 

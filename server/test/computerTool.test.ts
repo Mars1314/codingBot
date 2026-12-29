@@ -1,11 +1,11 @@
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import type { TranscriptContext } from '@earendil-works/pi-ai';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createComputerTool } from '../src/engine/computerTool.js';
 import { approvalBucket, toolKind } from '../src/engine/permissions.js';
 import type { AttachmentMeta, ModelRef, UiEvent } from '../src/types.js';
@@ -149,7 +149,72 @@ describe('操控电脑工具 computer（桥接用桩）', () => {
     expect(approvalBucket('bash', 'computer')).toBe('bash');
     expect(approvalBucket('edit', 'write')).toBe('edit');
   });
+
+  describe('能用别的工具做的事不操作界面（2026-12-29 用户反馈：看文件夹里文件的创建时间，它去资源管理器截图）', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cb-comp-launch-'));
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+    const notes = path.join(dir, '会议纪要.txt');
+    const sheet = path.join(dir, '报价.xlsx');
+    writeFileSync(notes, '纪要');
+    writeFileSync(sheet, 'xlsx');
+
+    it('工具说明先讲清楚：看文件信息、读文件、跑命令、文档和网页都有别的工具，非点界面不可才用它', () => {
+      const desc = (ctx(() => null).tool as { description: string }).description;
+      expect(desc).toContain('先想清楚是不是非点界面不可');
+      for (const s of ['→ file_info', '→ read', '→ bash（自己没有 bash 就写进工单派给工人）', '→ office', '→ browser', '用户明确要你在屏幕上打开、做给他看']) expect(desc).toContain(s);
+      expect(desc).not.toContain('Office / WPS、记事本、资源管理器、聊天和各种客户端）才用它');
+    });
+
+    it('打开文件夹、资源管理器、用记事本打开文本文件：先不做，告诉模型用 file_info / read；用户要看时带 forUser 才真的打开', async () => {
+      const b = await stubBridge(() => ({ body: { ok: true, message: '打开了' } }));
+      const c = ctx(() => b);
+      for (const app of [dir, `"${dir}"`, 'explorer', `explorer.exe ${dir}`, '资源管理器']) {
+        const r = await run(c.tool, { action: 'launch', app, intent: '看文件的修改时间' });
+        expect(r.isError).toBe(true);
+        expect(r.content[0].text).toContain('没有打开：要看文件夹里有哪些文件、文件的大小和创建 / 修改时间，用 file_info');
+        expect(r.content[0].text).toContain('forUser: true');
+      }
+      const txt = await run(c.tool, { action: 'launch', app: notes });
+      expect(txt.content[0].text).toContain('读这个文件的内容用 read');
+      expect(b.seen).toHaveLength(0);
+      // 用户要在屏幕上看：照常打开；forUser 只给服务端看，不发给桌面版
+      const shown = await run(c.tool, { action: 'launch', app: dir, forUser: true });
+      expect(shown.isError).toBeFalsy();
+      // 别的程序、Office 文档照常打开（在 Office 里操作有时就是用户要的）
+      await run(c.tool, { action: 'launch', app: 'notepad' });
+      await run(c.tool, { action: 'launch', app: sheet });
+      expect(b.seen.map((x) => x.app)).toEqual([dir, 'notepad', sheet]);
+      expect(b.seen[0]).not.toHaveProperty('forUser');
+    });
+
+    it('权限：会被拦下的 launch 什么都不做，不用问用户；带上 forUser 才按原来的规矩问', () => {
+      expect(toolKind('computer', { action: 'launch', app: dir })).toBe('read');
+      expect(toolKind('computer', { action: 'launch', app: 'explorer.exe' })).toBe('read');
+      expect(toolKind('computer', { action: 'launch', app: notes })).toBe('read');
+      expect(toolKind('computer', { action: 'launch', app: dir, forUser: true })).toBe('other');
+      expect(toolKind('computer', { action: 'launch', app: 'explorer.exe', forUser: true })).toBe('bash');
+      expect(toolKind('computer', { action: 'launch', app: sheet })).toBe('other');
+      expect(toolKind('file_info', { path: dir })).toBe('read');
+    });
+  });
 });
+
+/** 这一轮模型实际看到的系统提示：开头那条系统消息，加上后面系统消息按名字替换、删掉的分段，以及追加的说明 */
+function effectiveSystemPrompt(context: TranscriptContext): string {
+  const textOf = (c: string | Array<{ type: string; text?: string }>) => (typeof c === 'string' ? c : c.map((x) => x.text ?? '').join(''));
+  const sections = new Map<string, string>();
+  const content: string[] = [];
+  for (const message of context.messages) {
+    if (message.role !== 'system') continue;
+    const text = textOf(message.content);
+    if (text) content.push(text);
+    for (const [name, value] of Object.entries(message.sections ?? {})) {
+      if (value === null) sections.delete(name);
+      else sections.set(name, value);
+    }
+  }
+  return [...content, ...sections.values()].join('\n');
+}
 
 /** 模型真正拿到的工具名单（pi 放在系统消息的 toolsAdded / toolsRemoved 里） */
 function advertisedTools(context: TranscriptContext): string[] {
@@ -222,6 +287,59 @@ describe('操控电脑接进任务（模型用假的，桌面版用桩）', () =
     await r.whenIdle();
     expect(seen[0]).not.toContain('computer');
     expect(seen[1]).toContain('computer');
+  }, 60_000);
+
+  it('打开了操控电脑：系统提示里讲清楚只在非点界面不可时用；两种模式的班头都有 file_info，带队的要跑命令就派工人', async () => {
+    const sup = await models();
+    const seen: string[][] = [];
+    const prompts: string[] = [];
+    const record = (context: TranscriptContext) => {
+      seen.push(advertisedTools(context));
+      prompts.push(effectiveSystemPrompt(context));
+      return fauxAssistantMessage('好的');
+    };
+    sup.setResponses([record, record]);
+    await (await create('看看这个文件夹', { permissionMode: 'full', mode: 'crew' })).whenIdle();
+    await (await create('看看这个文件夹', { permissionMode: 'full', mode: 'solo' })).whenIdle();
+    expect(seen[0]).toEqual(expect.arrayContaining(['computer', 'file_info']));
+    expect(seen[0]).not.toContain('bash');
+    expect(seen[1]).toEqual(expect.arrayContaining(['computer', 'file_info', 'bash']));
+    for (const p of prompts) {
+      expect(p).toContain('## 什么时候操控电脑');
+      expect(p).toContain('文件夹里有哪些文件、文件的大小和创建 / 修改时间：file_info');
+      expect(p).toContain('不要为了看文件信息去打开资源管理器截图');
+    }
+    expect(prompts[0]).toContain('运行程序和命令：写进工单派给工人（你没有命令行）');
+    expect(prompts[0]).toContain('file_info（看文件夹里有哪些文件、文件的大小和修改 / 创建时间，用不着派工）');
+    expect(prompts[1]).toContain('运行程序和命令：bash');
+  }, 60_000);
+
+  it('带队的班头去开文件夹看文件时间：不弹审批、桌面版收不到，告诉它用 file_info；file_info 也看不了应用数据目录', async () => {
+    const b = await stubBridge(() => ({ body: { ok: true, message: '打开了' } }));
+    useBridge(b);
+    const sup = await models();
+    const folder = newProject();
+    writeFileSync(path.join(folder, 'a.txt'), 'a');
+    let last: TranscriptContext | null = null;
+    const keep = (next: ReturnType<typeof fauxAssistantMessage>) => (context: TranscriptContext) => {
+      last = context;
+      return next;
+    };
+    sup.setResponses([
+      fauxAssistantMessage([fauxToolCall('computer', { action: 'launch', app: folder, intent: '看文件的创建时间' })], { stopReason: 'toolUse' }),
+      keep(fauxAssistantMessage([fauxToolCall('file_info', { path: folder, sort: 'created' })], { stopReason: 'toolUse' })),
+      keep(fauxAssistantMessage([fauxToolCall('file_info', { path: env.home.dir })], { stopReason: 'toolUse' })),
+      keep(fauxAssistantMessage('好了')),
+    ]);
+    const r = await create('看看这个文件夹里文件的创建时间', { permissionMode: 'auto-edit', mode: 'crew' });
+    await r.whenIdle();
+    expect(r.pendingApprovals()).toHaveLength(0);
+    expect(b.seen).toHaveLength(0);
+    const results = (last as TranscriptContext | null)?.messages.filter((m) => m.role === 'toolResult').map((m) => (m as { content: Array<{ text?: string }> }).content.map((c) => c.text ?? '').join('')) ?? [];
+    expect(results).toHaveLength(3);
+    expect(results[0]).toContain('没有打开：要看文件夹里有哪些文件');
+    expect(results[1]).toContain('a.txt | 1 B |');
+    expect(results[2]).toContain('禁止访问应用数据目录');
   }, 60_000);
 
   it('自动编辑：列窗口不问；点按钮要问；「本任务内都允许」之后操控电脑不再问，运行命令照样问', async () => {

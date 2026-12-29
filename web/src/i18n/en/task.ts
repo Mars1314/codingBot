@@ -23,6 +23,7 @@ export const task: Record<string, Entry> = {
   '搜索': 'Search',
   '查找': 'Find',
   '列目录': 'List',
+  '看文件信息': 'File info',
   '修改': 'Edit',
   '写入': 'Write',
   '浏览器': 'Browser',
