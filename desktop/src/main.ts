@@ -1,6 +1,6 @@
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, session, shell, Tray, utilityProcess } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell, Tray, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
-import { createWriteStream, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { WriteStream } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -17,6 +17,8 @@ import { OfficeDocs, PdfRenderer } from './office.js';
 import { UiVisibilityGuard, quitPromptKind } from './uiHealth.js';
 
 import { getLang, isLang, onLangChange, readSavedLang, setLang, tr } from './i18n.js';
+import { desktopThemeColors, isThemePreference } from './appearance.js';
+import type { ThemePreference } from './appearance.js';
 import { autoUpdater } from 'electron-updater';
 import { UpdateManager, releaseUrlOf } from './updater.js';
 import type { UpdateState, UpdaterLike } from './updater.js';
@@ -54,7 +56,36 @@ const loginItemOn = () => app.getLoginItemSettings(process.platform === 'win32' 
 /** macOS 的登录项带不了参数：被登录项拉起来的也只进托盘（菜单栏） */
 const startHidden = () => START_HIDDEN || (process.platform === 'darwin' && app.isPackaged && app.getLoginItemSettings().wasOpenedAtLogin === true);
 
-const BG = '#0c1118';
+/**
+ * 主题偏好：启动时从 settings.json 读 appearance.theme（窗口创建、启动页都要用），
+ * 之后界面通过 IPC（app:theme）同步。这里只存偏好值，实际深浅由 nativeTheme.shouldUseDarkColors 决定。
+ */
+function readSavedTheme(dataDir: string): ThemePreference {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(dataDir, 'settings.json'), 'utf8')) as { appearance?: { theme?: unknown } };
+    return isThemePreference(raw?.appearance?.theme) ? raw.appearance.theme : 'system';
+  } catch {
+    return 'system';
+  }
+}
+let themePref: ThemePreference = readSavedTheme(DATA_DIR);
+
+/** 按 nativeTheme 当前结果，统一刷新窗口底色、标题栏 overlay 和内嵌浏览器底色 */
+function applyNativeTheme(): void {
+  const colors = desktopThemeColors(nativeTheme.shouldUseDarkColors);
+  if (win && !win.isDestroyed()) {
+    win.setBackgroundColor(colors.window);
+    if (process.platform !== 'darwin') {
+      try {
+        win.setTitleBarOverlay({ color: colors.titleBar, symbolColor: colors.symbol, height: 50 });
+      } catch {
+        /* 老平台或窗口还没创建完时忽略 */
+      }
+    }
+  }
+  browsers?.setBackgroundColor(colors.browser);
+}
+nativeTheme.on('updated', () => applyNativeTheme());
 let win: BrowserWindow | null = null;
 let server: UtilityProcess | null = null;
 let port: number | null = null;
@@ -186,6 +217,8 @@ async function ensureBrowserBridge(): Promise<void> {
       agentOpened: (taskId) => win?.webContents.send('browser:agentOpened', taskId),
     });
     browsers.bindMainWindow(() => win);
+    // 创建时按当前主题设内嵌浏览器底色（亮色主题下别用深色底闪一下）
+    browsers.setBackgroundColor(desktopThemeColors(nativeTheme.shouldUseDarkColors).browser);
     // 操作记录统一由会话浏览器管理器的 onEvent 上报（单一来源，避免同一动作记录两遍）
     const overlay = new ComputerOverlay((how) => computer?.stop(how));
     computer = new ComputerUse(new UiaHelper(helperPath(__dirname)), {
@@ -473,6 +506,18 @@ function registerIpc() {
       return getLang();
     }),
   );
+  // 外观主题偏好（system/light/dark）：只收偏好值，不接收解析后的深浅，实际外观由 nativeTheme、窗口、标题栏统一跟随
+  ipcMain.handle(
+    'app:theme',
+    guard((_e, theme: unknown) => {
+      if (isThemePreference(theme)) {
+        themePref = theme;
+        nativeTheme.themeSource = theme;
+        applyNativeTheme();
+      }
+      return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+    }),
+  );
   // 开机自启动：只在装好的程序里能开（开发时开了会把仓库里的 electron.exe 登记进系统启动项）
   ipcMain.handle(
     'app:autoStart',
@@ -661,19 +706,20 @@ function registerIpc() {
 
 // ------------------------------------------------------------------ 窗口
 function createWindow() {
+  const initialColors = desktopThemeColors(nativeTheme.shouldUseDarkColors);
   win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 960,
     minHeight: 600,
     show: false,
-    backgroundColor: BG,
+    backgroundColor: initialColors.window,
     title: tr('码班'),
     icon: path.join(STATIC_DIR, 'icon.png'),
     titleBarStyle: 'hidden',
     ...(process.platform === 'darwin'
       ? { trafficLightPosition: { x: 14, y: 18 } }
-      : { titleBarOverlay: { color: BG, symbolColor: '#d4d4d4', height: 50 } }),
+      : { titleBarOverlay: { color: initialColors.titleBar, symbolColor: initialColors.symbol, height: 50 } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1418,6 +1464,8 @@ button{margin-top:18px;padding:10px 18px;border:0;border-radius:8px;background:#
 if (gotSingleLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.codingbot.desktop');
+    // 启动时按保存的主题偏好设系统外观（须在 ready 之后、创建窗口之前；窗口底色和启动页都靠它）
+    nativeTheme.themeSource = themePref;
     // macOS 的复制、粘贴、撤销等快捷键由原生编辑菜单提供。
     Menu.setApplicationMenu(process.platform === 'darwin'
       ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])

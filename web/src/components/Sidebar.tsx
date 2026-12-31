@@ -50,7 +50,7 @@ function Row({ t, onOpen }: { t: TaskRecord; onOpen: (id: string) => void }) {
     if (v && v !== t.title) void actions.updateTask(t.id, { title: v });
   };
 
-  const item = 'flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] hover:bg-hover';
+  const item = 'flex w-full items-center gap-2 px-3 py-2 text-left text-[calc(12px*var(--ui-scale,1))] hover:bg-hover';
   const needsAttention = reconnecting || t.status === 'waiting' || t.status === 'queued' || t.status === 'error';
   const live = t.status === 'running' ? t.workerRuns.filter((r) => r.status === 'running' && !r.waitingFor).length : 0;
 
@@ -75,7 +75,7 @@ function Row({ t, onOpen }: { t: TaskRecord; onOpen: (id: string) => void }) {
             if (e.key === 'Enter') e.currentTarget.blur();
             if (e.key === 'Escape') setRenaming(false);
           }}
-          className="my-1 min-w-0 flex-1 rounded border border-brand bg-app p-1 text-[13px]"
+          className="my-1 min-w-0 flex-1 rounded border border-brand bg-app p-1 text-[calc(13px*var(--ui-scale,1))]"
         />
       ) : (
         <button
@@ -89,20 +89,20 @@ function Row({ t, onOpen }: { t: TaskRecord; onOpen: (id: string) => void }) {
           ) : (
             <span className="grid w-[13px] shrink-0 place-items-center"><StatusDot status={t.status} /></span>
           )}
-          <span className={`min-w-0 flex-1 truncate text-[13px] ${active ? 'text-brand' : t.unread ? 'font-medium text-fg' : 'text-fg-subtle'}`} title={t.title}>
+          <span className={`min-w-0 flex-1 truncate text-[calc(13px*var(--ui-scale,1))] ${active ? 'text-brand-ink' : t.unread ? 'font-medium text-fg' : 'text-fg-subtle'}`} title={t.title}>
             {t.title}
           </span>
           {t.unread && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" title={tr('有未读更新')} />}
           {needsAttention ? (
-            <span className={`shrink-0 text-[11px] ${t.status === 'error' ? 'text-err' : 'text-warn'}`}>
+            <span className={`shrink-0 text-[calc(11px*var(--ui-scale,1))] ${t.status === 'error' ? 'text-err' : 'text-warn'}`}>
               {reconnecting ? tr('重连中') : tr(STATUS_TEXT[t.status])}
             </span>
           ) : live > 0 ? (
-            <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-brand" title={tr('{live} 名工人执行中', { live })}>
+            <span className="inline-flex items-center gap-1 text-[calc(11px*var(--ui-scale,1))] tabular-nums text-brand-ink" title={tr('{live} 名工人执行中', { live })}>
               <Icon name="crew" size={13} />{live}
             </span>
           ) : (
-            <span className="shrink-0 text-[11px] text-fg-faint">{t.status === 'running' ? tr('运行中') : ago(t.updatedAt)}</span>
+            <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{t.status === 'running' ? tr('运行中') : ago(t.updatedAt)}</span>
           )}
         </button>
       )}
@@ -175,20 +175,20 @@ function Group({ path, tasks, onOpen }: { path: string; tasks: TaskRecord[]; onO
         type="button"
         onClick={() => setCollapsed((v) => !v)}
         aria-expanded={!collapsed}
-        className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-[12px] text-fg-subtle hover:bg-hover"
+        className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle hover:bg-hover"
         title={path}
       >
         <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={13} className="text-fg-faint" />
         <Icon name="folder" size={15} />
         <span className="min-w-0 flex-1 truncate text-left font-medium">{projectName(path) || tr('无项目')}</span>
-        <span className="text-[11px] tabular-nums text-fg-faint">{tasks.length}</span>
+        <span className="text-[calc(11px*var(--ui-scale,1))] tabular-nums text-fg-faint">{tasks.length}</span>
       </button>
       {!collapsed && (
         <>
           {shown.map((t) => <Row key={t.id} t={t} onOpen={onOpen} />)}
           {(more || tasks.length > shown.length) && (
             <button
-              className="inline-flex min-h-7 items-center px-8 py-1 text-[11px] text-fg-faint hover:text-fg"
+              className="inline-flex min-h-7 items-center px-8 py-1 text-[calc(11px*var(--ui-scale,1))] text-fg-faint hover:text-fg"
               onClick={() => setMore((v) => !v)}
             >
               {more ? tr('收起') : tr('显示更多（{p}）', { p: tasks.length - shown.length })}
@@ -257,12 +257,12 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
         <button
           type="button"
           onClick={() => open('new')}
-          className="flex min-h-[38px] w-full items-center gap-2 rounded-lg border border-brand/20 bg-brand/10 px-3 text-[13px] font-medium text-brand transition-colors hover:bg-brand/15"
+          className="flex min-h-[38px] w-full items-center gap-2 rounded-lg border border-brand/20 bg-brand/10 px-3 text-[calc(13px*var(--ui-scale,1))] font-medium text-brand-ink transition-colors hover:bg-brand/15"
         >
           <Icon name="plus" size={17} />
           {tr('新建任务')}
           {desktop() && (
-            <kbd className="ml-auto text-[11px] font-normal text-brand/80" aria-hidden>
+            <kbd className="ml-auto text-[calc(11px*var(--ui-scale,1))] font-normal text-brand-ink/80" aria-hidden>
               {desktop()?.platform === 'darwin' ? '⌘ N' : 'Ctrl N'}
             </kbd>
           )}
@@ -275,7 +275,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
             onChange={(e) => setQ(e.target.value)}
             placeholder={tr('搜索任务')}
             aria-label={tr('搜索任务或项目')}
-            className="min-w-0 flex-1 bg-transparent text-[12px] text-fg placeholder:text-fg-faint"
+            className="min-w-0 flex-1 bg-transparent text-[calc(12px*var(--ui-scale,1))] text-fg placeholder:text-fg-faint"
           />
         </label>
         {hasTasks && (
@@ -288,10 +288,10 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
                   key={f.key}
                   onClick={() => setFilter(f.key)}
                   aria-pressed={filter === f.key}
-                  className={`inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[12px] hover:bg-hover ${filter === f.key ? 'bg-surface text-fg' : 'text-fg-faint'}`}
+                  className={`inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[calc(12px*var(--ui-scale,1))] hover:bg-hover ${filter === f.key ? 'bg-surface text-fg' : 'text-fg-faint'}`}
                 >
                   {tr(f.title)}
-                  <span className={`text-[11px] tabular-nums ${f.key === 'waiting' && count ? 'text-warn' : ''}`}>{count}</span>
+                  <span className={`text-[calc(11px*var(--ui-scale,1))] tabular-nums ${f.key === 'waiting' && count ? 'text-warn' : ''}`}>{count}</span>
                 </button>
               );
             })}
@@ -300,7 +300,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
       </div>
       <div className="mt-3 min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
         {!pinned.length && !groups.length && (
-          <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-[12px] text-fg-faint">
+          <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-[calc(12px*var(--ui-scale,1))] text-fg-faint">
             <Icon name="folder" size={25} className="mb-1 opacity-70" />
             <span className="text-fg-subtle">{empty}</span>
             {!hasTasks && <span>{tr('新任务会按项目分组显示')}</span>}
@@ -308,7 +308,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
         )}
         {pinned.length > 0 && (
           <div className="mb-3">
-            <div className="flex items-center gap-2 px-2 py-1 text-[12px] text-fg-faint"><Icon name="pin" size={14} />{tr('置顶')}</div>
+            <div className="flex items-center gap-2 px-2 py-1 text-[calc(12px*var(--ui-scale,1))] text-fg-faint"><Icon name="pin" size={14} />{tr('置顶')}</div>
             {pinned.map((t) => <Row key={t.id} t={t} onOpen={open} />)}
           </div>
         )}
@@ -323,7 +323,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
             setFilter('all');
             setShowArchived((v) => !v);
           }}
-          className="mx-3 mb-2 flex min-h-8 items-center gap-2 rounded-md px-2 text-[12px] text-fg-subtle hover:bg-hover"
+          className="mx-3 mb-2 flex min-h-8 items-center gap-2 rounded-md px-2 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle hover:bg-hover"
         >
           <Icon name="archive" size={15} />
           {showArchived ? tr('返回活跃任务') : tr('查看已归档（{archivedCount}）', { archivedCount })}
@@ -334,14 +334,14 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           type="button"
           onClick={() => void restartToUpdate(actions.toast)}
           title={tr('新版本 {version} 已下载好：现在重启就能用上，不重启的话下次退出时自动安装', { version: update.latest ?? '' })}
-          className="mx-3 mb-2 flex min-h-9 items-center gap-2 rounded-md border border-brand/40 bg-brand/10 px-2.5 text-left text-[12px] text-brand hover:bg-brand/15"
+          className="mx-3 mb-2 flex min-h-9 items-center gap-2 rounded-md border border-brand/40 bg-brand/10 px-2.5 text-left text-[calc(12px*var(--ui-scale,1))] text-brand-ink hover:bg-brand/15"
         >
           <Icon name="refresh" size={14} />
           <span className="min-w-0 flex-1 truncate">{tr('重启并更新到 {version}', { version: update.latest ?? '' })}</span>
         </button>
       )}
-      <div className="flex items-center justify-between border-t border-line px-3 py-3 text-[12px] text-fg-subtle">
-        <button onClick={() => actions.openSettings(true)} className="flex min-h-8 items-center gap-2 rounded-md px-2 text-[13px] hover:bg-hover" title={tr('设置')}>
+      <div className="flex items-center justify-between border-t border-line px-3 py-3 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle">
+        <button onClick={() => actions.openSettings(true)} className="flex min-h-8 items-center gap-2 rounded-md px-2 text-[calc(13px*var(--ui-scale,1))] hover:bg-hover" title={tr('设置')}>
           <Icon name="settings" />{tr('设置')}
         </button>
         <span className="mr-2 flex items-center gap-2" title={state.online ? tr('实时连接正常') : tr('实时连接断开，正在重连')}>

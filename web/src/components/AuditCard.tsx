@@ -32,7 +32,7 @@ function IssueList({ items, tone }: { items: AuditIssue[]; tone: 'err' | 'warn' 
     <ul className="space-y-1">
       {items.slice(0, 12).map((it, i) => (
         <li key={i} className="flex min-w-0 gap-1.5">
-          <span className={`shrink-0 rounded bg-card px-1 text-[10px] ${tone === 'err' ? 'text-err' : 'text-warn'}`}>{tr(KIND_LABEL[it.kind] ?? it.kind)}</span>
+          <span className={`shrink-0 rounded bg-card px-1 text-[calc(10px*var(--ui-scale,1))] ${tone === 'err' ? 'text-err' : 'text-warn'}`}>{tr(KIND_LABEL[it.kind] ?? it.kind)}</span>
           <span className="min-w-0 flex-1 break-words text-fg-subtle">
             {it.detail}
             {it.selector && <span className="ml-1 text-fg-faint">{trx('（{selector}）', { selector: it.selector })}</span>}
@@ -78,17 +78,17 @@ export function AuditCard({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-[12px]"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-[calc(12px*var(--ui-scale,1))]"
         title={url}
       >
-        <span className={`shrink-0 rounded px-1.5 text-[11px] ${ok ? 'bg-card text-ok' : 'bg-err/15 text-err'}`}>{tr('审')}</span>
+        <span className={`shrink-0 rounded px-1.5 text-[calc(11px*var(--ui-scale,1))] ${ok ? 'bg-card text-ok' : 'bg-err/15 text-err'}`}>{tr('审')}</span>
         <span className="shrink-0 text-fg-subtle">{summary}</span>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-fg-faint">{title || url}</span>
-        {consoleErrors ? <span className="shrink-0 text-[11px] text-warn">{tr('{n} 条控制台错误', { n: consoleErrors })}</span> : null}
-        <span className="shrink-0 text-[11px] text-fg-faint">{open ? tr('收起') : tr('展开')}</span>
+        <span className="min-w-0 flex-1 truncate text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{title || url}</span>
+        {consoleErrors ? <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] text-warn">{tr('{n} 条控制台错误', { n: consoleErrors })}</span> : null}
+        <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{open ? tr('收起') : tr('展开')}</span>
       </button>
       {open && (
-        <div className="space-y-2 border-t border-line/50 px-3 py-2 text-[11px]">
+        <div className="space-y-2 border-t border-line/50 px-3 py-2 text-[calc(11px*var(--ui-scale,1))]">
           <div>
             <div className="mb-1 truncate text-fg-faint" title={url}>
               {url}

@@ -34,22 +34,22 @@ function FullAccessConfirm({ onCancel, onConfirm }: { onCancel: () => void; onCo
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
       <div className="w-full max-w-[440px] rounded-2xl border border-line-strong bg-card p-5 shadow-2xl" role="dialog" aria-label={tr('完全访问确认')}>
-        <div className="mb-2 text-[15px] font-medium">{tr('开启完全访问？')}</div>
-        <div className="mb-3 space-y-1.5 text-[13px] leading-relaxed text-fg-subtle">
+        <div className="mb-2 text-[calc(15px*var(--ui-scale,1))] font-medium">{tr('开启完全访问？')}</div>
+        <div className="mb-3 space-y-1.5 text-[calc(13px*var(--ui-scale,1))] leading-relaxed text-fg-subtle">
           <p>{tr('工人将可以不经批准地修改文件、执行任意命令。')}</p>
           <p>{tr('命令使用当前用户的权限。Git worktree 无法阻止误删文件或对外发请求。')}</p>
           <p>{tr('建议只在隔离环境或你完全信任的任务里使用。')}</p>
         </div>
-        <label className="mb-4 flex items-center gap-2 text-[13px]">
+        <label className="mb-4 flex items-center gap-2 text-[calc(13px*var(--ui-scale,1))]">
           <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
           {tr('我已了解风险')}
         </label>
         <div className="flex justify-end gap-2">
-          <button className="rounded-lg px-3 py-1.5 text-[12px] text-fg-subtle hover:bg-hover" onClick={onCancel}>
+          <button className="rounded-lg px-3 py-1.5 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle hover:bg-hover" onClick={onCancel}>
             {tr('取消')}
           </button>
           <button
-            className="rounded-lg bg-err px-3 py-1.5 text-[12px] font-medium text-sidebar disabled:opacity-40"
+            className="rounded-lg bg-err px-3 py-1.5 text-[calc(12px*var(--ui-scale,1))] font-medium text-brand-fg disabled:opacity-40"
             disabled={!checked}
             onClick={onConfirm}
           >
@@ -81,8 +81,8 @@ export function UncommittedDialog({
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
       <div className="w-full max-w-[480px] rounded-2xl border border-line-strong bg-card p-5 shadow-2xl" role="dialog" aria-label={tr('项目里有没提交的改动')}>
-        <div className="mb-2 text-[15px] font-medium">{trx('项目里有 {p}还没提交的改动', { p: files.length >= 50 ? tr('50 个以上') : tr('{n} 个', { n: files.length }) })}</div>
-        <ul className="mb-3 max-h-[140px] overflow-auto rounded-lg border border-line bg-app px-3 py-2 font-mono text-[12px] text-fg-subtle">
+        <div className="mb-2 text-[calc(15px*var(--ui-scale,1))] font-medium">{trx('项目里有 {p}还没提交的改动', { p: files.length >= 50 ? tr('50 个以上') : tr('{n} 个', { n: files.length }) })}</div>
+        <ul className="mb-3 max-h-[140px] overflow-auto rounded-lg border border-line bg-app px-3 py-2 font-mono text-[calc(12px*var(--code-scale,1))] text-fg-subtle">
           {shown.map((f) => (
             <li key={f} className="truncate">
               {f}
@@ -90,7 +90,7 @@ export function UncommittedDialog({
           ))}
           {files.length > shown.length && <li className="text-fg-faint">{trx('……还有 {p} 个', { p: files.length - shown.length })}</li>}
         </ul>
-        <div className="mb-4 space-y-1.5 text-[13px] leading-relaxed text-fg-subtle">
+        <div className="mb-4 space-y-1.5 text-[calc(13px*var(--ui-scale,1))] leading-relaxed text-fg-subtle">
           <p>
             <span className="text-fg">{tr('隔离开工')}</span>{tr('：在独立的 worktree 里从最后一次提交开始做，工人看不到这些改动，合并回来时可能冲突。')}
           </p>
@@ -99,13 +99,13 @@ export function UncommittedDialog({
           </p>
         </div>
         <div className="flex flex-wrap justify-end gap-2">
-          <button className="min-h-[28px] rounded-lg px-3 text-[12px] text-fg-subtle hover:bg-hover" onClick={onCancel}>
+          <button className="min-h-[28px] rounded-lg px-3 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle hover:bg-hover" onClick={onCancel}>
             {tr('取消，我先提交')}
           </button>
-          <button className="min-h-[28px] rounded-lg border border-line-strong px-3 text-[12px] hover:bg-hover" onClick={onIsolated}>
+          <button className="min-h-[28px] rounded-lg border border-line-strong px-3 text-[calc(12px*var(--ui-scale,1))] hover:bg-hover" onClick={onIsolated}>
             {tr('隔离开工（不带这些改动）')}
           </button>
-          <button className="min-h-[28px] rounded-lg bg-brand px-3 text-[12px] font-medium text-sidebar" onClick={onInplace}>
+          <button className="min-h-[28px] rounded-lg bg-brand px-3 text-[calc(12px*var(--ui-scale,1))] font-medium text-brand-fg" onClick={onInplace}>
             {tr('直接在原目录里改')}
           </button>
         </div>
@@ -136,7 +136,7 @@ function ModeSelect({ value, onChange }: { value: TaskMode; onChange: (m: TaskMo
         onClick={() => setOpen((v) => !v)}
         title={tr('干活模式：带队（班头派工、工人动手）/ 单干（班头自己动手）')}
         aria-expanded={open}
-        className="flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-brand/10 px-2 text-[12px] text-brand hover:bg-brand/15"
+        className="flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-brand/10 px-2 text-[calc(12px*var(--ui-scale,1))] text-brand-ink hover:bg-brand/15"
       >
         <Icon name={value} size={15} />
         {tr(TASK_MODE_LABEL[value])}
@@ -153,8 +153,8 @@ function ModeSelect({ value, onChange }: { value: TaskMode; onChange: (m: TaskMo
             }}
             className={`flex w-full flex-col items-start px-3 py-1.5 text-left hover:bg-hover ${m === value ? 'bg-surface' : ''}`}
           >
-            <span className="text-[12px]">{tr(TASK_MODE_LABEL[m])}</span>
-            <span className="text-[11px] text-fg-faint">{tr(TASK_MODE_HINT[m])}</span>
+            <span className="text-[calc(12px*var(--ui-scale,1))]">{tr(TASK_MODE_LABEL[m])}</span>
+            <span className="text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{tr(TASK_MODE_HINT[m])}</span>
           </button>
         ))}
       </Popover>
@@ -173,7 +173,7 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
         onClick={() => setOpen((v) => !v)}
         title={tr('工人的权限模式')}
         aria-expanded={open}
-        className={`flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
+        className={`flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[calc(12px*var(--ui-scale,1))] hover:bg-hover ${value === 'full' ? 'text-warn' : 'text-fg-subtle'}`}
       >
         <span title={tr('命令以当前用户权限运行，Git worktree 不提供沙箱隔离')}>
           <Icon name={value === 'full' ? 'alert' : 'shield'} size={15} />
@@ -200,8 +200,8 @@ function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange
             }}
             className={`flex w-full flex-col items-start px-3 py-1.5 text-left hover:bg-hover ${m === value ? 'bg-surface' : ''}`}
           >
-            <span className="text-[12px]">{tr(MODE_LABEL[m])}</span>
-            <span className="text-[11px] text-fg-faint">{tr(MODE_HINT[m])}</span>
+            <span className="text-[calc(12px*var(--ui-scale,1))]">{tr(MODE_LABEL[m])}</span>
+            <span className="text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{tr(MODE_HINT[m])}</span>
           </button>
         ))}
       </Popover>
@@ -215,7 +215,7 @@ function ProjectPicker() {
   const btn = useRef<HTMLButtonElement>(null);
   const selected = state.projects.find((p) => p.path === state.draftProject);
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-black/10 px-4 py-2.5 text-[12px]">
+    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-2.5 text-[calc(12px*var(--ui-scale,1))]">
       <label className="flex min-h-8 min-w-0 flex-[1_1_224px] items-center gap-2.5 text-fg-subtle">
         <Icon name="folder" size={17} />
         <span className="shrink-0 font-medium">{tr('项目')}</span>
@@ -224,11 +224,11 @@ function ProjectPicker() {
           onChange={(e) => actions.setDraftProject(e.target.value)}
           placeholder={tr('项目目录的完整路径')}
           title={state.draftProject || tr('输入本机项目的完整路径')}
-          className="min-h-8 min-w-0 flex-1 rounded-md bg-transparent px-1 font-mono text-[12px] text-fg placeholder:font-sans placeholder:text-fg-faint"
+          className="min-h-8 min-w-0 flex-1 rounded-md bg-transparent px-1 font-mono text-[calc(12px*var(--ui-scale,1))] text-fg placeholder:font-sans placeholder:text-fg-faint"
         />
       </label>
       {selected && (selected.exists ? selected.branch && (
-        <span className="flex max-w-[140px] items-center gap-1 text-brand" title={selected.branch}>
+        <span className="flex max-w-[140px] items-center gap-1 text-brand-ink" title={selected.branch}>
           <Icon name="branch" size={13} /><span className="truncate">{selected.branch}</span>
         </span>
       ) : <span className="text-warn">{tr('目录不存在')}</span>)}
@@ -261,10 +261,10 @@ function ProjectPicker() {
                 >
                   <Icon name="folder" className="text-fg-faint" />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px]">{p.name}</span>
-                    <span className="block truncate font-mono text-[11px] text-fg-faint">{p.path}</span>
+                    <span className="block truncate text-[calc(13px*var(--ui-scale,1))]">{p.name}</span>
+                    <span className="block truncate font-mono text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{p.path}</span>
                   </span>
-                  <span className="text-[11px] text-fg-faint">{p.exists ? tr('{taskCount} 个任务', { taskCount: p.taskCount }) : tr('目录不存在')}</span>
+                  <span className="text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{p.exists ? tr('{taskCount} 个任务', { taskCount: p.taskCount }) : tr('目录不存在')}</span>
                 </button>
               ))}
             </div>
@@ -603,7 +603,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
                     ? tr('任务排队中，暂时不能发送')
                     : tr('继续对话，Enter 发送')
           }
-          className={`composer-input block w-full min-w-0 resize-none bg-transparent px-4 pb-2 leading-relaxed placeholder:text-fg-faint ${mode === 'home' ? 'min-h-[126px] pt-4 text-[15px]' : 'min-h-[58px] pt-3 text-[14px]'}`}
+          className={`composer-input block w-full min-w-0 resize-none bg-transparent px-4 pb-2 leading-relaxed placeholder:text-fg-faint ${mode === 'home' ? 'min-h-[126px] pt-4 text-[calc(15px*var(--ui-scale,1))]' : 'min-h-[58px] pt-3 text-[calc(14px*var(--ui-scale,1))]'}`}
         />
         <AttachmentStrip
           items={attachments}
@@ -646,7 +646,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
                 type="button"
                 onClick={() => void actions.abort()}
                 title={tr('停止任务')}
-                className="flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-err/40 px-2 text-[12px] text-err hover:bg-err/10"
+                className="flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-err/40 px-2 text-[calc(12px*var(--ui-scale,1))] text-err hover:bg-err/10"
               >
                 <Icon name="stop" size={15} className="fill-current" />{tr('中止')}
               </button>
@@ -656,7 +656,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
                 type="button"
                 onClick={() => void submit()}
                 disabled={!text.trim() || busy || queued || !canSend}
-                className="flex min-h-9 min-w-9 shrink-0 items-center justify-center gap-1 rounded-lg bg-brand px-2 text-[13px] font-semibold text-sidebar transition-opacity hover:bg-brand/90 disabled:opacity-50"
+                className="flex min-h-9 min-w-9 shrink-0 items-center justify-center gap-1 rounded-lg bg-brand px-2 text-[calc(13px*var(--ui-scale,1))] font-semibold text-brand-fg transition-opacity hover:bg-brand/90 disabled:opacity-50"
                 title={tr('发送')}
                 aria-label={tr('发送')}
               >
@@ -669,7 +669,7 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
       </div>
       {mode === 'home' && (
         <>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-fg-faint">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[calc(11.5px*var(--ui-scale,1))] text-fg-faint">
             <span className="flex items-center gap-1.5">
               <Icon name="shield" size={14} />{tr('命令使用当前用户权限')}
             </span>
@@ -681,14 +681,14 @@ export function Composer({ mode }: { mode: 'home' | 'task' }) {
                 key={item.icon}
                 type="button"
                 title={tr(item.prompt)}
-                className="flex min-h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-[12.5px] text-fg-subtle hover:border-brand/40 hover:text-fg"
+                className="flex min-h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-[calc(12.5px*var(--ui-scale,1))] text-fg-subtle hover:border-brand/40 hover:text-fg"
                 onClick={() => {
                   setText((prev) => prev ? `${prev}\n${tr(item.prompt)}` : tr(item.prompt));
                   area.current?.focus();
                   requestAnimationFrame(grow);
                 }}
               >
-                <Icon name={item.icon} size={15} className="text-brand" />{tr(item.label)}
+                <Icon name={item.icon} size={15} className="text-brand-ink" />{tr(item.label)}
               </button>
             ))}
           </div>

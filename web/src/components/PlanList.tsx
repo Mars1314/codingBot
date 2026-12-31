@@ -41,22 +41,22 @@ export function PlanList({
   const head = (
     <>
       {/* panel 模式下上面就是「任务清单」这一节的标题，别再说第二遍 */}
-      {!panel && <span className="shrink-0 text-[11px] text-fg-faint">{tr('任务清单')}</span>}
+      {!panel && <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{tr('任务清单')}</span>}
       <span className={`h-1 shrink-0 overflow-hidden rounded-full bg-card ${panel ? 'flex-1' : 'w-14'}`}>
         <span
           className={`block h-full rounded-full transition-all ${allDone ? 'bg-ok' : 'bg-brand'}`}
           style={{ width: `${pct}%` }}
         />
       </span>
-      <span className={`shrink-0 text-[11px] ${allDone ? 'text-ok' : 'text-fg-subtle'}`}>
+      <span className={`shrink-0 text-[calc(11px*var(--ui-scale,1))] ${allDone ? 'text-ok' : 'text-fg-subtle'}`}>
         {done}{trx('/{n} 完成', { n: items.length })}
       </span>
       {!panel && (
         <>
-          <span className="min-w-0 flex-1 truncate text-[11px] text-fg-faint">
+          <span className="min-w-0 flex-1 truncate text-[calc(11px*var(--ui-scale,1))] text-fg-faint">
             {!open && (underway.length > 1 ? tr('{n} 项并行中', { n: underway.length }) : current ? tr('进行中：{text}', { text: current.text }) : allDone ? tr('全部完成') : stageDone ? tr('阶段完成，班头继续推进') : '')}
           </span>
-          <span className="shrink-0 text-[10px] text-fg-faint">{open ? '▾' : '▸'}</span>
+          <span className="shrink-0 text-[calc(10px*var(--ui-scale,1))] text-fg-faint">{open ? '▾' : '▸'}</span>
         </>
       )}
     </>
@@ -85,8 +85,8 @@ export function PlanList({
               const running = it.status === 'in_progress';
               const finished = it.status === 'done';
               return (
-                <li key={i} className={`flex items-start gap-2 leading-5 ${panel ? 'text-[12.5px]' : 'text-[12px]'}`}>
-                  <span className={`mt-[3px] shrink-0 ${finished ? 'text-ok' : running ? 'text-brand' : 'text-fg-faint'}`}>
+                <li key={i} className={`flex items-start gap-2 leading-5 ${panel ? 'text-[calc(12.5px*var(--ui-scale,1))]' : 'text-[calc(12px*var(--ui-scale,1))]'}`}>
+                  <span className={`mt-[3px] shrink-0 ${finished ? 'text-ok' : running ? 'text-brand-ink' : 'text-fg-faint'}`}>
                     {finished ? <Icon name="check" size={13} /> : <span className={`block size-3.5 rounded-full border-[1.5px] ${running ? 'animate-spin border-current border-r-transparent' : 'border-line-strong'}`} />}
                   </span>
                   <span
@@ -96,13 +96,13 @@ export function PlanList({
                   >
                     {it.text}
                   </span>
-                  {running && <span className="shrink-0 text-[10px] text-brand">{tr('进行中')}</span>}
+                  {running && <span className="shrink-0 text-[calc(10px*var(--ui-scale,1))] text-brand-ink">{tr('进行中')}</span>}
                 </li>
               );
             })}
           </ol>
           {!current && !allDone && (
-            <div className="mt-1 text-[11px] text-fg-faint">
+            <div className="mt-1 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">
               {stageDone ? tr('这一段已完成，班头正在推进下一阶段') : taskActive ? tr('等待班头安排下一步') : tr('仍有 {p} 项待办', { p: items.length - done })}
             </div>
           )}

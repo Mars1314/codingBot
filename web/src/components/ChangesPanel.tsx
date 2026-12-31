@@ -64,13 +64,13 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
     <div className="modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="flex max-h-full w-full max-w-[860px] flex-col rounded-2xl border border-line-strong bg-card shadow-2xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3">
-          <div className="text-[15px] font-medium">{tr('改动')}</div>
+          <div className="text-[calc(15px*var(--ui-scale,1))] font-medium">{tr('改动')}</div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={load}
               disabled={loading}
-              className="rounded-md px-2 py-1 text-[12px] text-fg-subtle hover:bg-hover hover:text-fg disabled:opacity-50"
+              className="rounded-md px-2 py-1 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle hover:bg-hover hover:text-fg disabled:opacity-50"
             >
               {loading ? tr('刷新中…') : tr('刷新')}
             </button>
@@ -78,10 +78,10 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {err && <div className="rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">{err}</div>}
-          {!data && !err && <div className="text-[13px] text-fg-subtle">{tr('正在读取改动…')}</div>}
-          {data && !data.available && <div className="text-[13px] text-fg-subtle">{data.reason ?? tr('该任务没有隔离，无法计算改动。')}</div>}
-          {data?.available && data.files.length === 0 && <div className="text-[13px] text-fg-subtle">{tr('这个任务还没有改动。')}</div>}
+          {err && <div className="rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-[calc(12px*var(--ui-scale,1))] text-err">{err}</div>}
+          {!data && !err && <div className="text-[calc(13px*var(--ui-scale,1))] text-fg-subtle">{tr('正在读取改动…')}</div>}
+          {data && !data.available && <div className="text-[calc(13px*var(--ui-scale,1))] text-fg-subtle">{data.reason ?? tr('该任务没有隔离，无法计算改动。')}</div>}
+          {data?.available && data.files.length === 0 && <div className="text-[calc(13px*var(--ui-scale,1))] text-fg-subtle">{tr('这个任务还没有改动。')}</div>}
           {data?.available && data.files.length > 0 && (
             <div className="space-y-1">
               {data.files.map((f) => {
@@ -91,13 +91,13 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
                     <button
                       type="button"
                       onClick={() => toggleFile(f.path)}
-                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-[12px]"
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-[calc(12px*var(--ui-scale,1))]"
                     >
-                      <span className="w-[52px] shrink-0 text-[11px] text-fg-faint">{tr(STATUS_TEXT[f.status] ?? f.status)}</span>
+                      <span className="w-[52px] shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{tr(STATUS_TEXT[f.status] ?? f.status)}</span>
                       <span className="min-w-0 flex-1 truncate">{f.path}</span>
                       <span className="shrink-0 text-ok">+{f.additions}</span>
                       <span className="shrink-0 text-err">-{f.deletions}</span>
-                      <span className="shrink-0 text-[10px] text-fg-faint">{isOpen ? '▾' : '▸'}</span>
+                      <span className="shrink-0 text-[calc(10px*var(--ui-scale,1))] text-fg-faint">{isOpen ? '▾' : '▸'}</span>
                     </button>
                     {isOpen && (
                       <div className="max-h-[320px] overflow-auto border-t border-line py-1">
@@ -114,13 +114,13 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
                   </div>
                 );
               })}
-              {data.truncated && <div className="pt-1 text-[11px] text-fg-faint">{tr('diff 过长，已截断。')}</div>}
+              {data.truncated && <div className="pt-1 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{tr('diff 过长，已截断。')}</div>}
             </div>
           )}
 
           {data?.history && data.history.length > 0 && (
             <div className="mt-4 border-t border-line pt-3">
-              <div className="mb-1.5 text-[12px] text-fg-faint">{tr('变更记录（每个工单一条，最新在上）')}</div>
+              <div className="mb-1.5 text-[calc(12px*var(--ui-scale,1))] text-fg-faint">{tr('变更记录（每个工单一条，最新在上）')}</div>
               <div className="space-y-1">
                 {data.history
                   .slice()
@@ -130,20 +130,20 @@ export function ChangesPanel({ taskId, onClose }: { taskId: string; onClose: () 
                       <button
                         type="button"
                         onClick={() => setOpenRecord((v) => (v === i ? null : i))}
-                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px]"
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[calc(12px*var(--ui-scale,1))]"
                         title={tr('点击看这次改了哪些文件')}
                       >
-                        <span className="shrink-0 text-[11px] text-fg-faint">
+                        <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">
                           {new Date(h.ts).toLocaleTimeString(locale(), { hour12: false })}
                         </span>
                         <span className="min-w-0 flex-1 truncate">{h.title || tr('（未命名工单）')}</span>
-                        <span className="shrink-0 text-[11px] text-fg-faint">{tr('{n} 个文件', { n: h.files })}</span>
+                        <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{tr('{n} 个文件', { n: h.files })}</span>
                         <span className="shrink-0 text-ok">+{h.additions}</span>
                         <span className="shrink-0 text-err">-{h.deletions}</span>
-                        <span className="shrink-0 text-[10px] text-fg-faint">{openRecord === i ? '▾' : '▸'}</span>
+                        <span className="shrink-0 text-[calc(10px*var(--ui-scale,1))] text-fg-faint">{openRecord === i ? '▾' : '▸'}</span>
                       </button>
                       {openRecord === i && (
-                        <div className="space-y-0.5 border-t border-line/60 px-3 py-1.5 font-mono text-[11px] text-fg-subtle">
+                        <div className="space-y-0.5 border-t border-line/60 px-3 py-1.5 font-mono text-[calc(11px*var(--ui-scale,1))] text-fg-subtle">
                           {h.paths.map((p) => (
                             <div key={p} className="truncate">
                               {p}

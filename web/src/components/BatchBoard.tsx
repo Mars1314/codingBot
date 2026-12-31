@@ -84,9 +84,9 @@ export function BatchBoard({
           setCollapsed(expanded);
         }}
       >
-        <Icon name="crew" className="text-brand" size={17} />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold" title={title}>{title}</span>
-        <span className={`shrink-0 text-[11.5px] tabular-nums ${counts.failed ? 'text-err' : complete ? 'text-ok' : 'text-fg-subtle'}`}>
+        <Icon name="crew" className="text-brand-ink" size={17} />
+        <span className="min-w-0 flex-1 truncate text-[calc(13px*var(--ui-scale,1))] font-semibold" title={title}>{title}</span>
+        <span className={`shrink-0 text-[calc(11.5px*var(--ui-scale,1))] tabular-nums ${counts.failed ? 'text-err' : complete ? 'text-ok' : 'text-fg-subtle'}`}>
           {summary}
         </span>
         <Icon name={expanded ? 'chevronDown' : 'chevronRight'} className="text-fg-faint" size={14} />
@@ -96,7 +96,7 @@ export function BatchBoard({
       </div>
       {expanded && (
         <>
-          <div className="flex flex-wrap gap-1 px-2 py-2 text-[11.5px]" role="group" aria-label={tr('按工单状态筛选')}>
+          <div className="flex flex-wrap gap-1 px-2 py-2 text-[calc(11.5px*var(--ui-scale,1))]" role="group" aria-label={tr('按工单状态筛选')}>
             {(Object.keys(filters) as Filter[]).map((id) => {
               if (!counts[id] && show !== id) return null;
               return (
@@ -129,7 +129,7 @@ export function BatchBoard({
                     onJump={(target) => select(target, true)}
                   />
                 ) : (
-                  <div className="flex min-h-14 items-center gap-2 px-3 text-[12px] text-fg-faint">
+                  <div className="flex min-h-14 items-center gap-2 px-3 text-[calc(12px*var(--ui-scale,1))] text-fg-faint">
                     <Icon name="clock" size={14} /> {trx('工单 #{n} 等待开始…', { n })}
                   </div>
                 )}
@@ -139,7 +139,7 @@ export function BatchBoard({
           {!visible.length && (
             <button
               type="button"
-              className="w-full border-t border-line py-4 text-[12px] text-fg-subtle hover:text-brand"
+              className="w-full border-t border-line py-4 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle hover:text-brand-ink"
               onClick={() => setFilter('all')}
             >
               {tr('暂无匹配工单，查看全部')}

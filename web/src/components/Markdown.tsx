@@ -19,7 +19,7 @@ export function CopyButton({ text, label = tr('复制') }: { text: string; label
   return (
     <button
       type="button"
-      className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded px-1.5 py-0.5 text-[11px] text-fg-faint hover:bg-hover hover:text-fg"
+      className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded px-1.5 py-0.5 text-[calc(11px*var(--ui-scale,1))] text-fg-faint hover:bg-hover hover:text-fg"
       onClick={() => {
         void navigator.clipboard?.writeText(text).then(() => {
           setDone(true);

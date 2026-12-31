@@ -18,14 +18,14 @@ export function ThinkingIndicator({ label = tr('正在思考'), since }: { label
   const [start] = useState(() => since ?? Date.now());
   const secs = useTicker(true, start);
   return (
-    <div className="anim-fade flex items-center gap-2 text-[13px] text-fg-subtle" role="status" aria-live="polite">
+    <div className="anim-fade flex items-center gap-2 text-[calc(13px*var(--ui-scale,1))] text-fg-subtle" role="status" aria-live="polite">
       <span className="thinking-dots" aria-hidden>
         <span />
         <span />
         <span />
       </span>
       <span className="shimmer-text">{label}</span>
-      {secs >= 2 && <span className="text-[11px] text-fg-faint">{secs}s</span>}
+      {secs >= 2 && <span className="text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{secs}s</span>}
     </div>
   );
 }
@@ -52,7 +52,7 @@ export function ThinkingBlock({ text, done, durationMs }: { text: string; done: 
         onClick={() => setManual(!open)}
         aria-expanded={open}
         title={open ? tr('收起思考') : tr('展开看思考过程')}
-        className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[12px] text-fg-faint transition-colors hover:bg-hover hover:text-fg-subtle"
+        className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[calc(12px*var(--ui-scale,1))] text-fg-faint transition-colors hover:bg-hover hover:text-fg-subtle"
       >
         <svg
           width="10"
@@ -81,7 +81,7 @@ export function ThinkingBlock({ text, done, durationMs }: { text: string; done: 
       </button>
 
       {open && (
-        <div className="mt-1 ml-1 border-l border-line pl-3 text-[12.5px] leading-[1.7] text-fg-subtle">
+        <div className="mt-1 ml-1 border-l border-line pl-3 text-[calc(12.5px*var(--ui-scale,1))] leading-[1.7] text-fg-subtle">
           {body ? (
             <div
               ref={bodyRef}

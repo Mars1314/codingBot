@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('codingbot', {
   openLogs: (): Promise<void> => ipcRenderer.invoke('app:openLogs'),
   /** 界面语言变了：托盘菜单、对话框、通知跟着换 */
   setLanguage: (lang: 'en' | 'zh'): Promise<void> => ipcRenderer.invoke('app:language', lang),
+  /** 主题偏好（system/light/dark）：主进程的 nativeTheme、窗口底色、标题栏跟着换 */
+  setTheme: (theme: 'system' | 'light' | 'dark'): Promise<string> => ipcRenderer.invoke('app:theme', theme),
   /** 自动更新：当前状态（版本、检查结果、下载进度） */
   updateState: (): Promise<unknown> => ipcRenderer.invoke('update:state'),
   /** 马上检查一次更新 */

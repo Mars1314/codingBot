@@ -14,12 +14,55 @@
   --color-hover: rgb(171 199 225 / 0.10);
   --color-surface: rgb(171 199 225 / 0.055);
   --color-bubble: #1f3541;
+  /* 品牌色：填充、描边、焦点环（两套主题都用原来的青绿色） */
   --color-brand: #54dfc3;
+  /* 品牌色文字：链接、选中页签、强调文字（亮色下要加深才看得清） */
+  --color-brand-ink: #54dfc3;
+  /* 品牌色实心按钮上的文字：深色主题下是深字压青绿，对比度 11:1 */
+  --color-brand-fg: #0c1118;
   --color-ok: #80d799;
   --color-warn: #f2bb65;
   --color-err: #ff8186;
+  /* 滚动条、代码块标题栏等半透明控件用：深色里是白色叠层，亮色里是黑色叠层 */
+  --color-scrollbar: rgb(255 255 255 / 0.16);
+  --color-scrollbar-hover: rgb(255 255 255 / 0.26);
+  /* 默认字体栈：西文在前，中文回退在最后（Tailwind 自带的不含中文） */
   --font-sans: system-ui, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
   --font-mono: ui-monospace, Consolas, 'Cascadia Mono', 'Microsoft YaHei UI', monospace;
+}
+
+/*
+ * 亮色主题：覆盖同一组语义变量，组件里的 bg-app / text-fg / border-line 等工具类自动跟着变。
+ * html.light 由 appearance.ts（以及页面加载前的 theme-init.js）按主题设置写到根元素上。
+ * 对比度核过：品牌文字 #0b7a6a 在白底上 5.24:1（#54dfc3 在浅底上只有 1.54:1，不能当文字色）。
+ */
+html.light {
+  --color-app: #f6f7f9;
+  --color-sidebar: #eef1f5;
+  --color-card: #ffffff;
+  --color-card-2: #f1f4f8;
+  --color-fg: #1f2430;
+  --color-fg-subtle: #4b5563;
+  --color-fg-faint: #6b7280;
+  --color-line: rgb(15 23 42 / 0.10);
+  --color-line-strong: rgb(15 23 42 / 0.22);
+  --color-hover: rgb(15 23 42 / 0.06);
+  --color-surface: rgb(15 23 42 / 0.035);
+  --color-bubble: #e6eef2;
+  --color-brand-ink: #0b7a6a;
+  /* 亮色下实心按钮用加深的品牌色 + 白字（对比度 5.24:1）；原来的浅青绿配任何文字都不够 3:1 */
+  --color-brand: #0b7a6a;
+  --color-brand-fg: #ffffff;
+  --color-ok: #15803d;
+  --color-warn: #b45309;
+  --color-err: #b91c1c;
+  --color-scrollbar: rgb(15 23 42 / 0.20);
+  --color-scrollbar-hover: rgb(15 23 42 / 0.34);
+  /* 亮色里的卡片阴影更轻 */
+  --shadow-card: 0 8px 24px -12px rgb(15 23 42 / 0.18);
+  --composer-border: rgb(15 23 42 / 0.14);
+  --color-spinner-track: rgb(15 23 42 / 0.15);
+  color-scheme: light;
 }
 
 html,
@@ -30,9 +73,19 @@ body,
   background-color: var(--color-app);
   color: var(--color-fg);
   font-family: var(--font-sans);
-  font-size: 14px;
-  color-scheme: dark;
+  /* 界面字号：appearance.ts 把 --ui-scale 设为 字号/14，组件里的像素类字号都乘这个比例 */
+  font-size: calc(14px * var(--ui-scale, 1));
   --sidebar-width: 252px;
+}
+:root {
+  color-scheme: dark;
+  /* 界面字号缩放（字号/14）与代码字号缩放（字号/12.5），由外观设置写入 */
+  --ui-scale: 1;
+  --code-scale: 1;
+  --shadow-card: 0 8px 24px -12px rgb(0 0 0 / 0.4);
+  --composer-border: rgb(171 199 225 / 0.20);
+  /* 加载圆圈的底环：深色里是白色半透明，亮色里是黑色半透明 */
+  --color-spinner-track: rgb(255 255 255 / 0.2);
 }
 body {
   overflow: hidden;
@@ -57,6 +110,22 @@ select {
 }
 select option {
   background: var(--color-card);
+}
+
+/* 首页插画：深色原样；亮色下把描边和底色换成浅底上看得清的配色 */
+.crew-graphic .crew-tile {
+  stroke: #88aee5;
+  fill: #192939;
+}
+.crew-graphic .crew-mark {
+  stroke: #a5bde9;
+}
+html.light .crew-graphic .crew-tile {
+  stroke: #3b6fb8;
+  fill: #dbe7f7;
+}
+html.light .crew-graphic .crew-mark {
+  stroke: #2f5f9e;
 }
 
 /* ---------- 桌面版：自定义标题栏，右上角留给系统的最小化/最大化/关闭按钮 ---------- */
@@ -157,10 +226,13 @@ html.desktop-app .modal-backdrop {
   color: transparent;
   animation: shimmer 2.2s linear infinite;
 }
+html.light .shimmer-text {
+  background-image: linear-gradient(90deg, rgb(31 36 48 / 0.35) 25%, rgb(31 36 48 / 1) 50%, rgb(31 36 48 / 0.35) 75%);
+}
 .spinner {
   width: 12px;
   height: 12px;
-  border: 2px solid rgb(255 255 255 / 0.2);
+  border: 2px solid var(--color-spinner-track);
   border-top-color: currentColor;
   border-radius: 50%;
   animation: ring-spin 0.8s linear infinite;
@@ -210,7 +282,7 @@ html.desktop-app .modal-backdrop {
 .md ul { list-style: disc; }
 .md ol { list-style: decimal; }
 .md li { margin: 0.2em 0; }
-.md a { color: var(--color-brand); text-decoration: underline; text-underline-offset: 2px; }
+.md a { color: var(--color-brand-ink); text-decoration: underline; text-underline-offset: 2px; }
 .md blockquote { margin: 0.6em 0; padding: 0.1em 0.9em; border-left: 3px solid var(--color-line-strong); color: var(--color-fg-subtle); }
 .md hr { border: 0; border-top: 1px solid var(--color-line); margin: 1em 0; }
 .md code:not(pre code) { background: var(--color-bubble); border-radius: 5px; padding: 0.1em 0.38em; font-family: var(--font-mono); font-size: 0.9em; }
@@ -219,11 +291,12 @@ html.desktop-app .modal-backdrop {
 .md th { background: var(--color-surface); font-weight: 600; }
 .md input[type='checkbox'] { margin-right: 0.4em; }
 .codeblock { position: relative; margin: 0.7em 0; border: 1px solid var(--color-line); border-radius: 10px; background: var(--color-sidebar); overflow: hidden; }
-.codeblock .code-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; font-size: 11px; color: var(--color-fg-faint); border-bottom: 1px solid var(--color-line); background: rgb(255 255 255 / 0.03); }
-.codeblock pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; }
+.codeblock .code-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; font-size: calc(11px * var(--ui-scale, 1)); color: var(--color-fg-faint); border-bottom: 1px solid var(--color-line); background: rgb(255 255 255 / 0.03); }
+html.light .codeblock .code-head { background: rgb(15 23 42 / 0.03); }
+.codeblock pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: calc(12.5px * var(--code-scale, 1)); line-height: 1.55; }
 .codeblock pre code { background: none; padding: 0; font-size: inherit; }
 
-/* highlight.js 深色配色 */
+/* highlight.js：深色配色（默认），亮色下在 html.light 里覆盖为浅底配色 */
 .hljs { color: #d4d4d4; }
 .hljs-comment, .hljs-quote { color: #6b7280; font-style: italic; }
 .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-meta .hljs-keyword { color: #c084fc; }
@@ -238,16 +311,34 @@ html.desktop-app .modal-backdrop {
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 700; }
 
+html.light .hljs { color: #1f2430; }
+html.light .hljs-comment, html.light .hljs-quote { color: #6b7280; }
+html.light .hljs-keyword, html.light .hljs-selector-tag, html.light .hljs-literal, html.light .hljs-doctag, html.light .hljs-meta .hljs-keyword { color: #7c3aed; }
+html.light .hljs-string, html.light .hljs-regexp, html.light .hljs-addition { color: #15803d; }
+html.light .hljs-number, html.light .hljs-symbol, html.light .hljs-bullet { color: #c2410c; }
+html.light .hljs-title, html.light .hljs-title.function_, html.light .hljs-section { color: #0369a1; }
+html.light .hljs-title.class_, html.light .hljs-type, html.light .hljs-built_in, html.light .hljs-class .hljs-title { color: #a16207; }
+html.light .hljs-attr, html.light .hljs-attribute, html.light .hljs-variable, html.light .hljs-template-variable, html.light .hljs-property { color: #1d4ed8; }
+html.light .hljs-name, html.light .hljs-selector-id, html.light .hljs-selector-class, html.light .hljs-tag { color: #be185d; }
+html.light .hljs-deletion { color: #b91c1c; }
+html.light .hljs-meta { color: #64748b; }
+
 /* 改动面板的 diff */
-.diff-line { white-space: pre-wrap; word-break: break-all; padding: 0 10px; font-family: var(--font-mono); font-size: 12px; line-height: 1.55; }
+.diff-line { white-space: pre-wrap; word-break: break-all; padding: 0 10px; font-family: var(--font-mono); font-size: calc(12px * var(--code-scale, 1)); line-height: 1.55; }
 .diff-add { background: rgb(34 197 94 / 0.12); color: #86efac; }
 .diff-del { background: rgb(239 68 68 / 0.12); color: #fca5a5; }
 .diff-hunk { color: #7dd3fc; background: rgb(14 165 233 / 0.08); }
 .diff-meta { color: var(--color-fg-faint); }
+html.light .diff-add { background: rgb(22 163 74 / 0.12); color: #166534; }
+html.light .diff-del { background: rgb(220 38 38 / 0.10); color: #991b1b; }
+html.light .diff-hunk { color: #0369a1; background: rgb(14 165 233 / 0.08); }
 .md-pre { white-space: pre-wrap; word-break: break-word; }
 
 ::selection {
   background: rgb(84 223 195 / 0.24);
+}
+html.light ::selection {
+  background: rgb(11 122 106 / 0.20);
 }
 
 :focus-visible {
@@ -264,7 +355,7 @@ html.desktop-app .modal-backdrop {
 /* 自定义滚动条 */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: var(--color-scrollbar) transparent;
 }
 *::-webkit-scrollbar {
   width: 10px;
@@ -274,20 +365,20 @@ html.desktop-app .modal-backdrop {
   background: transparent;
 }
 *::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--color-scrollbar);
   border: 3px solid transparent;
   background-clip: content-box;
   border-radius: 999px;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: var(--color-scrollbar-hover);
   border: 3px solid transparent;
   background-clip: content-box;
 }
 
 .composer-card {
-  border-color: rgb(171 199 225 / 0.20);
-  box-shadow: 0 8px 24px -12px rgb(0 0 0 / 0.4);
+  border-color: var(--composer-border);
+  box-shadow: var(--shadow-card);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 

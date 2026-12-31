@@ -7,9 +7,9 @@ import { tr } from '../i18n';
 import type { JobEventKind, JobRecord, ProactiveSettings } from '../types';
 import { DAY_LABELS, DECISION_LABELS, EVENT_LABELS, RUN_LABELS, eventsText, jobStatusText, leadText, scheduleText, when } from '../jobs';
 
-const inputCls = 'w-full rounded-lg border border-line bg-app px-2.5 py-1.5 text-[13px] placeholder:text-fg-faint focus:border-brand';
-const btnCls = 'shrink-0 rounded-lg border border-line-strong px-2.5 py-1 text-[12px] hover:bg-hover disabled:opacity-40';
-const saveCls = 'rounded-lg bg-brand px-5 py-2 text-[13px] font-medium text-sidebar hover:brightness-110 disabled:opacity-40';
+const inputCls = 'w-full rounded-lg border border-line bg-app px-2.5 py-1.5 text-[calc(13px*var(--ui-scale,1))] placeholder:text-fg-faint focus:border-brand';
+const btnCls = 'shrink-0 rounded-lg border border-line-strong px-2.5 py-1 text-[calc(12px*var(--ui-scale,1))] hover:bg-hover disabled:opacity-40';
+const saveCls = 'rounded-lg bg-brand px-5 py-2 text-[calc(13px*var(--ui-scale,1))] font-medium text-brand-fg hover:brightness-110 disabled:opacity-40';
 const DEFAULT: ProactiveSettings = { watch: false, screenshot: true, awayMinutes: 15, quietMinutes: 120 };
 const EVENTS: JobEventKind[] = ['git', 'task', 'back', 'wake'];
 const errOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -18,7 +18,7 @@ const nameOf = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block">
-      <div className="mb-1 text-[12px] text-fg-subtle">{label}</div>
+      <div className="mb-1 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle">{label}</div>
       {children}
     </label>
   );
@@ -35,7 +35,7 @@ function MinutesInput({ value, min, max, disabled, onSave, label }: { value: num
       min={min}
       max={max}
       disabled={disabled}
-      className="w-20 rounded-lg border border-line bg-app px-2 py-1 text-[13px] focus:border-brand disabled:opacity-50"
+      className="w-20 rounded-lg border border-line bg-app px-2 py-1 text-[calc(13px*var(--ui-scale,1))] focus:border-brand disabled:opacity-50"
       value={v}
       onChange={(e) => setV(e.target.value)}
       onBlur={() => {
@@ -82,12 +82,12 @@ function ProactiveSection() {
   };
   return (
     <section aria-label={tr('主动帮忙')}>
-      <h3 className="text-[14px] font-medium">{tr('主动帮忙')}</h3>
+      <h3 className="text-[calc(14px*var(--ui-scale,1))] font-medium">{tr('主动帮忙')}</h3>
       <label className="mt-2 flex items-start gap-2">
         <input type="checkbox" className="mt-1" checked={p.watch} disabled={busy} onChange={(e) => void save({ watch: e.target.checked })} />
         <span>
-          <span className="text-[13px]">{tr('看我在做什么，主动帮忙')}</span>
-          <span className="mt-0.5 block text-[12px] leading-relaxed text-fg-subtle">
+          <span className="text-[calc(13px*var(--ui-scale,1))]">{tr('看我在做什么，主动帮忙')}</span>
+          <span className="mt-0.5 block text-[calc(12px*var(--ui-scale,1))] leading-relaxed text-fg-subtle">
             {p.watch
               ? tr('开着：你离开 {n} 分钟以上再回到电脑前时，码班看一眼你离开期间发生了什么、快到时间的定时任务和项目里的情况{shot}，有值得说的就在首页提一两条建议（你没在看码班时发系统通知），你点了才做。随时可以在这里或托盘菜单里关掉。', {
                   n: p.awayMinutes,
@@ -98,36 +98,36 @@ function ProactiveSection() {
         </span>
       </label>
       <div className={`ml-6 mt-2 space-y-2 ${p.watch ? '' : 'opacity-50'}`}>
-        <label className="flex items-center gap-2 text-[13px]">
+        <label className="flex items-center gap-2 text-[calc(13px*var(--ui-scale,1))]">
           <input type="checkbox" checked={p.screenshot} disabled={busy || !p.watch} onChange={(e) => void save({ screenshot: e.target.checked })} />
           {tr('附上屏幕截图和当前窗口的标题')}
         </label>
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <div className="flex flex-wrap items-center gap-2 text-[calc(13px*var(--ui-scale,1))]">
           {tr('离开多久算离开')}
           <MinutesInput label={tr('离开多久算离开')} value={p.awayMinutes} min={1} max={240} disabled={busy || !p.watch} onSave={(v) => void save({ awayMinutes: v })} />
           {tr('分钟')}
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <div className="flex flex-wrap items-center gap-2 text-[calc(13px*var(--ui-scale,1))]">
           {tr('两次主动建议至少隔')}
           <MinutesInput label={tr('两次主动建议至少隔')} value={p.quietMinutes} min={10} max={1440} disabled={busy || !p.watch} onSave={(v) => void save({ quietMinutes: v })} />
           {tr('分钟')}
         </div>
       </div>
       {auto?.supported && (
-        <label className="mt-3 flex items-center gap-2 text-[13px]">
+        <label className="mt-3 flex items-center gap-2 text-[calc(13px*var(--ui-scale,1))]">
           <input type="checkbox" checked={auto.on} onChange={(e) => void setAutoStart(e.target.checked)} />
           {tr('开机自动启动（只进托盘，定时任务照常跑）')}
         </label>
       )}
-      {err && <div className="mt-2 text-[12px] text-err">{err}</div>}
+      {err && <div className="mt-2 text-[calc(12px*var(--ui-scale,1))] text-err">{err}</div>}
     </section>
   );
 }
 
 function JobDetail({ j }: { j: JobRecord }) {
   return (
-    <div className="ml-6 mt-2 space-y-1.5 text-[12px] text-fg-subtle">
-      <div className="md-pre text-[12.5px] text-fg">{j.instructions}</div>
+    <div className="ml-6 mt-2 space-y-1.5 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle">
+      <div className="md-pre text-[calc(12.5px*var(--ui-scale,1))] text-fg">{j.instructions}</div>
       <div>
         {leadText(j.leadMinutes)}
         {j.events.length > 0 && ` · ${eventsText(j.events)}`}
@@ -212,7 +212,7 @@ function JobForm({ onDone }: { onDone: () => void }) {
       setBusy(false);
     }
   };
-  if (projects.length === 0) return <div className="my-3 text-[12.5px] text-fg-subtle">{tr('还没有项目。先在首页选好项目建一个任务。')}</div>;
+  if (projects.length === 0) return <div className="my-3 text-[calc(12.5px*var(--ui-scale,1))] text-fg-subtle">{tr('还没有项目。先在首页选好项目建一个任务。')}</div>;
   return (
     <div className="my-3 space-y-3 rounded-xl border border-line p-3">
       <Field label={tr('名字')}>
@@ -259,7 +259,7 @@ function JobForm({ onDone }: { onDone: () => void }) {
         </Field>
       </div>
       {f.repeat === 'weekly' && (
-        <div className="flex flex-wrap gap-3 text-[13px]">
+        <div className="flex flex-wrap gap-3 text-[calc(13px*var(--ui-scale,1))]">
           {DAY_LABELS.map((d, i) => (
             <label key={d} className="flex items-center gap-1">
               <input type="checkbox" checked={f.days.includes(i)} onChange={() => set({ days: toggle(f.days, i) })} />
@@ -268,9 +268,9 @@ function JobForm({ onDone }: { onDone: () => void }) {
           ))}
         </div>
       )}
-      <div className="text-[12px] text-fg-subtle">
+      <div className="text-[calc(12px*var(--ui-scale,1))] text-fg-subtle">
         {tr('这些事发生时也想起它、看看要不要做：')}
-        <div className="mt-1 flex flex-wrap gap-3 text-[13px] text-fg">
+        <div className="mt-1 flex flex-wrap gap-3 text-[calc(13px*var(--ui-scale,1))] text-fg">
           {EVENTS.map((k) => (
             <label key={k} className="flex items-center gap-1">
               <input type="checkbox" checked={f.events.includes(k)} onChange={() => set({ events: toggle(f.events, k) })} />
@@ -279,7 +279,7 @@ function JobForm({ onDone }: { onDone: () => void }) {
           ))}
         </div>
       </div>
-      {err && <div className="text-[12px] text-err">{err}</div>}
+      {err && <div className="text-[calc(12px*var(--ui-scale,1))] text-err">{err}</div>}
       <div className="flex justify-end">
         <button className={saveCls} disabled={busy} onClick={() => void submit()}>
           {tr('建好')}
@@ -319,12 +319,12 @@ function JobsSection() {
   return (
     <section aria-label={tr('定时任务')}>
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-[14px] font-medium">{tr('定时任务')}</h3>
+        <h3 className="text-[calc(14px*var(--ui-scale,1))] font-medium">{tr('定时任务')}</h3>
         <button className={btnCls} onClick={() => setAdding((x) => !x)}>
           {adding ? tr('取消') : tr('新建定时任务')}
         </button>
       </div>
-      <p className="mt-1 text-[12px] leading-relaxed text-fg-subtle">
+      <p className="mt-1 text-[calc(12px*var(--ui-scale,1))] leading-relaxed text-fg-subtle">
         {tr('每件事写清楚最晚什么时候要好。码班在可以提前做的时间段里自己看要不要做、能不能提前做完，有相关的事发生时（比如项目有新提交）也会想起来看一眼；做的时候用完全访问权限，每次都在这件事自己的会话里接着做。码班没开着时错过的，下次启动补做一次。')}
       </p>
       {adding && (
@@ -336,9 +336,9 @@ function JobsSection() {
         />
       )}
       {jobs === null ? (
-        <div className="mt-3 text-[12.5px] text-fg-subtle">{tr('加载中…')}</div>
+        <div className="mt-3 text-[calc(12.5px*var(--ui-scale,1))] text-fg-subtle">{tr('加载中…')}</div>
       ) : jobs.length === 0 ? (
-        <div className="mt-3 text-[12.5px] text-fg-faint">{tr('还没有定时任务。可以在这里新建，也可以在对话里跟班头说「以后每天…」，它会提议建一个。')}</div>
+        <div className="mt-3 text-[calc(12.5px*var(--ui-scale,1))] text-fg-faint">{tr('还没有定时任务。可以在这里新建，也可以在对话里跟班头说「以后每天…」，它会提议建一个。')}</div>
       ) : (
         <ul className="mt-3 divide-y divide-line border-y border-line">
           {jobs.map((j) => (
@@ -346,8 +346,8 @@ function JobsSection() {
               <div className="flex items-center gap-2">
                 <input type="checkbox" aria-label={tr('启用')} title={tr('启用')} checked={j.enabled} onChange={(e) => void act(() => api('PATCH', `/api/jobs/${j.id}`, { enabled: e.target.checked }))} />
                 <button className="min-w-0 flex-1 text-left" aria-expanded={open === j.id} onClick={() => setOpen(open === j.id ? null : j.id)}>
-                  <div className="truncate text-[13px] font-medium">{j.title}</div>
-                  <div className="truncate text-[12px] text-fg-subtle">
+                  <div className="truncate text-[calc(13px*var(--ui-scale,1))] font-medium">{j.title}</div>
+                  <div className="truncate text-[calc(12px*var(--ui-scale,1))] text-fg-subtle">
                     {scheduleText(j.schedule)} · {jobStatusText(j)} · {nameOf(j.projectPath)}
                   </div>
                 </button>
@@ -374,7 +374,7 @@ function JobsSection() {
           ))}
         </ul>
       )}
-      {err && <div className="mt-2 text-[12px] text-err">{err}</div>}
+      {err && <div className="mt-2 text-[calc(12px*var(--ui-scale,1))] text-err">{err}</div>}
     </section>
   );
 }

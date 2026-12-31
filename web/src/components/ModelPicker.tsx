@@ -68,11 +68,11 @@ export function ModelPicker(props: {
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
         title={hint}
-        className="flex max-w-[210px] items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-fg-subtle hover:bg-hover disabled:opacity-50"
+        className="flex max-w-[210px] items-center gap-1.5 rounded-lg px-2 py-1 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle hover:bg-hover disabled:opacity-50"
       >
-        <span className="rounded bg-surface px-1 text-[11px] font-medium text-fg">{role === 'worker' ? tr('工') : tr('班')}</span>
+        <span className="rounded bg-surface px-1 text-[calc(11px*var(--ui-scale,1))] font-medium text-fg">{role === 'worker' ? tr('工') : tr('班')}</span>
         <span className="truncate">{value ? `${current?.name ?? value.modelId}${levelText}` : tr('选择模型')}</span>
-        <span className="text-[10px]">▾</span>
+        <span className="text-[calc(10px*var(--ui-scale,1))]">▾</span>
       </button>
       {/* 浮层走 portal：输入卡片是 overflow-hidden，挂在卡片里的 absolute 会被裁掉 */}
       <Popover
@@ -84,20 +84,20 @@ export function ModelPicker(props: {
         className="rounded-xl border border-line-strong bg-card p-2 shadow-xl"
       >
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="px-2 pb-1 pt-0.5 text-[11px] text-fg-faint">{hint}</div>
+          <div className="px-2 pb-1 pt-0.5 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{hint}</div>
           <input
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder={tr('搜索模型或 provider')}
-            className="mb-2 w-full shrink-0 rounded-lg border border-line bg-app px-2 py-1.5 text-[12px] focus:border-brand"
+            className="mb-2 w-full shrink-0 rounded-lg border border-line bg-app px-2 py-1.5 text-[calc(12px*var(--ui-scale,1))] focus:border-brand"
           />
           <div className="min-h-0 max-h-[300px] flex-1 overflow-y-auto">
             {groups.length === 0 && (
-              <div className="px-2 py-3 text-[12px] text-fg-subtle">
+              <div className="px-2 py-3 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle">
                 {tr('还没有可用的模型。')}
                 {onNeedKey && (
-                  <button className="ml-1 text-brand underline" onClick={() => { setOpen(false); onNeedKey(); }}>
+                  <button className="ml-1 text-brand-ink underline" onClick={() => { setOpen(false); onNeedKey(); }}>
                     {tr('去配置密钥')}
                   </button>
                 )}
@@ -105,7 +105,7 @@ export function ModelPicker(props: {
             )}
             {groups.map(([provider, list]) => (
               <div key={provider} className="mb-1">
-                <div className="px-2 py-1 text-[11px] text-fg-faint">{provider}</div>
+                <div className="px-2 py-1 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{provider}</div>
                 {list.map((m) => {
                   const selected = value?.provider === m.provider && value.modelId === m.id;
                   return (
@@ -120,20 +120,20 @@ export function ModelPicker(props: {
                           thinkingLevel: pickLevel(m, value?.thinkingLevel, role),
                         });
                       }}
-                      className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent ${selected ? 'bg-surface' : ''}`}
+                      className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[calc(12px*var(--ui-scale,1))] hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent ${selected ? 'bg-surface' : ''}`}
                     >
                       <span className="truncate">{m.name}</span>
-                      <span className="ml-2 shrink-0 text-[11px] text-fg-faint">{m.hasAuth ? (selected ? '✓' : unpricedInfo(m) ? tr('未定价') : `${m.cost.input}/${m.cost.output}`) : tr('未配置密钥')}</span>
+                      <span className="ml-2 shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{m.hasAuth ? (selected ? '✓' : unpricedInfo(m) ? tr('未定价') : `${m.cost.input}/${m.cost.output}`) : tr('未配置密钥')}</span>
                     </button>
                   );
                 })}
               </div>
             ))}
-            {total > MAX_RENDER && <div className="px-2 py-1 text-[11px] text-fg-faint">{trx('只显示前 {MAX_RENDER} 个，请继续搜索缩小范围', { MAX_RENDER })}</div>}
-            {hidden > 0 && <div className="px-2 py-1 text-[11px] text-fg-faint">{trx('另有 {hidden} 个模型未配置密钥，搜索可以看到', { hidden })}</div>}
+            {total > MAX_RENDER && <div className="px-2 py-1 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{trx('只显示前 {MAX_RENDER} 个，请继续搜索缩小范围', { MAX_RENDER })}</div>}
+            {hidden > 0 && <div className="px-2 py-1 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{trx('另有 {hidden} 个模型未配置密钥，搜索可以看到', { hidden })}</div>}
           </div>
           {current && current.thinkingLevels.length > 1 && value && (
-            <div className="mt-2 flex shrink-0 items-center justify-between border-t border-line px-2 pt-2 text-[12px]">
+            <div className="mt-2 flex shrink-0 items-center justify-between border-t border-line px-2 pt-2 text-[calc(12px*var(--ui-scale,1))]">
               <span className="text-fg-subtle">{tr('思考强度')}</span>
               <select
                 value={value.thinkingLevel}

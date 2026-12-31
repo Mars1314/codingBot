@@ -1,5 +1,5 @@
-import { CUSTOM_API_TYPES, PERMISSION_MODES, PROXY_MODES, TASK_MODES, THINKING_LEVELS, UI_LANGUAGES } from '../types.js';
-import type { ComputerUseSettings, CustomModel, CustomProvider, ModelRef, PermissionMode, ProactiveSettings, ProxyMode, ProxySettings, Settings, TaskMode, ThinkingLevel, UiLanguage } from '../types.js';
+import { CUSTOM_API_TYPES, PERMISSION_MODES, PROXY_MODES, TASK_MODES, THEME_MODES, THINKING_LEVELS, UI_LANGUAGES } from '../types.js';
+import type { AppearanceSettings, ComputerUseSettings, CustomModel, CustomProvider, ModelRef, PermissionMode, ProactiveSettings, ProxyMode, ProxySettings, Settings, TaskMode, ThemeMode, ThinkingLevel, UiLanguage } from '../types.js';
 import { paths } from '../paths.js';
 import { readJson, withLock, writeJsonAtomic } from './jsonFile.js';
 
@@ -15,6 +15,16 @@ export const DEFAULT_WORKER_LIMITS = { maxParallelWorkers: 6, maxTotalWorkers: 1
 
 /** 主动帮忙：总开关缺省关（不截屏、不读窗口标题、不提建议） */
 export const DEFAULT_PROACTIVE: ProactiveSettings = { watch: false, screenshot: true, awayMinutes: 15, quietMinutes: 120 };
+
+/** 外观缺省：跟随系统、默认字体、默认字号。老设置没有 appearance 字段时用它 */
+export const DEFAULT_APPEARANCE: AppearanceSettings = { theme: 'system', fontUi: '', fontMono: '', fontUiSize: 14, fontMonoSize: 12.5 };
+/** 界面字号范围（px）：界面缩放 80%–140%，基准 14px */
+export const UI_FONT_SIZE_RANGE = { min: 10, max: 20 } as const;
+/** 代码字号范围（px） */
+export const MONO_FONT_SIZE_RANGE = { min: 10, max: 18 } as const;
+/** 字体族字符串里不允许出现的字符：分号、花括号、尖括号、反斜杠、引号和换行（防止拼进 CSS 时注入） */
+const FONT_FAMILY_BAD = /[;{}<>\\'"\r\n\0]/;
+const FONT_FAMILY_MAX = 200;
 
 export const DEFAULT_SETTINGS: Settings = {
   supervisor: null,
@@ -32,6 +42,7 @@ export const DEFAULT_SETTINGS: Settings = {
   language: 'en',
   proactive: { ...DEFAULT_PROACTIVE },
   computerUse: { enabled: false },
+  appearance: { ...DEFAULT_APPEARANCE },
 };
 
 /** 代理地址：只认 http / https（底层 undici 只支持这两种），可以带用户名密码 */
@@ -249,7 +260,49 @@ export function validateSettings(input: unknown, opts: ValidateOptions = {}): Se
     language: validateLanguage(merged.language),
     proactive: validateProactive(merged.proactive),
     computerUse: validateComputerUse(merged.computerUse),
+    appearance: validateAppearance(merged.appearance),
   };
+}
+
+/** 主题：跟随系统 / light / dark，缺省跟随系统 */
+export function validateThemeMode(v: unknown): ThemeMode {
+  if (v === undefined || v === null) return DEFAULT_APPEARANCE.theme;
+  if (typeof v !== 'string' || !(THEME_MODES as readonly string[]).includes(v)) {
+    throw new SettingsError(tr('主题必须是 {THEME_MODES} 之一（system=跟随系统，light=亮色，dark=深色）', { THEME_MODES: THEME_MODES.join(tr('、')) }));
+  }
+  return v as ThemeMode;
+}
+
+function fontFamily(v: unknown, label: string): string {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string') throw new SettingsError(tr('{label}必须是字符串', { label }));
+  const s = v.trim();
+  if (s === '') return '';
+  if (s.length > FONT_FAMILY_MAX) throw new SettingsError(tr('{label}太长（最多 {max} 个字符）', { label, max: FONT_FAMILY_MAX }));
+  if (FONT_FAMILY_BAD.test(s)) throw new SettingsError(tr('{label}里不能有分号、括号、引号或换行', { label }));
+  return s;
+}
+
+/** 外观：缺省跟随系统、默认字体、默认字号；只改其中几项时其余沿用缺省 */
+export function validateAppearance(v: unknown): AppearanceSettings {
+  const def = DEFAULT_APPEARANCE;
+  if (v === undefined || v === null) return { ...def };
+  if (!isObject(v)) throw new SettingsError(tr('外观设置格式不对'));
+  return {
+    theme: validateThemeMode(v.theme),
+    fontUi: fontFamily(v.fontUi, tr('界面字体')),
+    fontMono: fontFamily(v.fontMono, tr('代码字体')),
+    fontUiSize: v.fontUiSize === undefined || v.fontUiSize === null ? def.fontUiSize : numberInRange(v.fontUiSize, UI_FONT_SIZE_RANGE.min, UI_FONT_SIZE_RANGE.max, 'appearance.fontUiSize'),
+    fontMonoSize: v.fontMonoSize === undefined || v.fontMonoSize === null ? def.fontMonoSize : numberInRange(v.fontMonoSize, MONO_FONT_SIZE_RANGE.min, MONO_FONT_SIZE_RANGE.max, 'appearance.fontMonoSize'),
+  };
+}
+
+/** 数字范围校验，允许小数（字号用 0.5 的步长） */
+function numberInRange(v: unknown, min: number, max: number, label: string): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) {
+    throw new SettingsError(tr('{label} 必须是 {min} 到 {max} 之间的数字', { label, min, max }));
+  }
+  return v;
 }
 
 /** 操控电脑：缺省关 */

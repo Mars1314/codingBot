@@ -10,6 +10,9 @@ import { useApp } from './store';
 import { useMediaQuery } from './useMediaQuery';
 
 import { isLang, setLang, tr, useLang } from './i18n';
+import { DEFAULT_APPEARANCE, applyAppearance, getAppliedAppearance, stepUiScalePx } from './appearance';
+import type { AppearanceSettings } from './appearance';
+import { api } from './api';
 // 首页先加载输入区与任务列表。首次打开任务时再加载时间线和 Markdown 高亮。
 const TaskView = lazy(() => import('./components/TaskView').then((m) => ({ default: m.TaskView })));
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })));
@@ -18,7 +21,7 @@ const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m)
 function Toast({ text }: { text: string }) {
   useCoversBrowser();
   return (
-    <div role="status" className="fixed bottom-6 left-1/2 z-50 w-max max-w-[min(560px,90vw)] break-words -translate-x-1/2 rounded-lg border border-line-strong bg-card px-4 py-2 text-[13px] shadow-xl">
+    <div role="status" className="fixed bottom-6 left-1/2 z-50 w-max max-w-[min(560px,90vw)] break-words -translate-x-1/2 rounded-lg border border-line-strong bg-card px-4 py-2 text-[calc(13px*var(--ui-scale,1))] shadow-xl">
       {text}
     </div>
   );
@@ -41,6 +44,23 @@ export function App() {
   useEffect(() => {
     void desktop()?.setLanguage?.(lang)?.catch(() => undefined);
   }, [lang]);
+  // 外观（主题、字体、字号）：设置里的 appearance 一变就应用到根元素；
+  // 桌面版只把偏好值（system/light/dark）报给主进程，实际深浅由主进程的 nativeTheme 统一决定
+  const appearance = state.settings?.appearance;
+  useEffect(() => {
+    const a: Partial<AppearanceSettings> = appearance ?? {};
+    applyAppearance(a);
+    void desktop()?.setTheme?.(a.theme ?? 'system')?.catch(() => undefined);
+  }, [appearance?.theme, appearance?.fontUi, appearance?.fontMono, appearance?.fontUiSize, appearance?.fontMonoSize]);
+  // 「跟随系统」时监听系统深浅变化，实时切换（applyAppearance 会按偏好重新解析）
+  useEffect(() => {
+    if ((appearance?.theme ?? 'system') !== 'system') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyAppearance(appearance);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [appearance?.theme, appearance?.fontUi, appearance?.fontMono, appearance?.fontUiSize, appearance?.fontMonoSize]);
   const [quitOpen, setQuitOpen] = useState(false);
   const narrow = useMediaQuery('(max-width: 799px)');
   const [showSidebar, setShowSidebar] = useState(true);
@@ -48,6 +68,36 @@ export function App() {
   const expanded = narrow ? drawer : showSidebar;
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
+  const settingsRef = useRef(state.settings);
+  settingsRef.current = state.settings;
+
+  // Ctrl + = / Ctrl + - 调整界面缩放，Ctrl + 0 回到 100%（焦点在输入框/文本框里时不拦截，留给输入用）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key;
+      const plus = key === '=' || key === '+';
+      const minus = key === '-' || key === '_';
+      const reset = key === '0';
+      if (!plus && !minus && !reset) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      const settings = settingsRef.current;
+      if (!settings) return;
+      e.preventDefault();
+      // 用最近应用的外观做基准（设置面板里刚预览的字体等也包含在内），避免拿旧设置覆盖
+      const cur: AppearanceSettings = getAppliedAppearance();
+      const nextSize = reset ? DEFAULT_APPEARANCE.fontUiSize : stepUiScalePx(cur.fontUiSize, plus ? 1 : -1);
+      if (nextSize === cur.fontUiSize) return;
+      const next = { ...cur, fontUiSize: nextSize };
+      applyAppearance(next);
+      void api('PUT', '/api/settings', { ...settings, appearance: next })
+        .then(() => actionsRef.current.reload())
+        .catch(() => applyAppearance(cur));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     updateBrowserScene({ taskId: state.currentId === 'new' ? null : state.currentId, ...(state.currentId === 'new' ? { visible: false } : {}) });

@@ -92,7 +92,7 @@ function Thumb({ src, alt, onZoom }: { src: string; alt: string; onZoom: () => v
   const [broken, setBroken] = useState(false);
   if (broken) {
     return (
-      <div className="flex h-[68px] w-full items-center justify-center bg-surface text-[22px] text-fg-faint" title={alt}>
+      <div className="flex h-[68px] w-full items-center justify-center bg-surface text-[calc(22px*var(--ui-scale,1))] text-fg-faint" title={alt}>
         🖼️
       </div>
     );
@@ -149,12 +149,12 @@ export function AttachmentStrip({
               {isImage && it.previewUrl ? (
                 <Thumb src={it.previewUrl} alt={it.name} onZoom={() => setZoom(it.previewUrl!)} />
               ) : (
-                <div className="flex h-[68px] w-full items-center justify-center bg-surface text-[22px] text-fg-faint">📄</div>
+                <div className="flex h-[68px] w-full items-center justify-center bg-surface text-[calc(22px*var(--ui-scale,1))] text-fg-faint">📄</div>
               )}
-              <div className="truncate px-1.5 pt-1 text-[11px]" title={it.name}>
+              <div className="truncate px-1.5 pt-1 text-[calc(11px*var(--ui-scale,1))]" title={it.name}>
                 {it.name}
               </div>
-              <div className="h-[14px] px-1.5 pb-1 text-[10px]">
+              <div className="h-[14px] px-1.5 pb-1 text-[calc(10px*var(--ui-scale,1))]">
                 {it.status === 'uploading' && <span className="text-fg-faint">{trx('上传中 {progress}%', { progress: it.progress })}</span>}
                 {it.status === 'done' && it.meta && <span className="text-fg-faint">{Math.max(1, Math.round(it.meta.size / 1024))} KB</span>}
                 {it.status === 'error' && <span className="text-err">{it.error ?? tr('上传失败')}</span>}
@@ -164,14 +164,14 @@ export function AttachmentStrip({
                   <div className="h-full bg-brand transition-all" style={{ width: `${it.progress}%` }} />
                 </div>
               )}
-              {blocked && <div className="px-1.5 pb-1 text-[10px] text-err">{tr('当前班头不支持看图')}</div>}
+              {blocked && <div className="px-1.5 pb-1 text-[calc(10px*var(--ui-scale,1))] text-err">{tr('当前班头不支持看图')}</div>}
               <div className="absolute right-0.5 top-0.5 flex gap-0.5">
                 {it.status === 'error' && (
                   <button
                     type="button"
                     aria-label={tr('重试 {name}', { name: it.name })}
                     onClick={() => onRetry(it.localId)}
-                    className="rounded bg-black/60 px-1 text-[10px] text-white hover:bg-black/80"
+                    className="rounded bg-black/60 px-1 text-[calc(10px*var(--ui-scale,1))] text-white hover:bg-black/80"
                   >
                     {tr('重试')}
                   </button>
@@ -180,7 +180,7 @@ export function AttachmentStrip({
                   type="button"
                   aria-label={tr('移除 {name}', { name: it.name })}
                   onClick={() => onRemove(it.localId)}
-                  className="rounded bg-black/60 px-1 text-[10px] text-white hover:bg-black/80"
+                  className="rounded bg-black/60 px-1 text-[calc(10px*var(--ui-scale,1))] text-white hover:bg-black/80"
                 >
                   ✕
                 </button>
@@ -202,7 +202,7 @@ export function AttachmentStrip({
             type="button"
             aria-label={tr('关闭预览')}
             onClick={() => setZoom(null)}
-            className="absolute right-6 top-5 rounded-lg bg-white/15 px-3 py-1.5 text-[12px] text-white hover:bg-white/25"
+            className="absolute right-6 top-5 rounded-lg bg-white/15 px-3 py-1.5 text-[calc(12px*var(--ui-scale,1))] text-white hover:bg-white/25"
           >
             {tr('关闭（Esc）')}
           </button>

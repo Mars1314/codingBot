@@ -91,7 +91,11 @@ export function Popover({
       onClose?.();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape') {
+        // 只关浮层，不把 Esc 再传给外层（例如设置弹窗）
+        e.stopPropagation();
+        onClose?.();
+      }
     };
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('keydown', onKey);

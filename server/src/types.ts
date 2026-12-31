@@ -78,6 +78,25 @@ export interface Settings {
   proactive?: ProactiveSettings;
   /** 操控电脑（Windows 桌面版）：班头和工人能操作这台电脑上的桌面软件。缺省关 */
   computerUse?: ComputerUseSettings;
+  /** 外观：主题和字体。老设置里没有这个字段，缺省跟随系统、默认字体和字号 */
+  appearance?: AppearanceSettings;
+}
+
+/** 主题：跟随系统 / 亮色 / 深色 */
+export const THEME_MODES = ['system', 'light', 'dark'] as const;
+export type ThemeMode = (typeof THEME_MODES)[number];
+
+/** 外观设置：主题、界面字体、代码字体、界面字号、代码字号 */
+export interface AppearanceSettings {
+  theme: ThemeMode;
+  /** 界面字体族，空串 = 默认（system-ui 栈） */
+  fontUi: string;
+  /** 代码字体族，空串 = 默认（ui-monospace / Consolas 栈） */
+  fontMono: string;
+  /** 界面字号 px，12–18，缺省 14 */
+  fontUiSize: number;
+  /** 代码字号 px，10–18，缺省 12.5 */
+  fontMonoSize: number;
 }
 
 /**

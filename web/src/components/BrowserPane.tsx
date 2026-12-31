@@ -37,7 +37,7 @@ export function useBrowserState(taskId: string): BrowserTaskState {
 }
 
 const OWNER_TONE: Record<BrowserTabInfo['owner'], string> = {
-  supervisor: 'bg-brand/15 text-brand',
+  supervisor: 'bg-brand/15 text-brand-ink',
   worker: 'bg-warn/15 text-warn',
   user: 'bg-hover text-fg-subtle',
 };
@@ -66,12 +66,12 @@ function TabButton({ t, active, onSelect, onClose }: { t: BrowserTabInfo; active
         }
       }}
       title={`${t.ownerLabel || tr('你')} · ${t.title || t.url || tr('新标签页')}`}
-      className={`group relative flex h-[30px] min-w-[120px] max-w-[220px] flex-1 cursor-pointer items-center gap-1.5 rounded-t-lg pl-2.5 pr-1 text-[12px] transition-colors ${
+      className={`group relative flex h-[30px] min-w-[120px] max-w-[220px] flex-1 cursor-pointer items-center gap-1.5 rounded-t-lg pl-2.5 pr-1 text-[calc(12px*var(--ui-scale,1))] transition-colors ${
         active ? 'bg-card text-fg' : 'text-fg-subtle hover:bg-hover hover:text-fg'
       }`}
     >
-      {t.loading || t.busy ? <span className="spinner shrink-0 text-brand" aria-label={tr('正在加载')} /> : <Icon name="globe" size={13} className="text-fg-faint" />}
-      <span className={`shrink-0 rounded px-1 text-[10px] leading-4 ${OWNER_TONE[t.owner]}`}>{t.owner === 'user' ? tr('你') : t.owner === 'worker' ? tr('工人') : tr('班头')}</span>
+      {t.loading || t.busy ? <span className="spinner shrink-0 text-brand-ink" aria-label={tr('正在加载')} /> : <Icon name="globe" size={13} className="text-fg-faint" />}
+      <span className={`shrink-0 rounded px-1 text-[calc(10px*var(--ui-scale,1))] leading-4 ${OWNER_TONE[t.owner]}`}>{t.owner === 'user' ? tr('你') : t.owner === 'worker' ? tr('工人') : tr('班头')}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <button
         type="button"
@@ -263,7 +263,7 @@ export function BrowserPane({
               type="button"
               onClick={() => setTakeover(false)}
               title={tr('把浏览器交还给班头和工人，再在对话里让它继续')}
-              className="flex h-6 items-center gap-1 rounded-md bg-warn px-2 text-[11.5px] font-medium text-sidebar hover:bg-warn/90"
+              className="flex h-6 items-center gap-1 rounded-md bg-warn px-2 text-[calc(11.5px*var(--ui-scale,1))] font-medium text-brand-fg hover:bg-warn/90"
             >
               {tr('交还')}
             </button>
@@ -272,7 +272,7 @@ export function BrowserPane({
               type="button"
               onClick={() => setTakeover(true)}
               title={tr('你来操作这个浏览器（登录、输验证码、改掉填错的地方），班头和工人先停下')}
-              className="flex h-6 items-center gap-1 rounded-md border border-line-strong px-2 text-[11.5px] text-fg-subtle hover:bg-hover hover:text-fg"
+              className="flex h-6 items-center gap-1 rounded-md border border-line-strong px-2 text-[calc(11.5px*var(--ui-scale,1))] text-fg-subtle hover:bg-hover hover:text-fg"
             >
               {tr('我来接手')}
             </button>
@@ -283,7 +283,7 @@ export function BrowserPane({
             type="button"
             onClick={() => void actions.abort()}
             title={tr('停止任务')}
-            className="flex h-6 items-center gap-1 rounded-md border border-err/40 px-2 text-[11.5px] text-err hover:bg-err/10"
+            className="flex h-6 items-center gap-1 rounded-md border border-err/40 px-2 text-[calc(11.5px*var(--ui-scale,1))] text-err hover:bg-err/10"
           >
             <Icon name="stop" size={12} className="fill-current" />
             {tr('中止')}
@@ -315,14 +315,14 @@ export function BrowserPane({
         </div>
         <div className="mb-[3px] flex shrink-0 items-center gap-0.5">
           {bs.takeover ? (
-            <span className="mr-1 flex max-w-[260px] items-center gap-1.5 rounded-full bg-warn/15 px-2 py-0.5 text-[11.5px] text-warn" role="status" aria-live="polite">
+            <span className="mr-1 flex max-w-[260px] items-center gap-1.5 rounded-full bg-warn/15 px-2 py-0.5 text-[calc(11.5px*var(--ui-scale,1))] text-warn" role="status" aria-live="polite">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
               <span className="truncate">{tr('你在操作，班头和工人已暂停')}</span>
             </span>
           ) : (
             agent && (
               <span
-                className="mr-1 flex max-w-[260px] items-center gap-1.5 rounded-full bg-brand/10 px-2 py-0.5 text-[11.5px] text-brand"
+                className="mr-1 flex max-w-[260px] items-center gap-1.5 rounded-full bg-brand/10 px-2 py-0.5 text-[calc(11.5px*var(--ui-scale,1))] text-brand-ink"
                 role="status"
                 aria-live="polite"
                 title={agent.intent ? `${agent.intent} · ${agent.detail}` : agent.detail}
@@ -379,7 +379,7 @@ export function BrowserPane({
             }
           >
             {bs.loading ? (
-              <span className="spinner shrink-0 text-brand" aria-hidden />
+              <span className="spinner shrink-0 text-brand-ink" aria-hidden />
             ) : (
               <Icon name={https ? 'lock' : 'globe'} size={13} className={https ? 'text-fg-faint' : 'text-fg-faint'} />
             )}
@@ -408,12 +408,12 @@ export function BrowserPane({
               placeholder={desktopEnv ? tr('输入网址，回车打开') : tr('网页版没有内置浏览器')}
               disabled={!desktopEnv}
               spellCheck={false}
-              className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-fg placeholder:font-sans placeholder:text-fg-faint"
+              className="min-w-0 flex-1 bg-transparent font-mono text-[calc(12.5px*var(--ui-scale,1))] text-fg placeholder:font-sans placeholder:text-fg-faint"
             />
           </label>
         </form>
       </div>
-      {hint && <div className="shrink-0 bg-err/10 px-3 py-1 text-[12px] text-err">{hint}</div>}
+      {hint && <div className="shrink-0 bg-err/10 px-3 py-1 text-[calc(12px*var(--ui-scale,1))] text-err">{hint}</div>}
 
       {/* 网页内容区：原生视图贴在 stage 上；外面留 2px，模型操作时亮一圈边框 */}
       <div className={`relative min-h-0 flex-1 p-[2px] transition-colors ${bs.takeover ? 'bg-warn/70' : agent ? 'bg-brand/60' : 'bg-card'}`}>
@@ -424,13 +424,13 @@ export function BrowserPane({
           ) : bs.error ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
               <Icon name="alert" size={28} className="text-err" />
-              <div className="text-[14px] font-medium text-fg">{tr('打不开这个网页')}</div>
-              <div className="max-w-[440px] break-all text-[12.5px] leading-relaxed text-fg-subtle">
+              <div className="text-[calc(14px*var(--ui-scale,1))] font-medium text-fg">{tr('打不开这个网页')}</div>
+              <div className="max-w-[440px] break-all text-[calc(12.5px*var(--ui-scale,1))] leading-relaxed text-fg-subtle">
                 {bs.error.description}
                 {bs.error.code ? <span className="ml-1 font-mono text-fg-faint">{trx('（{code}）', { code: bs.error.code })}</span> : null}
               </div>
-              {bs.error.url && <div className="max-w-[440px] break-all font-mono text-[11.5px] text-fg-faint">{bs.error.url}</div>}
-              <button type="button" onClick={() => ctl('reload')} className="mt-1 min-h-8 rounded-lg border border-line-strong px-3 text-[12.5px] hover:bg-hover">
+              {bs.error.url && <div className="max-w-[440px] break-all font-mono text-[calc(11.5px*var(--ui-scale,1))] text-fg-faint">{bs.error.url}</div>}
+              <button type="button" onClick={() => ctl('reload')} className="mt-1 min-h-8 rounded-lg border border-line-strong px-3 text-[calc(12.5px*var(--ui-scale,1))] hover:bg-hover">
                 {tr('重新加载')}
               </button>
             </div>
@@ -459,8 +459,8 @@ function Empty({ title, text }: { title: string; text: string }) {
     <div className="flex h-full items-center justify-center p-8 text-center">
       <div className="max-w-[420px] space-y-2">
         <Icon name="browser" size={30} className="mx-auto text-fg-faint" />
-        <div className="text-[14px] text-fg">{title}</div>
-        <div className="text-[12.5px] leading-relaxed text-fg-faint">{text}</div>
+        <div className="text-[calc(14px*var(--ui-scale,1))] text-fg">{title}</div>
+        <div className="text-[calc(12.5px*var(--ui-scale,1))] leading-relaxed text-fg-faint">{text}</div>
       </div>
     </div>
   );

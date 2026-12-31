@@ -39,6 +39,8 @@ export type {
   JobSchedule,
   ProactiveSettings,
   ComputerUseSettings,
+  AppearanceSettings,
+  ThemeMode,
   Suggestion,
   SuggestionAction,
 } from '../../server/src/types';

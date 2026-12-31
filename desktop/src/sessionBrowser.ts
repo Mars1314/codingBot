@@ -379,8 +379,20 @@ export class SessionBrowserManager {
   /** 主界面窗口（浏览器视图挂在它身上）；由主进程在启动时注入 */
   private mainWindowGetter: () => BrowserWindow | null = () => null;
   private wired = new WeakSet<BrowserWindow>();
+  /** 内嵌浏览器视图的底色：深色主题下跟主界面一致，主题切换时由主进程更新 */
+  private background = '#10161e';
 
   constructor(private readonly hooks: SessionBrowserHooks) {}
+
+  /** 主题切换时更新底色，同时改掉已经打开的标签页（网页首帧前的空白区） */
+  setBackgroundColor(color: string): void {
+    this.background = color;
+    for (const tb of this.tasks.values()) {
+      for (const tab of tb.tabs.values()) {
+        if (!tab.destroyed) tab.view.setBackgroundColor(color);
+      }
+    }
+  }
 
   bindMainWindow(getter: () => BrowserWindow | null): void {
     this.mainWindowGetter = getter;
@@ -1113,7 +1125,7 @@ export class SessionBrowserManager {
       },
     });
     // 跟主界面底色一致：网页首帧画出来之前就是这个色，不会闪一块白
-    view.setBackgroundColor('#10161e');
+    view.setBackgroundColor(this.background);
     view.setVisible(false);
     const wc = view.webContents;
     this.harden(wc.session);

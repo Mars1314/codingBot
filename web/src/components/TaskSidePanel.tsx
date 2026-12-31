@@ -16,7 +16,7 @@ import { tr, trx } from '../i18n';
 function Section({ title, icon, children }: { title: string; icon: IconName; children: ReactNode }) {
   return (
     <section className="min-w-0 border-b border-line px-4 py-4 last:border-0">
-      <h3 className="mb-3 flex items-center gap-2 text-[12.5px] font-medium">
+      <h3 className="mb-3 flex items-center gap-2 text-[calc(12.5px*var(--ui-scale,1))] font-medium">
         <Icon name={icon} size={15} className="text-fg-subtle" />
         {title}
       </h3>
@@ -53,7 +53,7 @@ function RunIndex({ runs }: { runs: Record<string, RunDetail> }) {
 
   return (
     <>
-      <div className="mb-1.5 text-[11.5px] text-fg-subtle">
+      <div className="mb-1.5 text-[calc(11.5px*var(--ui-scale,1))] text-fg-subtle">
         {counts.running} {trx('执行中 · {done} 已完成', { done: counts.done })}
         {counts.waiting > 0 && <span className="text-warn"> {trx('· {waiting} 等待', { waiting: counts.waiting })}</span>}
         {counts.failed > 0 && <span className="text-err"> {trx('· {failed} 未成功', { failed: counts.failed })}</span>}
@@ -71,26 +71,26 @@ function RunIndex({ runs }: { runs: Record<string, RunDetail> }) {
                   type="button"
                   aria-current={selected ? 'true' : undefined}
                   onClick={() => select(run.id, true)}
-                  className={`flex min-h-8 w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left hover:bg-hover ${selected ? 'bg-brand/10 text-brand' : 'text-fg-subtle'}`}
+                  className={`flex min-h-8 w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left hover:bg-hover ${selected ? 'bg-brand/10 text-brand-ink' : 'text-fg-subtle'}`}
                   title={run.title}
                 >
                   <RunMark d={d} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       {run.batchId && (
-                        <span className="shrink-0 text-[10.5px] tabular-nums text-fg-faint">
+                        <span className="shrink-0 text-[calc(10.5px*var(--ui-scale,1))] tabular-nums text-fg-faint">
                           {trx('并行 {p}/', { p: (run.batchIndex ?? 0) + 1 })}{rows.length}
                         </span>
                       )}
                       <span className="truncate">{run.title}</span>
                     </span>
                     {run.status === 'running' ? (
-                      <span className={`mt-0.5 block truncate text-[11px] ${phase.stale || groupOf(d) === 'waiting' ? 'text-warn' : 'text-fg-faint'}`}>
+                      <span className={`mt-0.5 block truncate text-[calc(11px*var(--ui-scale,1))] ${phase.stale || groupOf(d) === 'waiting' ? 'text-warn' : 'text-fg-faint'}`}>
                         {phaseText(phase, d, now)}
                       </span>
                     ) : <span className="sr-only">{runLabel(d)}</span>}
                   </span>
-                  <span className="shrink-0 text-[11px] tabular-nums text-fg-faint">{durText((run.endedAt ?? now) - run.startedAt)}</span>
+                  <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] tabular-nums text-fg-faint">{durText((run.endedAt ?? now) - run.startedAt)}</span>
                 </button>
               );
             })}
@@ -120,7 +120,7 @@ export function TaskSidePanel({
   const anyUnpriced = supUnpriced || wrkUnpriced;
 
   return (
-    <aside className="w-[320px] shrink-0 overflow-y-auto border-l border-line bg-sidebar/40 text-[12px]">
+    <aside className="w-[320px] shrink-0 overflow-y-auto border-l border-line bg-sidebar/40 text-[calc(12px*var(--ui-scale,1))]">
       <Section title={tr('任务清单')} icon="layers">
         {plan && plan.length > 0 ? (
           <PlanList items={plan} taskActive={active} variant="panel" />
@@ -147,7 +147,7 @@ export function TaskSidePanel({
         <div className="break-all text-fg-subtle">
           {task.isolation === 'worktree' ? tr('独立 worktree（{branch}）', { branch: task.branch }) : tr('未隔离，直接使用原目录')}
         </div>
-        <div className="mt-1 break-all font-mono text-[11px] text-fg-faint">{task.workDir}</div>
+        <div className="mt-1 break-all font-mono text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{task.workDir}</div>
         <div className="mt-3 flex gap-2">
           <button
             type="button"

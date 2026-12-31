@@ -41,7 +41,7 @@ export function RetryBanner({ retry, onContinue }: { retry: SupervisorRetry; onC
   if (retry.phase === 'gave_up') {
     const minutes = Math.max(1, Math.round((Date.now() - retry.ts) / 60000));
     return (
-      <div className="mb-2 flex items-center gap-2 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[12px] text-err">
+      <div className="mb-2 flex items-center gap-2 rounded-xl border border-err/40 bg-err/10 px-3 py-2 text-[calc(12px*var(--ui-scale,1))] text-err">
         <span className="shrink-0">✕</span>
         <span className="min-w-0 flex-1">
           {trx('已等待 {minutes} 分钟仍未恢复，网络好了点「继续」', { minutes })}
@@ -62,7 +62,7 @@ export function RetryBanner({ retry, onContinue }: { retry: SupervisorRetry; onC
 
   if (recovered) {
     return (
-      <div className="anim-fade mb-2 flex items-center gap-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-1.5 text-[12px] text-ok">
+      <div className="anim-fade mb-2 flex items-center gap-2 rounded-xl border border-ok/40 bg-ok/10 px-3 py-1.5 text-[calc(12px*var(--ui-scale,1))] text-ok">
         <span>✓</span>
         <span>{tr('已恢复，继续执行')}</span>
       </div>
@@ -71,7 +71,7 @@ export function RetryBanner({ retry, onContinue }: { retry: SupervisorRetry; onC
 
   const left = retry.retryAt ? Math.max(0, Math.ceil((retry.retryAt - now) / 1000)) : 0;
   return (
-    <div className="mb-2 flex items-center gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-1.5 text-[12px] text-warn">
+    <div className="mb-2 flex items-center gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-1.5 text-[calc(12px*var(--ui-scale,1))] text-warn">
       <span className="shrink-0 animate-pulse">◐</span>
       <span className="min-w-0 flex-1 truncate">
         {retry.reason}{trx('，第 {attempt} 次重试', { attempt: retry.attempt })}
@@ -97,7 +97,7 @@ export function ContinueBar({
   where?: string | null;
 }) {
   return (
-    <div className="mb-2 flex items-center gap-2 rounded-xl border border-line-strong bg-surface px-3 py-1.5 text-[12px]">
+    <div className="mb-2 flex items-center gap-2 rounded-xl border border-line-strong bg-surface px-3 py-1.5 text-[calc(12px*var(--ui-scale,1))]">
       <span className="min-w-0 flex-1 text-fg-subtle">
         {reason === 'error' ? tr('上一次执行中断了') : tr('已中止')}
         {where ? <span className="ml-1 text-fg-faint">{trx('，停在「{where}」', { where })}</span> : null}

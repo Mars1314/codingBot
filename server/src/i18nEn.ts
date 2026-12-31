@@ -299,6 +299,13 @@ export const EN: Record<string, Entry> = {
   '设置文件 {paths} 内容不合法：{message}': 'The settings file {paths} is invalid: {message}',
   '主动帮忙的设置格式不对': 'The proactive-help settings are malformed',
   '操控电脑的设置格式不对': 'Computer use settings are malformed',
+  '外观设置格式不对': 'The appearance settings are malformed',
+  '主题必须是 {THEME_MODES} 之一（system=跟随系统，light=亮色，dark=深色）': 'Theme must be one of {THEME_MODES} (system, light, dark)',
+  '界面字体': 'UI font',
+  '代码字体': 'Code font',
+  '{label}必须是字符串': '{label} must be a string',
+  '{label}里不能有分号、括号、引号或换行': '{label} can\'t contain semicolons, braces, angle brackets, quotes or line breaks',
+  '{label} 必须是 {min} 到 {max} 之间的数字': '{label} must be a number between {min} and {max}',
 
   // ---------- 定时任务、主动帮忙 ----------
   '定时任务要有名字': 'The scheduled task needs a name',

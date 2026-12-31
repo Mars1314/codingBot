@@ -5,16 +5,20 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'" />
     <title>码班</title>
     <style>
-      html, body { height: 100%; margin: 0; background: #0a0a0a; color: #e5e5e5; font: 13px system-ui, 'Microsoft YaHei UI', sans-serif; }
+      :root { --bg: #0a0a0a; --fg: #e5e5e5; --muted: #a3a3a3; --pre-bg: #171717; --line: rgb(250 250 250 / .1); --line-strong: rgb(250 250 250 / .25); --btn-bg: #e5e5e5; --btn-fg: #0a0a0a; --err-fg: #fca5a5; --err-bg: rgb(239 68 68 / .1); --err-line: rgb(239 68 68 / .35); color-scheme: dark; }
+      @media (prefers-color-scheme: light) {
+        :root { --bg: #f6f7f9; --fg: #1f2430; --muted: #4b5563; --pre-bg: #ffffff; --line: rgb(15 23 42 / .12); --line-strong: rgb(15 23 42 / .25); --btn-bg: #1f2430; --btn-fg: #ffffff; --err-fg: #b91c1c; --err-bg: rgb(220 38 38 / .06); --err-line: rgb(220 38 38 / .35); color-scheme: light; }
+      }
+      html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font: 13px system-ui, 'Microsoft YaHei UI', sans-serif; }
       .drag { position: fixed; inset: 0 0 auto 0; height: 36px; -webkit-app-region: drag; }
       .wrap { max-width: 720px; margin: 0 auto; padding: 72px 24px 24px; }
       h1 { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
-      .msg { color: #fca5a5; background: rgb(239 68 68 / .1); border: 1px solid rgb(239 68 68 / .35); border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; }
-      pre { background: #171717; border: 1px solid rgb(250 250 250 / .1); border-radius: 10px; padding: 10px 12px; max-height: 320px; overflow: auto; color: #a3a3a3; font: 12px Consolas, 'Microsoft YaHei UI', monospace; white-space: pre-wrap; word-break: break-word; }
+      .msg { color: var(--err-fg); background: var(--err-bg); border: 1px solid var(--err-line); border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; }
+      pre { background: var(--pre-bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; max-height: 320px; overflow: auto; color: var(--muted); font: 12px Consolas, 'Microsoft YaHei UI', monospace; white-space: pre-wrap; word-break: break-word; }
       .row { display: flex; gap: 8px; margin: 16px 0; }
-      button { background: #e5e5e5; color: #0a0a0a; border: 0; border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; }
-      button.ghost { background: transparent; color: #e5e5e5; border: 1px solid rgb(250 250 250 / .25); }
-      .hint { color: #a3a3a3; margin-top: 4px; }
+      button { background: var(--btn-bg); color: var(--btn-fg); border: 0; border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; }
+      button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line-strong); }
+      .hint { color: var(--muted); margin-top: 4px; }
     </style>
   </head>
   <body>

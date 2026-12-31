@@ -26,6 +26,7 @@ import type { Services } from '../services.js';
 import { JobError } from '../engine/proactive.js';
 import { JobDraftError } from '../engine/schedule.js';
 import { FetchModelsError, fetchRemoteModels } from '../engine/fetchCustomModels.js';
+import { listSystemFonts } from '../engine/fonts.js';
 import { BROWSER_ACTION_KINDS, CUSTOM_API_TYPES } from '../types.js';
 import type { BrowserActionKind, CustomApiType, StoredEvent } from '../types.js';
 
@@ -246,6 +247,9 @@ export async function buildApp(svc: Services, opts: { logger?: boolean; webDir?:
   app.put('/api/settings', async (req) => publicSettings(await svc.saveSettings(asObject(req.body))));
 
   app.get('/api/providers', async () => svc.listProviders());
+
+  // 本机已安装的字体族：外观设置里的字体下拉用（取不到时返回空数组，界面退回手填）
+  app.get('/api/fonts', async () => ({ fonts: await listSystemFonts() }));
 
   // ------------------------------------------------------------ 附件
   // 第一步：POST /api/attachments 上传原始字节，文件名放在 x-filename（URL 编码）。

@@ -28,18 +28,18 @@ function Capacity() {
       type="button"
       onClick={() => actions.openSettings(true)}
       title={tr('查看并发设置。任务数包含等待确认的任务，工人数只计已开工的工单。')}
-      className="no-drag ml-auto hidden min-h-8 shrink-0 items-center gap-3 rounded-lg px-2.5 text-[12px] text-fg-subtle hover:bg-hover min-[610px]:flex"
+      className="no-drag ml-auto hidden min-h-8 shrink-0 items-center gap-3 rounded-lg px-2.5 text-[calc(12px*var(--ui-scale,1))] text-fg-subtle hover:bg-hover min-[610px]:flex"
     >
       {queued > 0 && <span className="text-warn">{tr('{n} 排队中', { n: queued })}</span>}
       <span className="flex items-center gap-1.5">
-        <Icon name="layers" className={active ? 'text-brand' : 'text-fg-faint'} />
+        <Icon name="layers" className={active ? 'text-brand-ink' : 'text-fg-faint'} />
         {trx('任务{count}', { count: <span className="font-mono text-fg">{active}<span className="text-fg-faint"> / {state.settings.maxConcurrentTasks}</span></span> })}
       </span>
       {state.settings.maxTotalWorkers && (
         <>
           <span className="h-3.5 w-px bg-line-strong" />
           <span className="flex items-center gap-1.5">
-            <Icon name="crew" className={workers ? 'text-brand' : 'text-fg-faint'} />
+            <Icon name="crew" className={workers ? 'text-brand-ink' : 'text-fg-faint'} />
             {trx('工人{count}', { count: <span className="font-mono text-fg">{workers}<span className="text-fg-faint"> / {state.settings.maxTotalWorkers}</span></span> })}
           </span>
         </>
@@ -54,7 +54,7 @@ export function TopTabs({ expanded, onToggle }: { expanded: boolean; onToggle: (
     <header className={`drag flex h-[50px] shrink-0 items-center border-b border-line bg-sidebar ${isDesktop() && !mac ? 'pr-[160px]' : 'pr-3'}`}>
       <div className={`flex h-full shrink-0 items-center gap-2.5 pr-3 ${mac ? 'pl-[84px]' : 'pl-4'} ${expanded ? 'min-[800px]:w-(--sidebar-width) min-[800px]:border-r min-[800px]:border-line' : ''}`}>
         <img src="/icon.png" alt="" className="h-[28px] w-[28px] rounded-lg" />
-        <span className="text-[16px] font-semibold tracking-wide">{tr('码班')}</span>
+        <span className="text-[calc(16px*var(--ui-scale,1))] font-semibold tracking-wide">{tr('码班')}</span>
         <button
           type="button"
           title={expanded ? tr('收起任务侧栏') : tr('展开任务侧栏')}

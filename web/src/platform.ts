@@ -10,6 +10,8 @@ export interface DesktopApi {
   openLogs(): Promise<void>;
   /** 告诉主进程界面语言：托盘菜单、对话框、通知跟着换（老版本主进程没有这个方法） */
   setLanguage?(lang: 'en' | 'zh'): Promise<void>;
+  /** 外观主题偏好（system/light/dark）：主进程的 nativeTheme、标题栏、窗口底色跟着换（老版本主进程没有这个方法） */
+  setTheme?(theme: 'system' | 'light' | 'dark'): Promise<void>;
   /** 自动更新（老版本主进程没有这些方法） */
   updateState?(): Promise<unknown>;
   checkForUpdates?(): Promise<unknown>;

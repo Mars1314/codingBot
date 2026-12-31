@@ -21,7 +21,7 @@ export function groupOf(d?: RunDetail): RunGroup {
 }
 
 const tones = {
-  running: 'text-brand',
+  running: 'text-brand-ink',
   waiting: 'text-warn',
   done: 'text-ok',
   failed: 'text-err',
@@ -90,22 +90,22 @@ function ToolLine({ t, now, fallback, stopped }: { t: WorkerTool; now: number; f
         className={`absolute top-1.5 -left-1 h-2 w-2 rounded-full ring-3 ring-app ${t.isError ? 'bg-err' : interrupted ? 'bg-warn' : t.done ? 'bg-ok' : 'bg-brand'}`}
       />
       {t.intent && (
-        <div className="mb-1 flex gap-2 text-[11.5px] leading-relaxed text-fg-subtle">
+        <div className="mb-1 flex gap-2 text-[calc(11.5px*var(--ui-scale,1))] leading-relaxed text-fg-subtle">
           <span className="shrink-0 text-fg-faint">{tr('为什么')}</span>
           <span className="md-pre min-w-0">{t.intent}</span>
         </div>
       )}
       <div className="flex items-start gap-2">
-        <span className={`md-pre min-w-0 flex-1 font-mono text-[12px] ${t.isError ? 'text-err' : 'text-fg'}`}>{text}</span>
-        {(t.isError || interrupted) && <span className="text-[11px] text-err">{interrupted ? tr('未完成') : tr('错误')}</span>}
-        {duration && <span className="shrink-0 text-[11px] tabular-nums text-fg-faint">{duration}</span>}
+        <span className={`md-pre min-w-0 flex-1 font-mono text-[calc(12px*var(--code-scale,1))] ${t.isError ? 'text-err' : 'text-fg'}`}>{text}</span>
+        {(t.isError || interrupted) && <span className="text-[calc(11px*var(--ui-scale,1))] text-err">{interrupted ? tr('未完成') : tr('错误')}</span>}
+        {duration && <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] tabular-nums text-fg-faint">{duration}</span>}
       </div>
       {t.preview && (
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="mt-0.5 flex min-h-[24px] w-full items-start gap-1 rounded text-left font-mono text-[11.5px] hover:bg-hover"
+          className="mt-0.5 flex min-h-[24px] w-full items-start gap-1 rounded text-left font-mono text-[calc(11.5px*var(--code-scale,1))] hover:bg-hover"
           title={open ? tr('点击收起') : tr('点击展开全文')}
         >
           <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} className="mt-1 text-fg-faint" />
@@ -135,7 +135,7 @@ function Activity({ d, now }: { d: RunDetail; now: number }) {
   const toolsRef = useFollowBottom<HTMLDivElement>(running && follow, [visible.length, filter]);
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1 text-[11.5px]" role="group" aria-label={tr('筛选工具')}>
+      <div className="flex flex-wrap items-center gap-1 text-[calc(11.5px*var(--ui-scale,1))]" role="group" aria-label={tr('筛选工具')}>
         {(Object.keys(toolFilters) as (keyof typeof toolFilters)[]).map((id) => {
           const { label, matches } = toolFilters[id];
           const count = d.tools.filter(matches).length;
@@ -156,7 +156,7 @@ function Activity({ d, now }: { d: RunDetail; now: number }) {
           <button
             type="button"
             aria-pressed={follow}
-            className={`ml-auto flex min-h-7 items-center gap-1 rounded-md px-1.5 hover:bg-hover ${follow ? 'text-brand' : 'text-fg-subtle'}`}
+            className={`ml-auto flex min-h-7 items-center gap-1 rounded-md px-1.5 hover:bg-hover ${follow ? 'text-brand-ink' : 'text-fg-subtle'}`}
             onClick={() => setFollow(!follow)}
           >
             <Icon name={follow ? 'check' : 'chevronDown'} size={13} />
@@ -205,7 +205,7 @@ function RunDetails({ d, now, dependencies, onJump }: Pick<RunProps, 'd' | 'now'
       id={`run-details-${run.id}`}
       role="region"
       aria-label={tr('{title}详情', { title: run.title })}
-      className="space-y-2.5 border-t border-line bg-app px-4 py-3 text-[12px]"
+      className="space-y-2.5 border-t border-line bg-app px-4 py-3 text-[calc(12px*var(--ui-scale,1))]"
     >
       {d.approvals.map(({ approval, decision }) => decision === null && (
         <button
@@ -246,7 +246,7 @@ function RunDetails({ d, now, dependencies, onJump }: Pick<RunProps, 'd' | 'now'
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-fg-subtle">
           <Icon name="folder" size={14} className="text-fg-faint" />
           <span>{tr('允许修改')}</span>
-          {run.files.map((file, i) => <code key={i} className="max-w-full break-all font-mono text-[11.5px] text-fg">{file}</code>)}
+          {run.files.map((file, i) => <code key={i} className="max-w-full break-all font-mono text-[calc(11.5px*var(--code-scale,1))] text-fg">{file}</code>)}
         </div>
       )}
       {report && (
@@ -309,29 +309,29 @@ export function RunRow({ d, now, open, onToggle, order, dependencies, onJump }: 
         className={`group/run flex min-h-14 w-full items-center gap-2.5 py-2.5 pr-3 pl-3 text-left outline-offset-[-2px] hover:bg-hover ${open ? 'bg-brand/5' : ''}`}
       >
         {order ? (
-          <span className={`w-5 shrink-0 font-mono text-[11px] tabular-nums ${open ? 'text-brand' : 'text-fg-faint'}`}>
+          <span className={`w-5 shrink-0 font-mono text-[calc(11px*var(--ui-scale,1))] tabular-nums ${open ? 'text-brand-ink' : 'text-fg-faint'}`}>
             {String(order).padStart(2, '0')}
           </span>
         ) : <Icon name="solo" className="text-fg-subtle" />}
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
-            <span className="truncate text-[13px] font-medium" title={run.title}>{run.title}</span>
-            {run.step && <span className="shrink-0 text-[11px] text-fg-faint">{tr('步骤')} {run.step}</span>}
+            <span className="truncate text-[calc(13px*var(--ui-scale,1))] font-medium" title={run.title}>{run.title}</span>
+            {run.step && <span className="shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint">{tr('步骤')} {run.step}</span>}
           </span>
           <span
-            className={`mt-0.5 block truncate text-[12px] ${group === 'failed' ? 'text-err' : phase.stale || group === 'waiting' ? 'text-warn' : 'text-fg-subtle'}`}
+            className={`mt-0.5 block truncate text-[calc(12px*var(--ui-scale,1))] ${group === 'failed' ? 'text-err' : phase.stale || group === 'waiting' ? 'text-warn' : 'text-fg-subtle'}`}
             title={line}
           >
             {line}
           </span>
         </span>
-        {steps > 0 && <span className="hidden shrink-0 text-[11px] text-fg-faint @min-[500px]:inline">{running ? tr('第 {steps} 步', { steps }) : tr('共 {steps} 步', { steps })}</span>}
+        {steps > 0 && <span className="hidden shrink-0 text-[calc(11px*var(--ui-scale,1))] text-fg-faint @min-[500px]:inline">{running ? tr('第 {steps} 步', { steps }) : tr('共 {steps} 步', { steps })}</span>}
         <span className="shrink-0 text-right">
-          <span className={`flex items-center justify-end gap-1 text-[11.5px] ${tones[group]}`}>
+          <span className={`flex items-center justify-end gap-1 text-[calc(11.5px*var(--ui-scale,1))] ${tones[group]}`}>
             <RunMark d={d} />
             {runLabel(d)}
           </span>
-          <span className="mt-0.5 flex justify-end gap-2 text-[11px] tabular-nums text-fg-faint">
+          <span className="mt-0.5 flex justify-end gap-2 text-[calc(11px*var(--ui-scale,1))] tabular-nums text-fg-faint">
             {run.cost > 0 && <span className="hidden @min-[400px]:inline">{money(run.cost)}</span>}
             <span>{elapsed}</span>
           </span>
